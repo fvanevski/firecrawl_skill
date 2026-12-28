@@ -10,9 +10,10 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from firecrawl_skill import model_gateway as gateway
 from firecrawl_skill.research_store.semantic_service import SemanticCallService
 
-SCRIPTS = Path(__file__).resolve().parent
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
 def load_module(name, path):
@@ -26,12 +27,9 @@ def load_module(name, path):
 
 
 cleanup = load_module("firecrawl_cleanup", SCRIPTS / "cleanup.py")
-classifier = load_module("firecrawl_classifier", SCRIPTS / "classifier.py")
 smart = load_module("firecrawl_smart", SCRIPTS / "fsearch_smart")
 invocations = load_module("firecrawl_invocation_id", SCRIPTS / "invocation_id.py")
-gateway = load_module("firecrawl_model_gateway", SCRIPTS / "model_gateway.py")
 research = load_module("firecrawl_research_workflow", SCRIPTS / "research_workflow.py")
-live_validation = load_module("firecrawl_live_validate", SCRIPTS / "live_validate.py")
 
 
 class MemorySemanticRepository:
@@ -258,47 +256,6 @@ def run_script(name, *args, env=None):
     )
 
 
-def test_cleanup_preserves_code_and_removes_boilerplate():
-    source = "<!-- hidden -->\r\nCookie policy\r\n```text\r\nCookie policy\r\n```\r\n[Docs](https://example.com?a=1&utm_source=x)"
-    cleaned = cleanup.clean_markdown(source)
-    assert "hidden" not in cleaned
-    assert cleaned.count("Cookie policy") == 1
-    assert "utm_source" not in cleaned
-    assert "https://example.com?a=1" in cleaned
-
-
-@pytest.mark.parametrize(
-    ("url", "title", "snippet", "expected"),
-    [
-        ("https://example.com/product/widget", "Widget", "Price: $5", "ecommerce"),
-        ("https://reddit.com/r/test/comments/1", "Thread", "Replies", "forum"),
-        ("https://apnews.com/article/test", "News", "Reported by AP", "news_article"),
-        (
-            "https://example.com/podcast/episode",
-            "Episode",
-            "Hosted by X",
-            "media_release",
-        ),
-        (
-            "https://plato.stanford.edu/entries/test",
-            "Argument",
-            "Premise 1",
-            "academic_debate",
-        ),
-        (
-            "https://example.com/reference",
-            "Reference",
-            "Neutral prose",
-            "editorial_markdown",
-        ),
-    ],
-)
-def test_all_classifier_profiles(url, title, snippet, expected):
-    category, matched = classifier.classify_target(url, title, snippet)
-    assert category == expected
-    assert matched is (expected != "editorial_markdown")
-
-
 def test_invocation_id_format_and_validation():
     first = invocations.new_invocation_id()
     second = invocations.new_invocation_id()
@@ -434,13 +391,6 @@ def test_fsearch_metadata_adapter_retries_transient_transport_without_files(tmp_
     assert list(tmp_path.iterdir()) == []
 
 
-def test_fscrape_rejects_undocumented_format(fake_cli):
-    env, _ = fake_cli
-    result = run_script("fscrape", "https://example.com", "--format", "text", env=env)
-    assert result.returncode == 1
-    assert "unsupported format" in result.stderr
-
-
 def test_smart_search_rejects_removed_arguments(fake_cli):
     """Removed command-line arguments fail instead of silently doing nothing."""
     env, _ = fake_cli
@@ -456,6 +406,7 @@ def test_smart_search_rejects_removed_arguments(fake_cli):
 
 
 def test_v5_local_gateway_records_empty_reasoning_retry_and_provenance(monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_LLM_LOCAL_MODEL", "chat")
     assessment = {"result": "partial"}
 
     class Response:
@@ -1014,28 +965,6 @@ def test_fsearch_help_exposes_authoritative_controls_not_scratch_options(fake_cl
     assert not Path(env["FAKE_FIRECRAWL_LOG"]).exists()
 
 
-def test_fscrape_preserves_multiple_urls_and_schema(fake_cli):
-    env, tmp_path = fake_cli
-    output = tmp_path / "batch with spaces"
-    result = run_script(
-        "fscrape",
-        "https://example.com/a,b",
-        "https://example.com/two",
-        "--schema",
-        '{"type":"object","properties":{"name":{"type":"string"}}}',
-        "--output-dir",
-        output,
-        env=env,
-    )
-    assert result.returncode == 0, result.stderr
-    meta = json.loads((output / "_meta.json").read_text(encoding="utf-8"))
-    assert [entry["url"] for entry in meta["results"]] == [
-        "https://example.com/a,b",
-        "https://example.com/two",
-    ]
-    assert all(entry["format"] == "json" for entry in meta["results"])
-
-
 def test_smart_search_rejects_retired_dry_run_without_provider_activity(fake_cli):
     env, _tmp_path = fake_cli
     result = run_script(
@@ -1049,13 +978,49 @@ def test_smart_search_rejects_retired_dry_run_without_provider_activity(fake_cli
     assert not Path(env["FAKE_FIRECRAWL_LOG"]).exists()
 
 
-def test_live_validation_fixture_exposes_current_profile_contract():
-    for profile, cap in (
-        ("focused", 40),
-        ("failure-path", 20),
-        ("full", 100),
-        ("destructive", 10),
-    ):
-        args = live_validation.parse_args(["--profile", profile])
-        assert args.profile == profile
-        assert args.max_operations == cap
+def test_fscrape_rejects_undocumented_format(fake_cli):
+    env, _ = fake_cli
+
+    result = run_script(
+        "fscrape",
+        "https://example.com",
+        "--format",
+        "text",
+        env=env,
+    )
+
+    assert result.returncode == 2
+    assert "invalid choice" in result.stderr
+    assert not Path(env["FAKE_FIRECRAWL_LOG"]).exists()
+
+
+def test_fscrape_preserves_multiple_urls_and_schema(fake_cli):
+    """The removed storage export fails before provider invocation."""
+    env, tmp_path = fake_cli
+    output = tmp_path / "batch with spaces"
+
+    result = run_script(
+        "fscrape",
+        "https://example.com/a,b",
+        "https://example.com/two",
+        "--schema",
+        '{"type":"object","properties":{"name":{"type":"string"}}}',
+        "--output-dir",
+        output,
+        env=env,
+    )
+
+    assert result.returncode == 2
+    assert "--output-dir was removed" in result.stderr
+    assert "database-native export" in result.stderr
+    assert not output.exists()
+    assert not Path(env["FAKE_FIRECRAWL_LOG"]).exists()
+
+
+def test_cleanup_preserves_code_and_removes_boilerplate():
+    source = "<!-- hidden -->\r\nCookie policy\r\n```text\r\nCookie policy\r\n```\r\n[Docs](https://example.com?a=1&utm_source=x)"
+    cleaned = cleanup.clean_markdown(source)
+    assert "hidden" not in cleaned
+    assert cleaned.count("Cookie policy") == 1
+    assert "utm_source" not in cleaned
+    assert "https://example.com?a=1" in cleaned

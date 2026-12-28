@@ -19,7 +19,6 @@ packages = [
   "firecrawl_skill.research_store.cli",
   "firecrawl_skill.research_store.orchestration",
   "firecrawl_skill.research_store.parsing",
-  "firecrawl_skill.research_store.release",
   "firecrawl_skill.research_store.reporting",
   "firecrawl_skill.research_store.retrieval",
   "firecrawl_skill.research_store.retrieval.projection",

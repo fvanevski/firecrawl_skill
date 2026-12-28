@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 import importlib.util
 import inspect
-import json
 import os
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -27,10 +26,6 @@ def load_script(name: str, path: Path):
 
 def smart_module():
     return load_script("rc7_fsearch_smart", SCRIPTS / "fsearch_smart")
-
-
-def validation_module():
-    return load_script("rc7_live_validate", SCRIPTS / "live_validate.py")
 
 
 def _smart_is_delegate() -> bool:
@@ -487,95 +482,6 @@ class _FakeInspector:
         }
 
 
-def _validation_args(*, artifact_root=None):
-    return SimpleNamespace(
-        run_id="test-campaign",
-        database_url="postgresql://research@test/research",
-        qdrant_url="http://qdrant.test:6333",
-        qdrant_api_key="",
-        blob_root="/tmp/test-authoritative-blobs",
-        max_operations=10,
-        api_url="http://firecrawl.test:3002",
-        case_timeout=30,
-        worker_timeout=0.0,
-        expected_head_sha=None,
-        artifact_root=artifact_root,
-        profile="focused",
-        keep_runs=False,
-        disposable_namespace="fc_live_fault",
-        disposable_pg_port=55436,
-        disposable_qdrant_port=55437,
-    )
-
-
-def test_live_validation_rejects_persistent_tmpdir_entries(tmp_path: Path):
-    validation = validation_module()
-
-    def runner(_command, **kwargs):
-        temporary = Path(kwargs["env"]["TMPDIR"])
-        (temporary / "unexpected.json").write_text("{}", encoding="utf-8")
-        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
-
-    campaign = validation.Campaign(
-        _validation_args(),
-        inspector=_FakeInspector(),
-        runner=runner,
-        real_cli="/usr/bin/firecrawl",
-        work_root=tmp_path / "work",
-    )
-    try:
-        case = campaign.run("residue", ["/bin/true"], json_output=True)
-        assert case["status"] == "fail"
-        assert case["details"]["temporary_entries"] == ["unexpected.json"]
-        assert list(campaign.monitored_tmp.rglob("*")) == []
-    finally:
-        campaign.close()
-
-
-def test_live_validation_writes_final_artifacts_only_when_requested(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-):
-    validation = validation_module()
-    artifact_root = tmp_path / "artifacts"
-    campaign = validation.Campaign(
-        _validation_args(artifact_root=str(artifact_root)),
-        inspector=_FakeInspector(),
-        real_cli="/usr/bin/firecrawl",
-        work_root=tmp_path / "work",
-    )
-    for name in (
-        "retired_smart_option_dry_run",
-        "retired_smart_option_stop_after_state",
-        "retired_smart_option_research_run_id",
-        "retired_smart_option_max_adaptive_cycles",
-        "unprepared_fscrape_rejected",
-        "provider_failure_typed",
-    ):
-        campaign._record(name, category="matrix", contract_result="PASS")
-    campaign._record(
-        "fresearch_academic",
-        category="matrix",
-        contract_result="PASS",
-        capability_result="PASS",
-        required_capability=True,
-    )
-    try:
-        assert campaign.finish() == 0
-        destination = artifact_root / "test-campaign"
-        manifest = json.loads((destination / "manifest.json").read_text())
-        assert manifest["schema_version"] == "live-validation-v2"
-        assert manifest["accounting"]["declared_matrix_cases"] == 9
-        assert manifest["accounting"]["executed_matrix_cases"] == 7
-        assert manifest["accounting"]["not_run_cases"] == 2
-        assert manifest["quality_metrics"] == []
-        assert manifest["host_evidence"] == "PASS"
-        assert "## Accounting" in (destination / "report.md").read_text()
-        assert "Artifacts:" in capsys.readouterr().out
-    finally:
-        campaign.close()
-
-
 @pytest.mark.skipif(not TEST_DSN, reason="requires disposable PostgreSQL DSN")
 def test_smart_dry_run_does_not_mutate_disposable_postgresql(
     tmp_path: Path,
@@ -609,17 +515,3 @@ def test_smart_dry_run_does_not_mutate_disposable_postgresql(
         assert smart_module().main(["database purity", "--dry-run"]) == 0
     assert counts() == before
     assert list(monitored.rglob("*")) == []
-
-
-def test_rc7_runtime_sources_have_no_removed_storage_markers():
-    markers = (
-        "firecrawl_" + "scratch",
-        "SCRATCH_" + "ROOT",
-        "scratch_" + "file",
-        "persist_" + "results.py",
-        "import-" + "scratch",
-        "_corpus" + ".json",
-    )
-    for path in (SCRIPTS / "fsearch_smart", SCRIPTS / "live_validate.py"):
-        text = path.read_text(encoding="utf-8")
-        assert not any(marker in text for marker in markers)

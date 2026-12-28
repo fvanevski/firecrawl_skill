@@ -49,7 +49,7 @@ Primary entry points:
 | `scripts/finspect` | database-native history, replay, candidate selection, attempts, and bounded inspection |
 | `scripts/frun` | specialist run lifecycle operations |
 | `scripts/research-db` | schema, retrieval, projection, export, and diagnostics |
-| `scripts/live_validate.py` | sole current live smoke/fault authority; persistent validation plus explicitly selected disposable destructive coverage |
+| `scripts/live-smoke` | one end-to-end check against the live services |
 
 ## 2. Authority boundaries
 
@@ -257,4 +257,4 @@ pyrefly check
 scripts/run-tests
 ```
 
-`scripts/run-tests` supplies disposable databases; see `references/testing.md`. Canonical live validation runs only through `scripts/live_validate.py`, remains operation-capped, records the exact candidate SHA, never restores retired `fsearch_smart` options, and confines destructive faults to repository-sanctioned disposable services. Treat profile-declared-but-unreached cases as explicit `NOT_EVALUATED` evidence, never as an omitted denominator, and require current typed public `fresearch`/`fsearch`/`fscrape` contracts before claiming live capability success. See `live-smoke-fault-testing.md` for the normative evidence, cleanup, reporting, and destructive-boundary contract.
+`scripts/run-tests` supplies disposable databases; see `references/testing.md`. Use `scripts/live-smoke` to check the live services.
