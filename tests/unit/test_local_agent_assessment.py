@@ -68,8 +68,8 @@ def test_profile_is_declarative_and_preserves_exact_gate_groups() -> None:
         "phase1-control-policy",
     )
 
-    assert profile.python_versions == ("3.12",)
-    assert profile.static_python == "3.12"
+    assert profile.python_versions == ("3.13",)
+    assert profile.static_python == "3.13"
     assert profile.candidate_code_trust == "trusted-ref-only"
     assert profile.trusted_refs == ("origin/main",)
     assert (
@@ -77,7 +77,7 @@ def test_profile_is_declarative_and_preserves_exact_gate_groups() -> None:
     )
     assert profile.requires_fresh_fetch is True
     assert profile.allow_reviewed_pr_head is True
-    assert profile.pr_test_python == "3.12"
+    assert profile.pr_test_python == "3.13"
     assert profile.pr_test_roots == (
         "tests/unit",
         "tests/integration",
@@ -590,7 +590,7 @@ def test_trusted_ref_pytest_confines_collection_to_worktree(tmp_path: Path) -> N
         pytest_groups=(
             SimpleNamespace(
                 name="unit",
-                python_versions=("3.12",),
+                python_versions=("3.13",),
                 selectors=("tests/unit/test_example.py",),
                 expected_tests=1,
             ),
@@ -619,7 +619,7 @@ def test_trusted_ref_pytest_confines_collection_to_worktree(tmp_path: Path) -> N
         )
 
     runner._run_recorded = fake_run_recorded
-    runner.run_pytest({"3.12": tmp_path / "venv"}, {})
+    runner.run_pytest({"3.13": tmp_path / "venv"}, {})
 
     assert "--confcutdir" in captured[0]
     cutoff_index = captured[0].index("--confcutdir")
@@ -636,7 +636,7 @@ def test_provision_environments_resolves_manifest_dependencies(
     runner.control_root = tmp_path / "repo"
     runner.base_env = {}
     runner.tools = {"uv": "/usr/bin/uv"}
-    runner.profile = SimpleNamespace(python_versions=("3.12",), static_python="3.12")
+    runner.profile = SimpleNamespace(python_versions=("3.13",), static_python="3.13")
     runner.command_records = []
     runner.failed_checks = False
     runner.evidence = module.AssessmentEvidence()
@@ -646,7 +646,7 @@ def test_provision_environments_resolves_manifest_dependencies(
         del cwd, env, timeout, junit
         captured.append((name, list(argv)))
         stdout = tmp_path / f"{name}.stdout.log"
-        stdout.write_text("Python 3.12.14", encoding="utf-8")
+        stdout.write_text("Python 3.13.15", encoding="utf-8")
         (tmp_path / f"{name}.stderr.log").write_text("", encoding="utf-8")
         record = SimpleNamespace(
             name=name,
@@ -664,7 +664,7 @@ def test_provision_environments_resolves_manifest_dependencies(
     runner.provision_environments()
 
     by_name = {name: argv for name, argv in captured}
-    dep_argv = by_name["dependencies-py312"]
+    dep_argv = by_name["dependencies-py313"]
     expected_python = str(runner.worktree / ".venv-research-store" / "bin" / "python")
     manifest = str(runner.control_root / "requirements-ci.txt")
 
@@ -681,7 +681,7 @@ def test_provision_environments_resolves_manifest_dependencies(
     # 5. the old `uv pip sync ... requirements-ci.txt` path is gone.
     assert not any("pip" in argv and "sync" in argv for _, argv in captured)
     # post-install environment-health authority still runs the venv python.
-    version_argv = by_name["python-version-py312"]
+    version_argv = by_name["python-version-py313"]
     assert version_argv == [expected_python, "--version"]
 
 
@@ -969,7 +969,7 @@ def test_candidate_pytest_orchestration_isolates_changed_modules() -> None:
     second = "tests/unit/test_second.py"
     runner.candidate_test_files = (first, second)
     runner.worktree = Path("/candidate")
-    runner.profile = SimpleNamespace(pr_test_max_nodes=8, pr_test_python="3.12")
+    runner.profile = SimpleNamespace(pr_test_max_nodes=8, pr_test_python="3.13")
     collected: list[tuple[str, ...]] = []
     executed: list[tuple[str, ...]] = []
 
@@ -2051,7 +2051,7 @@ def test_plan_serializes_git_freshness_without_workspace_lock(
     runner.target_kind = "pr-head"
     runner.pr_number = 349
     runner.profile = SimpleNamespace(
-        name="phase1-control-policy", python_versions=("3.12",), pytest_groups=()
+        name="phase1-control-policy", python_versions=("3.13",), pytest_groups=()
     )
     runner.evidence = module.AssessmentEvidence(
         assessment_id=runner.assessment_id,

@@ -420,7 +420,7 @@ class ResourceSampler:
         try:
             handle = self._nvml_handle
             info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            value = round(info.used / (1024 * 1024), 2)  # MB
+            value = round(int(info.used) / (1024 * 1024), 2)  # MB
         except Exception as exc:  # noqa: BLE001
             logger.warning("GPU sample failed: %s", exc)
             sample = ResourceSample(

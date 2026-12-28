@@ -1360,7 +1360,7 @@ class MetricEngine:
             pynvml.nvmlInit()
             handle = pynvml.nvmlDeviceGetHandleByIndex(0)
             info = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            result = round(info.used / (1024 * 1024), 2)
+            result = round(int(info.used) / (1024 * 1024), 2)
             pynvml.nvmlShutdown()
             return result
         except Exception:  # noqa: BLE001

@@ -204,4 +204,4 @@ env PYTHONDONTWRITEBYTECODE=1 \
   tests/contract/test_documentation.py
 ```
 
-Release acceptance also requires Python 3.11 and 3.12, Ruff, disposable Qdrant and Valkey, worker recovery, exact-head evidence, and the authoritative wrapper gates.
+Release acceptance also requires Python 3.13, Ruff, disposable Qdrant and Valkey, worker recovery, exact-head evidence, and the authoritative wrapper gates.

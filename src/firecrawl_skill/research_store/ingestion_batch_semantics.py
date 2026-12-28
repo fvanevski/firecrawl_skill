@@ -917,10 +917,11 @@ def _bounded_extraction_execute(
         item["requested_url"] = str(requested_url)
 
         if request is None and (outcome is None or not outcome.terminal):
-            provider_result = scrape_adapter.scrape_url(
+            scraped: SearchAdapterResult = scrape_adapter.scrape_url(
                 str(requested_url),
                 include_temporal_sidecar=True,
             )
+            provider_result = scraped
             raw_preflight = provider_result.transport_metadata.get("preflight")
             if isinstance(raw_preflight, Mapping):
                 outcome = CandidatePreflightResult.from_metadata(raw_preflight)

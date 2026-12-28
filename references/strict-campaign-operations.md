@@ -58,7 +58,7 @@ The `legacy` mode is permanently forbidden — requesting it raises a
 
 | Requirement                       | Details                                           |
 | --------------------------------- | ------------------------------------------------- |
-| Python 3.11 or 3.12              | Tested on both versions                           |
+| Python 3.13                       | Sole supported and tested runtime                 |
 | PostgreSQL 16+                    | Required for workflow state, metrics, and events   |
 | Qdrant + active alias             | Required for dense retrieval, including dry-run preflight |
 | Blob root directory               | Required for content-addressed payload storage     |
@@ -226,7 +226,7 @@ Campaign artifacts are written to `<campaign-dir>/<A|B>/<timestamp>/`:
   "campaign_id": "fr_<uuid>",
   "campaign_timestamp": "2026-07-28T23:00:00+00:00",
   "environment": {
-    "python_version": "3.12.3",
+    "python_version": "3.13.15",
     "platform": "linux-x86_64",
     "machine": "x86_64",
     "processor": "unknown",
@@ -547,7 +547,7 @@ strict-campaign:
 
   steps:
     - checkout
-    - setup-python 3.12
+    - setup-python 3.13
     - install dependencies
     - start disposable PostgreSQL
     - run strict campaign unit tests

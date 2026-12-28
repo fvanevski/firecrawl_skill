@@ -24,9 +24,9 @@ def _transition_state() -> str:
 
 def test_pyrefly_is_centrally_pinned_and_configured() -> None:
     requirements = CI_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
-    assert "pytest==9.1.1" in requirements
-    assert "ruff==0.16.5" in requirements
-    assert "pyrefly==1.2.0" in requirements
+    assert "pytest==9.2.0" in requirements
+    assert "ruff==0.17.8" in requirements
+    assert "pyrefly==1.5.3" in requirements
     legacy = ROOT / "requirements-typecheck.txt"
     if _transition_state() == "pending-exact-head-proof":
         assert legacy.exists()
@@ -35,7 +35,7 @@ def test_pyrefly_is_centrally_pinned_and_configured() -> None:
 
     config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["pyrefly"]
     assert config["baseline"] == "pyrefly-baseline.json"
-    assert config["python-version"] == "3.12"
+    assert config["python-version"] == "3.13"
     assert config["python-platform"] == "linux"
     assert config["search-path"] == ["scripts", "src", "."]
     assert config["project-includes"] == ["scripts/**/*.py", "src/**/*.py"]
@@ -108,7 +108,7 @@ def test_local_agent_contract_uses_central_profile_vocabulary() -> None:
         "--import-mode=importlib",
     ):
         assert required in contract
-    assert "Python **3.12**" in contract
+    assert "Python **3.13**" in contract
     assert "3.11" not in contract
     assert "Mypy" in contract  # explicit prohibition, not an active authority
 

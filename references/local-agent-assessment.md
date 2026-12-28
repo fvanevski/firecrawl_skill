@@ -23,7 +23,7 @@ manifest, the disposable-service helper, skip policy, or acceptance logic.
 
 Steady-state PR assessment is main-owned. After this feature is present on
 `origin/main`, the installed clean exact-main checkout supplies
-`scripts/local_agent_assessment.py`, profiles, the canonical Python 3.12
+`scripts/local_agent_assessment.py`, profiles, the canonical Python 3.13
 toolchain manifest, service policy, static policy, cleanup, isolation, evidence
 semantics, trusted regression membership,
 and the PR candidate-worktree policy. The detached PR worktree supplies only
@@ -78,7 +78,7 @@ checkout and the repository-owned control-plane files are fingerprinted:
 - `references/pytest-skip-allowlist.json` and `scripts/verify_pytest_skips.py`,
   which define the same classified-skip authority consumed by centralized CI;
   and
-- `requirements-ci.txt`, the canonical Python 3.12 pytest/Ruff/Pyrefly toolchain
+- `requirements-ci.txt`, the canonical Python 3.13 pytest/Ruff/Pyrefly toolchain
   authority.
 
 The reviewed-PR gateway also fingerprints `scripts/local_agent_pr_assessment.py`
@@ -490,7 +490,7 @@ hostile-code sandbox.
 
 Static assessment is not reconstructed inside the host runner. The runner
 executes the fingerprinted central `scripts/run_ci_profile.py --profile static`
-authority against the exact candidate SHA, using the canonical Python 3.12
+authority against the exact candidate SHA, using the canonical Python 3.13
 toolchain. That shared path applies repository-wide Ruff lint/format, exact
 fail-closed `E402` and `E731` debt contracts, and Pyrefly policy. The narrow
 `E731` entry exists only so the main-owned
@@ -516,7 +516,7 @@ The runner owns the following sequence:
    create only the detached candidate worktree. In pre-merge self-bootstrap,
    export exact `origin/main` with `git archive` into the runner-owned materials
    namespace before creating the separate detached candidate worktree.
-3. Create the single Python 3.12 environment at the repository's canonical
+3. Create the single Python 3.13 environment at the repository's canonical
    ignored `<worktree>/.venv-research-store` path and install its dependencies
    from `requirements-ci.txt`, the repository's canonical validation-tool
    manifest.

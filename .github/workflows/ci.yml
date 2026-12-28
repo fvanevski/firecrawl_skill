@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  PYTHON_VERSION: "3.12"
+  PYTHON_VERSION: "3.13"
   CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || inputs.candidate-sha || github.sha }}
   BASE_SHA: ${{ inputs.base-sha || github.event.pull_request.base.sha || github.event.before || inputs.candidate-sha || github.sha }}
 
@@ -61,10 +61,10 @@ jobs:
           git cat-file -e "$BASE_SHA^{commit}"
           git diff --check "$BASE_SHA...$CANDIDATE_SHA"
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.13
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Generate deterministic impact and membership plan
         shell: bash
@@ -133,10 +133,10 @@ jobs:
           ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.13
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements-ci.txt
 
@@ -166,10 +166,10 @@ jobs:
           ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.13
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements-ci.txt
 
@@ -207,11 +207,11 @@ jobs:
           ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.13
         if: matrix.profile != '__none__'
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: requirements-ci.txt
 
@@ -248,10 +248,10 @@ jobs:
           ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.13
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Capture profile job execution evidence
         env:

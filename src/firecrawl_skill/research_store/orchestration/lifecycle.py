@@ -110,6 +110,7 @@ def run_research(
         coverage_revision_num = getattr(run_status, "current_coverage_revision", 0) or 1
 
         # Main loop: acquisition -> extraction -> indexing -> coverage_review -> ...
+        budget_exhausted = False
         while cycle_count < max_cycles:
             cycle_count += 1
 
