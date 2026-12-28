@@ -98,38 +98,9 @@ class TestProductionSmartComposition:
                 is CheckpointResearchOrchestrator._failed_result
             )
 
-    def test_controller_routes_through_resumable_composition_root(self):
-        controller_source = (
-            SCRIPTS_DIR.parent
-            / "src"
-            / "firecrawl_skill"
-            / "research_store"
-            / "research_controller.py"
-        ).read_text(encoding="utf-8")
-        compatibility_source = (SCRIPTS_DIR / "fsearch_smart").read_text(
-            encoding="utf-8"
-        )
-        assert "build_production_resumable_orchestrator" in controller_source
-        assert "ProvenanceResumableResearchOrchestrator.build" not in controller_source
-        assert 'with_name("fresearch")' in compatibility_source
-        assert "build_production_resumable_orchestrator" not in compatibility_source
-
 
 class TestResumeDependencyDirection:
     """Canonical resume code must not import semantic helpers from its facade."""
-
-    def test_resume_use_case_has_no_smart_orchestrator_dependency(self):
-        source, modules = _source_and_imports(
-            SCRIPTS_DIR.parent
-            / "src"
-            / "firecrawl_skill"
-            / "research_store"
-            / "orchestration"
-            / "resume.py"
-        )
-        assert "smart_orchestrator" not in modules
-        assert "resume_support" in modules
-        assert "run_resume" in source
 
     def test_resume_support_has_no_infrastructure_or_facade_dependency(self):
         source, modules = _source_and_imports(

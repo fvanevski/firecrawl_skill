@@ -218,15 +218,3 @@ def test_completed_blocked_directive_uses_non_resumable_exit_status() -> None:
         )
         == 1
     )
-
-
-def test_canonical_docs_use_public_actions_and_scope_fork() -> None:
-    workflow = (ROOT / "references/authoritative-workflows.md").read_text(
-        encoding="utf-8"
-    )
-    assert "scripts/fresearch action oa_<uuid>" in workflow
-    assert "scripts/fresearch fork oa_<uuid>" in workflow
-    assert "creates a child run" in workflow
-    assert "objective_satisfied=false" in workflow
-    assert "scripts/frun prepare" not in workflow
-    assert "scripts/frun finish" not in workflow

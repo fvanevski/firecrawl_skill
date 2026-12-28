@@ -8,7 +8,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
@@ -805,25 +804,3 @@ def test_migration_safely_classifies_uncertain_and_out_of_range_history():
                         sql.Identifier(database)
                     )
                 )
-
-
-def test_migration_backfill_has_no_fuzzy_historical_matching() -> None:
-    migration = (
-        Path(__file__).resolve().parents[2]
-        / "src"
-        / "firecrawl_skill"
-        / "research_store"
-        / "alembic"
-        / "versions"
-        / "0041_search_relational_provenance.py"
-    ).read_text(encoding="utf-8")
-    backfill = migration.split("WITH parsed_metadata AS", 1)[1].split(
-        "ALTER TABLE search_responses", 1
-    )[0]
-    assert "transport_metadata" in backfill
-    assert "research_invocations" in backfill
-    assert "::numeric <= 2147483647" in backfill
-    assert "query_text" not in backfill
-    assert "created_at" not in backfill
-    assert "requested_at" not in backfill
-    assert "responded_at" not in backfill

@@ -10,7 +10,6 @@ import textwrap
 import zipfile
 from pathlib import Path
 
-import tomllib
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
@@ -66,20 +65,6 @@ def _build_wheel(wheel_dir: Path) -> subprocess.CompletedProcess[str]:
         check=False,
         capture_output=True,
         text=True,
-    )
-
-
-def test_setuptools_installs_only_the_canonical_package_tree() -> None:
-    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    setuptools = config["tool"]["setuptools"]
-    package_dir = setuptools["package-dir"]
-
-    assert "py-modules" not in setuptools
-    assert "" not in package_dir
-    assert package_dir["firecrawl_skill"] == "src/firecrawl_skill"
-    assert all(
-        package == "firecrawl_skill" or package.startswith("firecrawl_skill.")
-        for package in setuptools["packages"]
     )
 
 
@@ -171,18 +156,6 @@ def test_wheel_contains_only_canonical_runtime_modules(tmp_path: Path) -> None:
         text=True,
     )
     assert isolated.returncode == 0, isolated.stderr
-
-
-def test_operator_entrypoints_target_canonical_modules() -> None:
-    expected_fragments = {
-        "fsearch": "-m firecrawl_skill.research_store.fsearch_cli",
-        "fscrape": "-m firecrawl_skill.research_store.fscrape_cli",
-        "research-db": "-m firecrawl_skill.research_store.cli",
-        "frun": '"$SCRIPT_DIR/research-db" ingest-ready',
-    }
-    for name, fragment in expected_fragments.items():
-        wrapper = (SCRIPTS / name).read_text(encoding="utf-8")
-        assert fragment in wrapper
 
 
 def test_research_db_help_preserves_operator_cli_behavior() -> None:

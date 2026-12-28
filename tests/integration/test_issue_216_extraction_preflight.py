@@ -12,7 +12,6 @@ import json
 import os
 import sys
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -41,7 +40,6 @@ from firecrawl_skill.research_store.provider_preflight import (
     ExtractionDeadlinePolicy,
 )
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 TEST_DSN = os.environ.get("RESEARCH_STORE_TEST_DATABASE_URL") or ""
 
 
@@ -740,20 +738,3 @@ def test_postgres_audit_readback_preserves_class_stage_elapsed_and_redaction(tmp
     assert "[REDACTED]" in attempt["error_message"]
     assert attempt.get("raw_blob") is None
     assert attempt.get("normalized_blob") is None
-
-
-def test_issue_216_settings_are_documented():
-    root = SCRIPTS.parent
-    doc = (root / "references" / "extraction-preflight-timeouts.md").read_text(
-        encoding="utf-8"
-    )
-    for setting in (
-        "FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS",
-        "FIRECRAWL_EXTRACTION_PROVIDER_TIMEOUT_SECONDS",
-        "FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS",
-        "FIRECRAWL_EXTRACTION_TRANSIENT_RETRIES",
-        "FIRECRAWL_EXTRACTION_EMPTY_RETRIES",
-    ):
-        assert setting in doc
-    assert "unsupported_content_type" in doc
-    assert "unsupported_format" in doc

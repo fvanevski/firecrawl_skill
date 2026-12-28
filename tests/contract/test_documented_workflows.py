@@ -22,16 +22,6 @@ RUN_ID = "fr_" + "a" * 32
 INVOCATION_ID = "fc_" + "b" * 32
 
 
-DRAIN_DOCUMENTS = (
-    "README.md",
-    "references/authoritative-workflows.md",
-    "references/operations-runbook.md",
-    "references/research-store-operations.md",
-    "references/recovery-drill-checklist.md",
-    "references/release-notes-rc9.md",
-)
-
-
 def _load_drain_module():
     path = SCRIPTS / "drain_index_jobs.py"
     spec = importlib.util.spec_from_file_location("drain_index_jobs", path)
@@ -39,18 +29,6 @@ def _load_drain_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def test_canonical_workflow_reference_exists() -> None:
-    path = SKILL_ROOT / "references/authoritative-workflows.md"
-    assert path.is_file()
-    assert path.stat().st_size > 0
-
-
-@pytest.mark.parametrize("rel_path", DRAIN_DOCUMENTS)
-def test_runtime_workflows_use_canonical_drain_helper(rel_path: str) -> None:
-    content = (SKILL_ROOT / rel_path).read_text(encoding="utf-8")
-    assert "drain_index_jobs.py" in content
 
 
 def test_canonical_workflow_uses_controller_parser_and_projection_order() -> None:

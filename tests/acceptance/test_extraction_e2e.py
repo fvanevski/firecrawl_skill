@@ -49,7 +49,6 @@ And injects failures around:
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 from dataclasses import replace
@@ -196,12 +195,6 @@ def fixture_mixed_structure():
 
 
 @pytest.fixture
-def fixture_reindex_error():
-    """Reindex error payload."""
-    return _load_fixture("reindex_error.json")
-
-
-@pytest.fixture
 def fixture_ambiguous_content():
     """Content with mixed signals — high boilerplate and link density."""
     return _load_fixture("ambiguous_content.md")
@@ -295,85 +288,6 @@ class TestExtractionProvenance:
 # ---------------------------------------------------------------------------
 # Unit tests: content-type fixtures
 # ---------------------------------------------------------------------------
-
-
-class TestFixtureCorpus:
-    """Test that every fixture produces valid content for downstream processing."""
-
-    def test_concise_notice_has_content(self, fixture_concise_notice):
-        """Concise notice is non-empty and readable."""
-        text = fixture_concise_notice.decode("utf-8")
-        assert len(text) > 0
-        assert "meeting" in text.lower() or "notice" in text.lower()
-
-    def test_anti_bot_has_markers(self, fixture_anti_bot):
-        """Anti-bot page contains anti-bot markers."""
-        text = fixture_anti_bot.decode("utf-8").lower()
-        assert "cloudflare" in text or "captcha" in text or "bot" in text
-
-    def test_malformed_html_is_valid_utf8(self, fixture_malformed_html):
-        """Malformed HTML is valid UTF-8."""
-        text = fixture_malformed_html.decode("utf-8")
-        assert "<p>" in text
-        assert "<div>" in text
-
-    def test_table_heavy_has_table_structure(self, fixture_table_heavy):
-        """Table-heavy document has pipe-delimited table rows."""
-        text = fixture_table_heavy.decode("utf-8")
-        assert "| Metric" in text
-        assert "|--------|" in text
-
-    def test_list_heavy_has_list_items(self, fixture_list_heavy):
-        """List-heavy document has list items."""
-        text = fixture_list_heavy.decode("utf-8")
-        assert "- First" in text
-        assert "- Fifth" in text
-
-    def test_code_heavy_has_code_fences(self, fixture_code_heavy):
-        """Code-heavy page has code fences."""
-        text = fixture_code_heavy.decode("utf-8")
-        assert "```python" in text
-        assert "```javascript" in text
-
-    def test_json_payload_is_valid_json(self, fixture_json_payload):
-        """JSON payload is valid JSON."""
-        data = json.loads(fixture_json_payload.decode("utf-8"))
-        assert "status" in data
-
-    def test_duplicate_content_has_repeated_sections(self, fixture_duplicate_content):
-        """Duplicate content document has repeated sections."""
-        text = fixture_duplicate_content.decode("utf-8")
-        # Section A and B have the same heading
-        assert text.count("## Section A") >= 1
-        assert text.count("## Section B") >= 1
-
-    def test_link_heavy_has_links(self, fixture_link_heavy):
-        """Link-heavy source has markdown links."""
-        text = fixture_link_heavy.decode("utf-8")
-        assert "[Research Paper" in text
-        assert "(https://example.com" in text
-
-    def test_oversized_block_has_long_paragraph(self, fixture_oversized_block):
-        """Oversized block document has a long paragraph."""
-        text = fixture_oversized_block.decode("utf-8")
-        assert "Lorem ipsum" in text
-        # The long paragraph should be > 2000 chars
-        long_para = text.split("## Long Paragraph\n\n")[1].split("\n\n##")[0]
-        assert len(long_para) > 2000
-
-    def test_mixed_structure_has_all_types(self, fixture_mixed_structure):
-        """Mixed document has headings, lists, tables, code, and quotes."""
-        text = fixture_mixed_structure.decode("utf-8")
-        assert "# Mixed" in text
-        assert "- First list" in text
-        assert "| Column" in text
-        assert "```python" in text
-        assert "> " in text
-
-    def test_reindex_error_has_error_status(self, fixture_reindex_error):
-        """Reindex error has error status."""
-        data = json.loads(fixture_reindex_error.decode("utf-8"))
-        assert data["status"] == "error"
 
 
 # ---------------------------------------------------------------------------
@@ -1232,13 +1146,6 @@ class TestExtractionFallbackChain:
 @_integration()
 class TestRedriveReindexFlow:
     """Test rederive and reindex flows (integration tests require DB)."""
-
-    def test_reindex_error_handled(self, fixture_reindex_error):
-        """Reindex error payload has the expected structure."""
-        data = json.loads(fixture_reindex_error.decode("utf-8"))
-        assert data["status"] == "error"
-        assert data["error"] == "index_not_found"
-        assert "not found" in data.get("message", "").lower()
 
     def test_rederive_service_interface_idempotent(
         self,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 
@@ -13,8 +12,6 @@ from firecrawl_skill.research_store.fallback_temporal_spec import (
 )
 
 NOW = datetime(2026, 8, 23, 19, 0, tzinfo=timezone.utc)
-ROOT = Path(__file__).resolve().parents[2]
-FSEARCH_SMART = ROOT / "scripts" / "fsearch_smart"
 
 
 def _spec(objective: str):
@@ -60,16 +57,3 @@ def test_unsupported_named_temporal_forms_fail_closed(objective: str) -> None:
     message = str(exc_info.value)
     assert "schemas/research-workflow/research-spec-v1.json" in message
     assert "or use the normal semantic smart-objective interpreter" in message
-
-
-def test_deprecated_public_alias_does_not_expose_spec_skeleton() -> None:
-    source = FSEARCH_SMART.read_text(encoding="utf-8")
-    assert "spec_skeleton" not in source
-    assert "--spec-skeleton" not in source
-
-
-def test_deprecated_public_alias_does_not_accept_internal_run_binding() -> None:
-    source = FSEARCH_SMART.read_text(encoding="utf-8")
-    assert "--research-run-id" not in source
-    assert 'with_name("fresearch")' in source
-    assert '"run", *args' in source

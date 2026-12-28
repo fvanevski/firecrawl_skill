@@ -269,6 +269,35 @@ def test_shared_snapshot_roles_count_chunks_once_in_checkpoint_membership(
     assert checkpoint.expected_count == seal.expected_chunk_count
 
 
+def test_retrying_a_candidate_starts_a_separate_promotion_subject(
+    promotion_config: StoreConfig,
+):
+    runs = build_run_service(promotion_config)
+    extraction = build_extraction_service(promotion_config)
+    status = runs.create(
+        "retried extraction",
+        f"fr_retried_extraction_{uuid4().hex}",
+        execution_mode="autonomous_local",
+    )
+    candidate_id = _insert_candidate(status.id, "retry")
+    failed = extraction.create_attempt(candidate_id, status.id)
+    extraction.complete_attempt(
+        failed, "failed", failure_class="internal", error_message="first try"
+    )
+    retried = extraction.create_attempt(candidate_id, status.id)
+    extraction.complete_attempt(
+        retried, "succeeded", raw_blob=extraction.store_raw_blob(b"second try")
+    )
+
+    stages: dict[object, list[str]] = {}
+    for event in AssetPromotionService(runs.uow_factory).list_events(status.id):
+        stages.setdefault(event["subject_id"], []).append(event["to_stage"])
+    assert sorted(stages.values()) == [
+        ["discovered", "selected_for_extraction"],
+        ["discovered", "selected_for_extraction", "extracted"],
+    ]
+
+
 def test_database_rejects_non_addressing_membership_rows(
     promotion_config: StoreConfig,
 ):
@@ -302,8 +331,8 @@ def test_database_rejects_non_addressing_membership_rows(
     membership_sha256 = _canonical_sha256([member_payload])
 
     cases = (
-        ("0" * 64, membership_sha256, chunk_ids, "member SHA-256"),
-        (member_sha256, "0" * 64, chunk_ids, "seal SHA-256"),
+        ("0" * 64, membership_sha256, chunk_ids, "member SHA-256", 1, 0),
+        (member_sha256, "0" * 64, chunk_ids, "seal SHA-256", 1, 0),
         (
             _canonical_sha256(
                 _member_payload(
@@ -319,9 +348,13 @@ def test_database_rejects_non_addressing_membership_rows(
             ),
             (chunk_ids[0], chunk_ids[0]),
             "non-null, unique, and sorted",
+            1,
+            0,
         ),
+        (member_sha256, membership_sha256, chunk_ids, "expected asset count", 2, 0),
+        (member_sha256, membership_sha256, chunk_ids, "expected chunk count", 1, 1),
     )
-    for member_hash, seal_hash, stored_chunks, message in cases:
+    for member_hash, seal_hash, stored_chunks, message, assets, extra_chunks in cases:
         with (
             pytest.raises(Exception, match=message),
             connect(_test_dsn()) as connection,
@@ -333,14 +366,15 @@ def test_database_rejects_non_addressing_membership_rows(
                        membership_sha256,expected_asset_count,
                        expected_chunk_count,actor_type,actor_identifier,
                        policy_version,reason_code,reason)
-                     VALUES(%s,1,%s,%s,1,%s,'integration-test',
+                     VALUES(%s,1,%s,%s,%s,%s,'integration-test',
                        'negative-database-test','test-v1','invalid_seal',
                        'the database must reject this row') RETURNING id""",
                 (
                     status.id,
                     status.lifecycle_revision,
                     seal_hash,
-                    len(set(stored_chunks)),
+                    assets,
+                    len(set(stored_chunks)) + extra_chunks,
                 ),
             )
             seal_row = cursor.fetchone()

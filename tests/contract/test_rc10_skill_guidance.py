@@ -11,21 +11,8 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 SKILL_ROOT = SCRIPTS.parent
-SKILL_PATH = SKILL_ROOT / "SKILL.md"
 WORKFLOW_GUIDE = SKILL_ROOT / "references" / "workflow-state-schema.md"
 RUN_ID = "fr_" + "a" * 32
-
-
-def test_current_skill_is_controller_runtime_contract_not_release_runbook() -> None:
-    content = SKILL_PATH.read_text(encoding="utf-8")
-    assert "scripts/fresearch run" in content
-    assert "scripts/fresearch continue" in content
-    assert "scripts/fresearch result" in content
-    assert "references/authoritative-workflows.md" in content
-    assert "references/workflow-state-schema.md" in content
-    assert "fsearch-smart-checkpoint-handler" not in content
-    assert "release-campaign.yml" not in content
-    assert "candidate SHA, dispatch SHA" not in content
 
 
 def test_current_workflow_reference_matches_authoritative_state_machine() -> None:

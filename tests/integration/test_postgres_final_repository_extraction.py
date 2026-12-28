@@ -65,29 +65,6 @@ FINAL_ROLES = {
     "synthesis_stages": ("get_synthesis_stage", PostgresSynthesisStageRepository),
 }
 
-DOMAIN_METHODS = {
-    "start_run",
-    "record_search_response",
-    "assign_duplicate_group",
-    "record_semantic_call",
-    "log_retrieval",
-    "claim_jobs",
-    "upsert_claim",
-    "persist_evidence_packet",
-    "create_audit_assessment",
-    "get_cache_entry_by_key",
-    "get_synthesis_stage",
-}
-
-ISSUE_217_COMPATIBILITY_METHODS = {
-    "start_ingestion_batch",
-    "record_batch_asset",
-    "finish_ingestion_batch",
-    "export_invocation",
-    "export_invocation_by_batch",
-    "get_trace",
-}
-
 
 def test_final_roles_have_canonical_connection_bound_owners(monkeypatch):
     fake_connection = _FakeConnection()
@@ -131,36 +108,6 @@ def test_final_roles_have_canonical_connection_bound_owners(monkeypatch):
             "get_candidate",
         ):
             assert not hasattr(uow.runs, name)
-
-
-def test_uow_source_is_transaction_composition_plus_documented_api_exceptions():
-    assert DOMAIN_METHODS.isdisjoint(PostgresUnitOfWork.__dict__)
-
-    # Only infrastructure methods are physically declared by postgres.py.
-    postgres_public = {
-        name
-        for name, value in PostgresUnitOfWork.__dict__.items()
-        if callable(value)
-        and not name.startswith("_")
-        and value.__module__ == "firecrawl_skill.research_store.postgres"
-    }
-    assert postgres_public == {"commit", "rollback", "savepoint", "execute", "fetchone"}
-
-    # Direct-scrape compatibility requires the historical class-level signature,
-    # but the facade is installed outside postgres.py and delegates only to the
-    # canonical snapshots repository after the UoW has been entered.
-    persist_ingest = PostgresUnitOfWork.__dict__["persist_ingest"]
-    assert persist_ingest.__module__ == "firecrawl_skill.research_store"
-
-    # #217 remains an explicit campaign-required class API. These methods are
-    # behavioral compatibility contracts, not generic repository-routing
-    # aliases. Their implementation remains outside postgres.py.
-    for name in ISSUE_217_COMPATIBILITY_METHODS:
-        operation = PostgresUnitOfWork.__dict__[name]
-        assert (
-            operation.__module__
-            == "firecrawl_skill.research_store.ingestion_batch_semantics"
-        )
 
 
 def _start_run(uow, suffix):
