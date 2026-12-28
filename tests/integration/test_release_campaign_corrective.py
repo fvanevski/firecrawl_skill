@@ -6,7 +6,6 @@ import copy
 import itertools
 import json
 import os
-import tomllib
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -20,7 +19,6 @@ from verify_release_campaign_strict import validate_timing_diagnostics
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 ROOT = SCRIPTS.parent
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release-campaign.yml"
-PROFILE_AUTHORITY = ROOT / "ci" / "test-profiles.toml"
 TIMING_DOC = ROOT / "references" / "release-campaign-timing-diagnostics.md"
 
 
@@ -195,14 +193,6 @@ def test_release_workflow_uses_executable_strict_gate_contracts():
     assert '--verify "${{ steps.verify.outcome }}"' in workflow
     assert '--upload "${{ steps.upload.outcome }}"' in workflow
     assert "gate_failed=" not in workflow
-
-
-def test_corrective_database_regression_is_owned_by_release_profile():
-    authority = tomllib.loads(PROFILE_AUTHORITY.read_text(encoding="utf-8"))
-    release = authority["profiles"]["release"]
-    assert authority["python_version"] == "3.13"
-    assert set(release["services"]) == {"postgres", "qdrant", "valkey"}
-    assert "corrective" in release["ownership_tokens"]
 
 
 def test_junit_verifier_rejects_missing_or_skipped_corrective_case(

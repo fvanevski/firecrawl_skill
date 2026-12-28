@@ -253,8 +253,8 @@ Run:
 ```bash
 ruff check .
 ruff format --check .
-env PYTHONDONTWRITEBYTECODE=1 \
-  pytest -q -p no:cacheprovider tests/
+pyrefly check
+scripts/run-tests
 ```
 
-Integration tests must target an explicitly disposable PostgreSQL database and the exact configured Qdrant and Valkey fixtures. Canonical live validation runs only through `scripts/live_validate.py`, remains operation-capped, records the exact candidate SHA, never restores retired `fsearch_smart` options, and confines destructive faults to repository-sanctioned disposable services. Treat profile-declared-but-unreached cases as explicit `NOT_EVALUATED` evidence, never as an omitted denominator, and require current typed public `fresearch`/`fsearch`/`fscrape` contracts before claiming live capability success. See `live-smoke-fault-testing.md` for the normative evidence, cleanup, reporting, and destructive-boundary contract.
+`scripts/run-tests` supplies disposable databases; see `references/testing.md`. Canonical live validation runs only through `scripts/live_validate.py`, remains operation-capped, records the exact candidate SHA, never restores retired `fsearch_smart` options, and confines destructive faults to repository-sanctioned disposable services. Treat profile-declared-but-unreached cases as explicit `NOT_EVALUATED` evidence, never as an omitted denominator, and require current typed public `fresearch`/`fsearch`/`fscrape` contracts before claiming live capability success. See `live-smoke-fault-testing.md` for the normative evidence, cleanup, reporting, and destructive-boundary contract.

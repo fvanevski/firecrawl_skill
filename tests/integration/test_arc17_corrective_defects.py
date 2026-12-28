@@ -1872,346 +1872,334 @@ def test_autonomous_none_rejected_then_canonical_accepted():
 
 
 @_pg_skip
-def test_deterministic_prompt_version_matches_stage_and_call():
-    import os
+def test_deterministic_prompt_version_matches_stage_and_call(monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES", "1")
+    from dataclasses import replace
 
-    os.environ["FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES"] = "1"
-    try:
-        from dataclasses import replace
+    from completion_provenance_test_support import seed_completion_prerequisites
 
-        from completion_provenance_test_support import seed_completion_prerequisites
+    from firecrawl_skill.research_store.assessment.evidence import EvidenceService
+    from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
+    from firecrawl_skill.research_store.composition import (
+        build_run_service,
+        build_service,
+        build_workflow_operation_service,
+    )
+    from firecrawl_skill.research_store.config import StoreConfig
+    from firecrawl_skill.research_store.domain import (
+        IngestRequest,
+        SynthesisStageName,
+    )
+    from firecrawl_skill.research_store.postgres import connect, migrate
+    from firecrawl_skill.research_store.semantic_service import SemanticCallService
 
-        from firecrawl_skill.research_store.assessment.evidence import EvidenceService
-        from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
-        from firecrawl_skill.research_store.composition import (
-            build_run_service,
-            build_service,
-            build_workflow_operation_service,
-        )
-        from firecrawl_skill.research_store.config import StoreConfig
-        from firecrawl_skill.research_store.domain import (
-            IngestRequest,
-            SynthesisStageName,
-        )
-        from firecrawl_skill.research_store.postgres import connect, migrate
-        from firecrawl_skill.research_store.semantic_service import SemanticCallService
-
-        migrate(_PG_DSN)
-        config = replace(
-            StoreConfig.from_env(),
-            database_url=_PG_DSN,
-            blob_root=Path("/tmp/arc17-pg-test-blobs"),
-            qdrant_collection=f"arc17-determ-{uuid4().hex}",
-            embedding_dimension=4,
-        )
-        runs = build_run_service(config)
-        corpus = build_service(config)
-        external_id = f"arc17-determ-{uuid4().hex}"
-        status = runs.create(
-            "arc17 deterministic test",
-            external_id,
-            execution_mode="deterministic_debug",
-        )
-        manifest = corpus.ingest_batch(
-            f"fc-{uuid4().hex}",
-            "scrape",
-            [
-                IngestRequest(
-                    f"https://example/{uuid4().hex}",
-                    b"# Test evidence\n\nPostgreSQL owns authoritative provenance.",
-                )
-            ],
-            research_run_external_id=external_id,
-        )
-        assert manifest["failure_count"] == 0
-        revision = status.lifecycle_revision
-        for next_state in (
-            "planning",
-            "corpus_review",
-            "acquiring",
-            "extracting",
-            "indexing",
-        ):
-            runs.transition(
-                status.id,
-                next_state,
-                expected_revision=revision,
-                idempotency_key=f"test:{external_id}:{next_state}",
-                actor_type="integration-test",
+    migrate(_PG_DSN)
+    config = replace(
+        StoreConfig.from_env(),
+        database_url=_PG_DSN,
+        blob_root=Path("/tmp/arc17-pg-test-blobs"),
+        qdrant_collection=f"arc17-determ-{uuid4().hex}",
+        embedding_dimension=4,
+    )
+    runs = build_run_service(config)
+    corpus = build_service(config)
+    external_id = f"arc17-determ-{uuid4().hex}"
+    status = runs.create(
+        "arc17 deterministic test",
+        external_id,
+        execution_mode="deterministic_debug",
+    )
+    manifest = corpus.ingest_batch(
+        f"fc-{uuid4().hex}",
+        "scrape",
+        [
+            IngestRequest(
+                f"https://example/{uuid4().hex}",
+                b"# Test evidence\n\nPostgreSQL owns authoritative provenance.",
             )
-            revision += 1
-        with connect(_PG_DSN) as conn, conn.cursor() as cursor:
-            cursor.execute(
-                """UPDATE index_jobs job SET status='complete', completed_at=now(), error=NULL,
-                          lease_token=NULL, lease_owner=NULL, lease_expires_at=NULL
-                     FROM embedding_manifests manifest JOIN chunks chunk ON chunk.id=manifest.chunk_id
-                     JOIN documents document ON document.id=chunk.document_id
-                     JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
-                    WHERE job.manifest_id=manifest.id AND asset.run_id=%s""",
-                (status.id,),
-            )
-            assert cursor.rowcount > 0
-            cursor.execute(
-                """UPDATE embedding_manifests manifest SET index_status='complete', indexed_at=now(), error=NULL
-                     FROM chunks chunk JOIN documents document ON document.id=chunk.document_id
-                     JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
-                    WHERE manifest.chunk_id=chunk.id AND asset.run_id=%s""",
-                (status.id,),
-            )
-        workflow = build_workflow_operation_service(config)
-        workflow._finalize_indexing(
-            external_id,
-            f"test:{external_id}:finalize-indexing",
+        ],
+        research_run_external_id=external_id,
+    )
+    assert manifest["failure_count"] == 0
+    revision = status.lifecycle_revision
+    for next_state in (
+        "planning",
+        "corpus_review",
+        "acquiring",
+        "extracting",
+        "indexing",
+    ):
+        runs.transition(
+            status.id,
+            next_state,
+            expected_revision=revision,
+            idempotency_key=f"test:{external_id}:{next_state}",
+            actor_type="integration-test",
         )
-        status = runs.status(run_id=status.id)
-        assert status.state == "coverage_review"
-        run_id = status.id
-        seed_completion_prerequisites(runs.uow_factory, run_id)
-        semantic = SemanticCallService(runs.uow_factory)
-        evidence = EvidenceService(runs.uow_factory, budget_policy=DEFAULT_POLICY)
-        service = LocalSynthesisService(
-            semantic_service=semantic,
-            evidence_service=evidence,
-            config=config,
+        revision += 1
+    with connect(_PG_DSN) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """UPDATE index_jobs job SET status='complete', completed_at=now(), error=NULL,
+                      lease_token=NULL, lease_owner=NULL, lease_expires_at=NULL
+                 FROM embedding_manifests manifest JOIN chunks chunk ON chunk.id=manifest.chunk_id
+                 JOIN documents document ON document.id=chunk.document_id
+                 JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
+                WHERE job.manifest_id=manifest.id AND asset.run_id=%s""",
+            (status.id,),
         )
-        summary = service.run_synthesis(
-            run_id=run_id,
-            packet_revision=1,
-            model_name="",
+        assert cursor.rowcount > 0
+        cursor.execute(
+            """UPDATE embedding_manifests manifest SET index_status='complete', indexed_at=now(), error=NULL
+                 FROM chunks chunk JOIN documents document ON document.id=chunk.document_id
+                 JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
+                WHERE manifest.chunk_id=chunk.id AND asset.run_id=%s""",
+            (status.id,),
         )
-        assert summary["overall_status"] == "completed"
+    workflow = build_workflow_operation_service(config)
+    workflow._finalize_indexing(
+        external_id,
+        f"test:{external_id}:finalize-indexing",
+    )
+    status = runs.status(run_id=status.id)
+    assert status.state == "coverage_review"
+    run_id = status.id
+    seed_completion_prerequisites(runs.uow_factory, run_id)
+    semantic = SemanticCallService(runs.uow_factory)
+    evidence = EvidenceService(runs.uow_factory, budget_policy=DEFAULT_POLICY)
+    service = LocalSynthesisService(
+        semantic_service=semantic,
+        evidence_service=evidence,
+        config=config,
+    )
+    summary = service.run_synthesis(
+        run_id=run_id,
+        packet_revision=1,
+        model_name="",
+    )
+    assert summary["overall_status"] == "completed"
 
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT stage_name, prompt_version, model_name, semantic_call_id, semantic_artifact_id FROM synthesis_stages WHERE run_id=%s ORDER BY id",
-                (str(run_id),),
-            )
-            stages = cur.fetchall()
-        expected_prompt_version = "synthesis-v1"
-        expected_stage_names = {s.value for s in SynthesisStageName}
-        assert {s[0] for s in stages} == expected_stage_names
-        stages_with_calls = {"outline", "draft", "citation_pass"}
-        for stage_name, prompt_version, model_name, call_id, artifact_id in stages:
-            assert model_name == ""
-            assert prompt_version == expected_prompt_version
-            if stage_name in stages_with_calls:
-                assert call_id is not None
-                assert artifact_id is not None
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT stage_name, prompt_version, model_name, semantic_call_id, semantic_artifact_id FROM synthesis_stages WHERE run_id=%s ORDER BY id",
+            (str(run_id),),
+        )
+        stages = cur.fetchall()
+    expected_prompt_version = "synthesis-v1"
+    expected_stage_names = {s.value for s in SynthesisStageName}
+    assert {s[0] for s in stages} == expected_stage_names
+    stages_with_calls = {"outline", "draft", "citation_pass"}
+    for stage_name, prompt_version, model_name, call_id, artifact_id in stages:
+        assert model_name == ""
+        assert prompt_version == expected_prompt_version
+        if stage_name in stages_with_calls:
+            assert call_id is not None
+            assert artifact_id is not None
 
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT ss.stage_name, ss.semantic_call_id, ss.semantic_artifact_id, sc.id, sc.prompt_version, sc.model FROM synthesis_stages ss JOIN semantic_calls sc ON sc.id=ss.semantic_call_id WHERE ss.run_id=%s",
-                (str(run_id),),
-            )
-            links = cur.fetchall()
-        for (
-            stage_name,
-            stage_call_id,
-            artifact_id,
-            call_id,
-            call_pv,
-            call_model,
-        ) in links:
-            assert stage_call_id == call_id
-            assert call_pv == expected_prompt_version
-            assert call_model == ""
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT ss.stage_name, ss.semantic_call_id, ss.semantic_artifact_id, sc.id, sc.prompt_version, sc.model FROM synthesis_stages ss JOIN semantic_calls sc ON sc.id=ss.semantic_call_id WHERE ss.run_id=%s",
+            (str(run_id),),
+        )
+        links = cur.fetchall()
+    for (
+        stage_name,
+        stage_call_id,
+        artifact_id,
+        call_id,
+        call_pv,
+        call_model,
+    ) in links:
+        assert stage_call_id == call_id
+        assert call_pv == expected_prompt_version
+        assert call_model == ""
 
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT sa.id, sa.validation_status FROM semantic_artifacts sa JOIN synthesis_stages ss ON ss.semantic_artifact_id=sa.id WHERE ss.run_id=%s",
-                (str(run_id),),
-            )
-            artifacts = cur.fetchall()
-        for art_id, art_status in artifacts:
-            assert art_status == "valid"
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT sa.id, sa.validation_status FROM semantic_artifacts sa JOIN synthesis_stages ss ON ss.semantic_artifact_id=sa.id WHERE ss.run_id=%s",
+            (str(run_id),),
+        )
+        artifacts = cur.fetchall()
+    for art_id, art_status in artifacts:
+        assert art_status == "valid"
 
-        assert status.external_id is not None
-        finished = workflow.finish_run(status.external_id, outcome="satisfied")
-        assert finished.state == "completed"
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT state, completed_at IS NOT NULL FROM research_runs WHERE id=%s",
-                (str(run_id),),
-            )
-            row = cur.fetchone()
-            assert row is not None
-            assert row[0] == "completed"
-            assert row[1] is True
-    finally:
-        del os.environ["FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES"]
+    assert status.external_id is not None
+    finished = workflow.finish_run(status.external_id, outcome="satisfied")
+    assert finished.state == "completed"
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT state, completed_at IS NOT NULL FROM research_runs WHERE id=%s",
+            (str(run_id),),
+        )
+        row = cur.fetchone()
+        assert row is not None
+        assert row[0] == "completed"
+        assert row[1] is True
 
 
 @_pg_skip
-def test_prompt_version_divergence_fails_terminal_completion():
-    import os
+def test_prompt_version_divergence_fails_terminal_completion(monkeypatch):
+    monkeypatch.setenv("FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES", "1")
+    from dataclasses import replace
 
-    os.environ["FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES"] = "1"
-    try:
-        from dataclasses import replace
+    from completion_provenance_test_support import seed_completion_prerequisites
 
-        from completion_provenance_test_support import seed_completion_prerequisites
+    from firecrawl_skill.research_store.assessment.evidence import EvidenceService
+    from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
+    from firecrawl_skill.research_store.composition import (
+        build_run_service,
+        build_service,
+        build_workflow_operation_service,
+    )
+    from firecrawl_skill.research_store.config import StoreConfig
+    from firecrawl_skill.research_store.domain import IngestRequest
+    from firecrawl_skill.research_store.postgres import connect, migrate
+    from firecrawl_skill.research_store.semantic_service import SemanticCallService
+    from firecrawl_skill.research_store.workflow_service import (
+        WorkflowBoundaryError,
+    )
 
-        from firecrawl_skill.research_store.assessment.evidence import EvidenceService
-        from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
-        from firecrawl_skill.research_store.composition import (
-            build_run_service,
-            build_service,
-            build_workflow_operation_service,
+    migrate(_PG_DSN)
+    config = replace(
+        StoreConfig.from_env(),
+        database_url=_PG_DSN,
+        blob_root=Path("/tmp/arc17-pg-test-blobs"),
+        qdrant_collection=f"arc17-div-{uuid4().hex}",
+        embedding_dimension=4,
+    )
+    runs = build_run_service(config)
+    corpus = build_service(config)
+    external_id = f"arc17-diverge-pv-{uuid4().hex}"
+    status = runs.create(
+        "arc17 divergence test",
+        external_id,
+        execution_mode="deterministic_debug",
+    )
+    manifest = corpus.ingest_batch(
+        f"fc-{uuid4().hex}",
+        "scrape",
+        [
+            IngestRequest(
+                f"https://example/{uuid4().hex}",
+                b"# Test evidence\n\nPostgreSQL owns authoritative provenance.",
+            )
+        ],
+        research_run_external_id=external_id,
+    )
+    assert manifest["failure_count"] == 0
+    revision = status.lifecycle_revision
+    for next_state in (
+        "planning",
+        "corpus_review",
+        "acquiring",
+        "extracting",
+        "indexing",
+    ):
+        runs.transition(
+            status.id,
+            next_state,
+            expected_revision=revision,
+            idempotency_key=f"test:{external_id}:{next_state}",
+            actor_type="integration-test",
         )
-        from firecrawl_skill.research_store.config import StoreConfig
-        from firecrawl_skill.research_store.domain import IngestRequest
-        from firecrawl_skill.research_store.postgres import connect, migrate
-        from firecrawl_skill.research_store.semantic_service import SemanticCallService
-        from firecrawl_skill.research_store.workflow_service import (
-            WorkflowBoundaryError,
+        revision += 1
+    with connect(_PG_DSN) as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """UPDATE index_jobs job SET status='complete', completed_at=now(), error=NULL,
+                      lease_token=NULL, lease_owner=NULL, lease_expires_at=NULL
+                 FROM embedding_manifests manifest JOIN chunks chunk ON chunk.id=manifest.chunk_id
+                 JOIN documents document ON document.id=chunk.document_id
+                 JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
+                WHERE job.manifest_id=manifest.id AND asset.run_id=%s""",
+            (status.id,),
         )
-
-        migrate(_PG_DSN)
-        config = replace(
-            StoreConfig.from_env(),
-            database_url=_PG_DSN,
-            blob_root=Path("/tmp/arc17-pg-test-blobs"),
-            qdrant_collection=f"arc17-div-{uuid4().hex}",
-            embedding_dimension=4,
+        assert cursor.rowcount > 0
+        cursor.execute(
+            """UPDATE embedding_manifests manifest SET index_status='complete', indexed_at=now(), error=NULL
+                 FROM chunks chunk JOIN documents document ON document.id=chunk.document_id
+                 JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
+                WHERE manifest.chunk_id=chunk.id AND asset.run_id=%s""",
+            (status.id,),
         )
-        runs = build_run_service(config)
-        corpus = build_service(config)
-        external_id = f"arc17-diverge-pv-{uuid4().hex}"
-        status = runs.create(
-            "arc17 divergence test",
-            external_id,
-            execution_mode="deterministic_debug",
+    workflow = build_workflow_operation_service(config)
+    workflow._finalize_indexing(
+        external_id,
+        f"test:{external_id}:finalize-indexing",
+    )
+    status = runs.status(run_id=status.id)
+    assert status.state == "coverage_review"
+    run_id = status.id
+    seed_completion_prerequisites(runs.uow_factory, run_id)
+    semantic = SemanticCallService(runs.uow_factory)
+    evidence = EvidenceService(runs.uow_factory, budget_policy=DEFAULT_POLICY)
+    service = LocalSynthesisService(
+        semantic_service=semantic,
+        evidence_service=evidence,
+        config=config,
+    )
+    summary = service.run_synthesis(
+        run_id=run_id,
+        packet_revision=1,
+        model_name="",
+    )
+    assert summary["overall_status"] == "completed"
+
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT sc.stage, sc.prompt_version, sc.model FROM semantic_calls sc JOIN synthesis_stages ss ON ss.run_id=sc.run_id AND ss.stage_name=sc.stage WHERE sc.run_id=%s AND ss.stage_name='draft'",
+            (str(run_id),),
         )
-        manifest = corpus.ingest_batch(
-            f"fc-{uuid4().hex}",
-            "scrape",
-            [
-                IngestRequest(
-                    f"https://example/{uuid4().hex}",
-                    b"# Test evidence\n\nPostgreSQL owns authoritative provenance.",
-                )
-            ],
-            research_run_external_id=external_id,
+        draft_call_row = cur.fetchone()
+        assert draft_call_row is not None
+        _, original_draft_pv, _ = draft_call_row
+        assert original_draft_pv == "synthesis-v1"
+
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT ss.stage_name, ss.prompt_version, sc.prompt_version FROM synthesis_stages ss LEFT JOIN semantic_calls sc ON sc.id=ss.semantic_call_id WHERE ss.run_id=%s",
+            (str(run_id),),
         )
-        assert manifest["failure_count"] == 0
-        revision = status.lifecycle_revision
-        for next_state in (
-            "planning",
-            "corpus_review",
-            "acquiring",
-            "extracting",
-            "indexing",
-        ):
-            runs.transition(
-                status.id,
-                next_state,
-                expected_revision=revision,
-                idempotency_key=f"test:{external_id}:{next_state}",
-                actor_type="integration-test",
-            )
-            revision += 1
-        with connect(_PG_DSN) as conn, conn.cursor() as cursor:
-            cursor.execute(
-                """UPDATE index_jobs job SET status='complete', completed_at=now(), error=NULL,
-                          lease_token=NULL, lease_owner=NULL, lease_expires_at=NULL
-                     FROM embedding_manifests manifest JOIN chunks chunk ON chunk.id=manifest.chunk_id
-                     JOIN documents document ON document.id=chunk.document_id
-                     JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
-                    WHERE job.manifest_id=manifest.id AND asset.run_id=%s""",
-                (status.id,),
-            )
-            assert cursor.rowcount > 0
-            cursor.execute(
-                """UPDATE embedding_manifests manifest SET index_status='complete', indexed_at=now(), error=NULL
-                     FROM chunks chunk JOIN documents document ON document.id=chunk.document_id
-                     JOIN research_run_assets asset ON asset.snapshot_id=document.snapshot_id
-                    WHERE manifest.chunk_id=chunk.id AND asset.run_id=%s""",
-                (status.id,),
-            )
-        workflow = build_workflow_operation_service(config)
-        workflow._finalize_indexing(
-            external_id,
-            f"test:{external_id}:finalize-indexing",
+        pre_mutation = cur.fetchall()
+    for stage_name, stage_pv, call_pv in pre_mutation:
+        if call_pv is not None:
+            assert stage_pv == call_pv
+
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE synthesis_stages SET prompt_version='divergent-v2' WHERE run_id=%s AND stage_name='draft'",
+            (str(run_id),),
         )
-        status = runs.status(run_id=status.id)
-        assert status.state == "coverage_review"
-        run_id = status.id
-        seed_completion_prerequisites(runs.uow_factory, run_id)
-        semantic = SemanticCallService(runs.uow_factory)
-        evidence = EvidenceService(runs.uow_factory, budget_policy=DEFAULT_POLICY)
-        service = LocalSynthesisService(
-            semantic_service=semantic,
-            evidence_service=evidence,
-            config=config,
+        assert cur.rowcount == 1
+
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT prompt_version FROM semantic_calls WHERE run_id=%s AND stage='draft'",
+            (str(run_id),),
         )
-        summary = service.run_synthesis(
-            run_id=run_id,
-            packet_revision=1,
-            model_name="",
+        call_row = cur.fetchone()
+        assert call_row is not None
+        assert call_row[0] == "synthesis-v1"
+
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT prompt_version FROM synthesis_stages WHERE run_id=%s AND stage_name='draft'",
+            (str(run_id),),
         )
-        assert summary["overall_status"] == "completed"
+        stage_row = cur.fetchone()
+        assert stage_row is not None
+        assert stage_row[0] == "divergent-v2"
 
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT sc.stage, sc.prompt_version, sc.model FROM semantic_calls sc JOIN synthesis_stages ss ON ss.run_id=sc.run_id AND ss.stage_name=sc.stage WHERE sc.run_id=%s AND ss.stage_name='draft'",
-                (str(run_id),),
-            )
-            draft_call_row = cur.fetchone()
-            assert draft_call_row is not None
-            _, original_draft_pv, _ = draft_call_row
-            assert original_draft_pv == "synthesis-v1"
+    with pytest.raises(WorkflowBoundaryError, match="prompt version does not match"):
+        assert status.external_id is not None
+        workflow.finish_run(status.external_id, outcome="satisfied")
 
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT ss.stage_name, ss.prompt_version, sc.prompt_version FROM synthesis_stages ss LEFT JOIN semantic_calls sc ON sc.id=ss.semantic_call_id WHERE ss.run_id=%s",
-                (str(run_id),),
-            )
-            pre_mutation = cur.fetchall()
-        for stage_name, stage_pv, call_pv in pre_mutation:
-            if call_pv is not None:
-                assert stage_pv == call_pv
-
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "UPDATE synthesis_stages SET prompt_version='divergent-v2' WHERE run_id=%s AND stage_name='draft'",
-                (str(run_id),),
-            )
-            assert cur.rowcount == 1
-
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT prompt_version FROM semantic_calls WHERE run_id=%s AND stage='draft'",
-                (str(run_id),),
-            )
-            call_row = cur.fetchone()
-            assert call_row is not None
-            assert call_row[0] == "synthesis-v1"
-
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT prompt_version FROM synthesis_stages WHERE run_id=%s AND stage_name='draft'",
-                (str(run_id),),
-            )
-            stage_row = cur.fetchone()
-            assert stage_row is not None
-            assert stage_row[0] == "divergent-v2"
-
-        with pytest.raises(
-            WorkflowBoundaryError, match="prompt version does not match"
-        ):
-            assert status.external_id is not None
-            workflow.finish_run(status.external_id, outcome="satisfied")
-
-        with connect(_PG_DSN) as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT state FROM research_runs WHERE id=%s",
-                (str(run_id),),
-            )
-            row = cur.fetchone()
-            assert row is not None
-            assert row[0] != "completed"
-    finally:
-        del os.environ["FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES"]
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT state FROM research_runs WHERE id=%s",
+            (str(run_id),),
+        )
+        row = cur.fetchone()
+        assert row is not None
+        assert row[0] != "completed"
 
 
 # ---------------------------------------------------------------------------

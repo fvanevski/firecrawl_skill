@@ -106,4 +106,4 @@ When documentation conflicts, use this order:
 3. current architecture/development references;
 4. historical issue/audit/remediation records, which are non-normative unless a current document explicitly incorporates a still-valid invariant.
 
-See `references/authoritative-workflows.md`, `references/research-store-architecture.md`, `references/workflow-state-schema.md`, `references/operations-runbook.md`, and `references/local-agent-assessment.md` for current operational and implementation detail.
+See `references/authoritative-workflows.md`, `references/research-store-architecture.md`, `references/workflow-state-schema.md`, and `references/operations-runbook.md` for current operational and implementation detail.

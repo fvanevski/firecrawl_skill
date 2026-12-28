@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Run the test suite against throwaway PostgreSQL, Qdrant and Valkey containers.
+#
+#   scripts/run-tests                         whole suite
+#   scripts/run-tests tests/unit -k budget    any pytest arguments
+#   scripts/run-tests --shard 1/4             one of four parallel CI shards
+#
+# Tests drop and recreate schemas, so inherited service URLs and credentials are
+# discarded and nothing here can reach a live store or model.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+shard=""
+if [[ "${1:-}" == --shard ]]; then
+  shard="${2:?--shard needs I/N}"
+  if ! [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
+    ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+    echo "run-tests: --shard needs I/N with 1 <= I <= N" >&2
+    exit 2
+  fi
+  index="${BASH_REMATCH[1]}" count="${BASH_REMATCH[2]}"
+  shift 2
+fi
+
+targets=()
+if [[ -n "$shard" ]]; then
+  # Hash each path so adding a test file never moves the others between shards.
+  while IFS= read -r file; do
+    hash="$(printf '%s' "$file" | cksum | cut -d' ' -f1)"
+    ((hash % count == index - 1)) && targets+=("$file")
+  done < <(find tests -name 'test_*.py' | LC_ALL=C sort)
+fi
+
+while IFS= read -r name; do
+  unset "$name"
+done < <(compgen -e | grep -E '(_API_KEY|_URL|_DSN)$|^(FIRECRAWL|RESEARCH|EMBEDDING|RERANKER|GENERATIVE|QDRANT|VALKEY)_' || true)
+
+namespace="fctest_$$"
+work="$(mktemp -d)"
+cleanup() {
+  docker rm -f "${namespace}_valkey" >/dev/null 2>&1 || true
+  scripts/disposable-test-services --namespace "$namespace" down >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+read -r pg_port qdrant_port < <(python - <<'PY'
+import socket
+
+sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
+print(*(s.getsockname()[1] for s in sockets))
+PY
+)
+services="$(scripts/disposable-test-services --namespace "$namespace" \
+  --pg-port "$pg_port" --qdrant-port "$qdrant_port" up)"
+eval "$services"
+export DATABASE_URL="$RESEARCH_STORE_TEST_DATABASE_URL"
+
+migration_db="${namespace}_migration_test"
+docker exec "${namespace}_pg" createdb -U postgres "$migration_db"
+export FIRECRAWL_CI_MIGRATION_DATABASE_URL="${DATABASE_URL%/*}/$migration_db"
+
+docker run --rm -d --name "${namespace}_valkey" -p 127.0.0.1::6379 \
+  valkey/valkey:8-alpine >/dev/null
+VALKEY_URL="redis://$(docker port "${namespace}_valkey" 6379/tcp)/0"
+export VALKEY_URL
+until docker exec "${namespace}_valkey" valkey-cli ping >/dev/null 2>&1; do sleep 0.2; done
+
+export EMBEDDING_MODEL=ci-deterministic EMBEDDING_REVISION=test EMBEDDING_DIMENSION=4
+export GENERATIVE_MODEL=ci-deterministic FIRECRAWL_LLM_LOCAL_MODEL=ci-deterministic
+# A closed port: an accidental model call fails instead of reaching a real one.
+export FIRECRAWL_LLM_LOCAL_BASE_URL=http://127.0.0.1:1/v1
+export FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES=1
+export BLOB_ROOT="$work/blobs" PYTHONDONTWRITEBYTECODE=1
+mkdir "$BLOB_ROOT"
+
+python -m pytest -q -ra "${targets[@]}" "$@" | tee "$work/output"
+
+# Every service is available here, so a skip means a test is not being run.
+if [[ "$(tail -n 1 "$work/output")" == *" skipped"* ]]; then
+  echo "run-tests: tests were skipped; run them or delete them" >&2
+  exit 1
+fi

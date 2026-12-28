@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tomllib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -743,15 +742,11 @@ def test_postgres_audit_readback_preserves_class_stage_elapsed_and_redaction(tmp
     assert attempt.get("normalized_blob") is None
 
 
-def test_issue_216_documentation_and_ci_contract():
+def test_issue_216_settings_are_documented():
     root = SCRIPTS.parent
     doc = (root / "references" / "extraction-preflight-timeouts.md").read_text(
         encoding="utf-8"
     )
-    authority = tomllib.loads(
-        (root / "ci" / "test-profiles.toml").read_text(encoding="utf-8")
-    )
-    acquisition = authority["profiles"]["acquisition"]
     for setting in (
         "FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS",
         "FIRECRAWL_EXTRACTION_PROVIDER_TIMEOUT_SECONDS",
@@ -762,5 +757,3 @@ def test_issue_216_documentation_and_ci_contract():
         assert setting in doc
     assert "unsupported_content_type" in doc
     assert "unsupported_format" in doc
-    assert "extraction_preflight" in acquisition["ownership_tokens"]
-    assert set(acquisition["services"]) == {"postgres", "qdrant"}
