@@ -6,7 +6,10 @@ from datetime import datetime, timezone
 from typing import Any, Self
 from uuid import UUID
 
+from read_model_test_support import candidate_record
+
 from firecrawl_skill.research_store.orchestrator import OrchestratorResult
+from firecrawl_skill.research_store.read_models import CandidateRecord
 from firecrawl_skill.research_store.resume_state_repository import (
     PostgresResumeStateReader,
 )
@@ -44,13 +47,13 @@ class _Candidates:
         candidate_id: str,
         *,
         run_id: UUID,
-    ) -> dict[str, Any]:
+    ) -> CandidateRecord:
         assert run_id == RUN_ID
-        return {
-            "id": candidate_id,
-            "canonical_url": f"https://example.test/{candidate_id}",
-            "original_url": f"https://origin.test/{candidate_id}",
-        }
+        return candidate_record(
+            run_id=run_id,
+            canonical_url=f"https://example.test/{candidate_id}",
+            original_url=f"https://origin.test/{candidate_id}",
+        )
 
 
 class _Uow:

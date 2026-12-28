@@ -29,7 +29,7 @@ class _Actions:
         self.budget_context = context
         return SimpleNamespace(kind="candidate_budget_override", action_id=ACTION_ID)
 
-    def ensure_scope_action(self, _status: Any, payload: dict[str, Any]) -> Any:
+    def ensure_coverage_gap_action(self, _status: Any, payload: dict[str, Any]) -> Any:
         self.scope_payload = dict(payload)
         return SimpleNamespace(kind="scope_change", action_id=ACTION_ID)
 

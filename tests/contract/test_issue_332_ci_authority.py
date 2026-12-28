@@ -151,6 +151,20 @@ def test_every_baseline_selector_has_exactly_one_profile_owner() -> None:
     assert set(REQUIRED_PROFILES) == set(membership)
 
 
+def test_every_test_file_belongs_to_a_ci_profile() -> None:
+    membership, _ = resolved_membership(ROOT)
+    selected = {
+        selector.base_path
+        for selectors in membership.values()
+        for selector in selectors
+    }
+    present = {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "tests").rglob("test_*.py")
+    }
+    assert present - selected == set()
+
+
 def test_service_backed_historical_selectors_do_not_fall_into_core() -> None:
     expected_owners = {
         "tests/acceptance/test_extraction_e2e.py": "acquisition",

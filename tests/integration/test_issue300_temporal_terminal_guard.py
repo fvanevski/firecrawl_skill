@@ -428,7 +428,7 @@ def test_one_fresh_passage_cannot_globally_satisfy_another_freshness_item(
         runs.uow_factory() as uow,
         pytest.raises(
             TemporalEvidenceError,
-            match="has no qualifying publication or explicit update",
+            match="unresolved:missing_update_authority",
         ),
     ):
         assert_temporal_evidence_satisfied(uow, status.id)

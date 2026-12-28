@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -10,6 +11,7 @@ from firecrawl_skill import model_gateway
 
 from .coverage_seed_service import CompleteCoverageService
 from .evidence_preparation_service import EvidencePreparationError
+from .read_models import ExtractedAssetRecord
 from .reporting.construction import LocalSynthesisService, ReportServiceError
 from .temporal_coverage import TemporalCoverageUnsatisfied
 
@@ -376,14 +378,24 @@ class CuratedSynthesisService:
             for item in ledger.items
         ]
 
-    def _sealed_assets(self, run_id: UUID, seal: Any) -> list[dict[str, Any]]:
+    def _sealed_assets(self, run_id: UUID, seal: Any) -> list[ExtractedAssetRecord]:
+        """Bind sealed membership to the persisted acquisition records.
+
+        The seal owns candidate, snapshot, and chunk membership. URLs come only
+        from the acquisition record because exact-source authority relies on them.
+        """
         by_subject = {
             str(item["id"]): item
             for item in self.promotion.list_assets(run_id)
             if item.get("id") is not None
         }
-        result: list[dict[str, Any]] = []
-        for member in seal.members:
+        with self.uow_factory() as uow:
+            acquired = {
+                record.snapshot_id: record
+                for record in uow.snapshots.resume_assets_for_run(run_id)
+            }
+        result: list[ExtractedAssetRecord] = []
+        for ordinal, member in enumerate(seal.members):
             subject = by_subject.get(str(member.subject_id))
             if subject is None or not subject.get("candidate_id"):
                 raise CuratedSynthesisError(
@@ -393,12 +405,18 @@ class CuratedSynthesisService:
                 raise CuratedSynthesisError(
                     f"sealed subject {member.subject_id} snapshot provenance changed"
                 )
+            record = acquired.get(UUID(str(member.snapshot_id)))
+            if record is None:
+                raise CuratedSynthesisError(
+                    f"sealed subject {member.subject_id} lacks acquisition provenance"
+                )
             result.append(
-                {
-                    "candidate_id": str(subject["candidate_id"]),
-                    "snapshot_id": str(member.snapshot_id),
-                    "chunk_ids": [str(value) for value in member.chunk_ids],
-                }
+                replace(
+                    record,
+                    candidate_id=UUID(str(subject["candidate_id"])),
+                    chunk_ids=tuple(UUID(str(value)) for value in member.chunk_ids),
+                    ordinal=ordinal,
+                )
             )
         return result
 
