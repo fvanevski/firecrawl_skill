@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Check the live services, then answer one small research question end to end.
+#
+#   scripts/live-smoke                  services, then one labelled research run
+#   scripts/live-smoke --services-only  read-only service check
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+
+case "${1:-}" in
+  "" | --services-only) ;;
+  *) echo "usage: scripts/live-smoke [--services-only]" >&2; exit 2 ;;
+esac
+
+"$SCRIPT_DIR/research-db" doctor --human
+[[ "${1:-}" == "--services-only" ]] && exit 0
+
+result="$("$SCRIPT_DIR/fresearch" run --delivery-mode self_synthesized \
+  "Live smoke test $(date -u +%F): what is the default port of PostgreSQL?")" || {
+  printf '%s\n' "$result"
+  echo "live-smoke: the research run failed" >&2
+  exit 1
+}
+printf '%s\n' "$result"
+python3 -c '
+import json, sys
+r = json.loads(sys.argv[1])
+ok = r.get("disposition") == "terminal_completed" and r.get("objective_satisfied") is True
+sys.exit(0 if ok else "live-smoke: the run did not complete with a satisfied objective")
+' "$result"
+echo "live-smoke: passed. Read the report and confirm that it gives port 5432." >&2

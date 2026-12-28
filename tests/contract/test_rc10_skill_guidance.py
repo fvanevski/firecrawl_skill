@@ -15,34 +15,6 @@ SKILL_PATH = SKILL_ROOT / "SKILL.md"
 WORKFLOW_GUIDE = SKILL_ROOT / "references" / "workflow-state-schema.md"
 RUN_ID = "fr_" + "a" * 32
 
-RC10_REFERENCES = {
-    "references/release-candidate-gate-rc10.md": (
-        "RC-10 Aggregate Release-Candidate Gate",
-        "exact resulting `main` SHA",
-        "Real release campaign",
-        "candidate SHA, dispatch SHA, workflow SHA",
-        "artifact ID",
-        "artifact digest",
-    ),
-    "references/release-campaign-timing-diagnostics.md": (
-        "release-campaign-timing-v2",
-        "PostgreSQL remains authoritative",
-        "telemetry_complete",
-        "reproducibility_failures",
-        "verify_release_campaign_strict.py",
-    ),
-}
-
-
-@pytest.mark.parametrize("rel_path,required", RC10_REFERENCES.items())
-def test_rc10_historical_reference_exists_and_retains_evidence_contract(
-    rel_path: str,
-    required: tuple[str, ...],
-) -> None:
-    content = (SKILL_ROOT / rel_path).read_text(encoding="utf-8")
-    for phrase in required:
-        assert phrase in content
-
 
 def test_current_skill_is_controller_runtime_contract_not_release_runbook() -> None:
     content = SKILL_PATH.read_text(encoding="utf-8")

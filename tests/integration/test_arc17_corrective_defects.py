@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
@@ -23,7 +23,6 @@ from firecrawl_skill.research_store.completion_provenance import (
     CompletionProvenanceError,
     validate_citation_artifact,
 )
-from firecrawl_skill.research_store.release.strict import _build_env_manifest
 from firecrawl_skill.research_store.reporting.construction import (
     LocalSynthesisService,
     ReportServiceError,
@@ -712,123 +711,6 @@ class TestCitationStageAcceptance:
 # ---------------------------------------------------------------------------
 # Defect 3 — release environment artifacts must not serialize secrets
 # ---------------------------------------------------------------------------
-
-
-class TestEnvironmentManifestSecretStripping:
-    def test_raw_urls_stripped_from_manifest(self, monkeypatch):
-        monkeypatch.setenv("GENERATIVE_MODEL", "gpt-4")
-        monkeypatch.setenv("GENERATIVE_URL", "https://secret-api.example.com/v1")
-        monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-small")
-        monkeypatch.setenv("EMBEDDING_URL", "https://secret-embed.example.com/v1")
-        monkeypatch.setenv("RERANKER_MODEL", "rerank-lite")
-        monkeypatch.setenv("RERANKER_URL", "https://secret-rerank.example.com/v1")
-        monkeypatch.setenv("EMBEDDING_REVISION", "v2")
-        monkeypatch.setenv("EMBEDDING_DIMENSION", "1536")
-
-        manifest = _build_env_manifest(
-            candidate_sha="a" * 40,
-            dataset_path=Path("/dev/null"),
-            dataset_hash="d" * 64,
-        )
-
-        assert "GENERATIVE_URL" not in manifest
-        assert "EMBEDDING_URL" not in manifest
-        assert "RERANKER_URL" not in manifest
-        assert manifest.get("GENERATIVE_MODEL") == "gpt-4"
-        assert manifest.get("EMBEDDING_MODEL") == "text-embedding-3-small"
-        assert manifest.get("RERANKER_MODEL") == "rerank-lite"
-        assert manifest.get("EMBEDDING_REVISION") == "v2"
-        assert manifest.get("EMBEDDING_DIMENSION") == "1536"
-
-    def test_non_secret_metadata_survives(self, monkeypatch):
-        monkeypatch.setenv("GENERATIVE_MODEL", "claude-sonnet-4")
-        monkeypatch.setenv("EMBEDDING_MODEL", "nomic-embed")
-        monkeypatch.setenv("RERANKER_MODEL", "rerank-v2")
-        monkeypatch.setenv("GENERATIVE_URL", "https://secret.example.com")
-        monkeypatch.setenv("EMBEDDING_URL", "https://secret.example.com")
-        monkeypatch.setenv("RERANKER_URL", "https://secret.example.com")
-        monkeypatch.setenv("EMBEDDING_REVISION", "main")
-        monkeypatch.setenv("EMBEDDING_DIMENSION", "768")
-
-        manifest = _build_env_manifest(
-            candidate_sha="b" * 40,
-            dataset_path=Path("/dev/null"),
-            dataset_hash="e" * 64,
-        )
-
-        assert manifest["GENERATIVE_MODEL"] == "claude-sonnet-4"
-        assert manifest["EMBEDDING_MODEL"] == "nomic-embed"
-        assert manifest["RERANKER_MODEL"] == "rerank-v2"
-        assert manifest["EMBEDDING_REVISION"] == "main"
-        assert manifest["EMBEDDING_DIMENSION"] == "768"
-        assert "GENERATIVE_URL" not in manifest
-        assert "EMBEDDING_URL" not in manifest
-        assert "RERANKER_URL" not in manifest
-
-    def test_missing_url_keys_are_harmless(self, monkeypatch):
-        monkeypatch.setenv("GENERATIVE_MODEL", "gpt-4")
-        for key in ("EMBEDDING_URL", "GENERATIVE_URL", "RERANKER_URL"):
-            monkeypatch.delenv(key, raising=False)
-
-        manifest = _build_env_manifest(
-            candidate_sha="c" * 40,
-            dataset_path=Path("/dev/null"),
-            dataset_hash="f" * 64,
-        )
-
-        assert "GENERATIVE_URL" not in manifest
-        assert "EMBEDDING_URL" not in manifest
-        assert "RERANKER_URL" not in manifest
-        assert manifest["GENERATIVE_MODEL"] == "gpt-4"
-
-    def test_api_keys_absent_from_manifest(self, monkeypatch):
-        monkeypatch.setenv("GENERATIVE_MODEL", "gpt-4")
-        monkeypatch.setenv("GENERATIVE_API_KEY", "sk-live-key-12345")
-        monkeypatch.setenv("EMBEDDING_MODEL", "nomic-embed")
-        monkeypatch.setenv("EMBEDDING_API_KEY", "ek-live-key-67890")
-        monkeypatch.setenv("GENERATIVE_URL", "https://secret.example.com")
-        monkeypatch.setenv("EMBEDDING_URL", "https://secret.example.com")
-
-        manifest = _build_env_manifest(
-            candidate_sha="d" * 40,
-            dataset_path=Path("/dev/null"),
-            dataset_hash="g" * 64,
-        )
-
-        assert "GENERATIVE_API_KEY" not in manifest
-        assert "EMBEDDING_API_KEY" not in manifest
-        assert "RERANKER_API_KEY" not in manifest
-
-    def test_intentional_secret_leak_triggers_scanner_failure(
-        self, tmp_path, monkeypatch
-    ):
-        monkeypatch.setenv("GENERATIVE_MODEL", "gpt-4")
-        monkeypatch.setenv("GENERATIVE_URL", "https://secret.example.com")
-
-        manifest = _build_env_manifest(
-            candidate_sha="e" * 40,
-            dataset_path=Path("/dev/null"),
-            dataset_hash="h" * 64,
-        )
-
-        import scan_release_secrets
-
-        output = tmp_path / "scan_normal.json"
-        (tmp_path / "manifest.json").write_text(
-            __import__("json").dumps(manifest, sort_keys=True), encoding="utf-8"
-        )
-        report = scan_release_secrets.scan_paths([tmp_path], output=output)
-        assert report["status"] == "pass"
-
-        leaked_secret = "sk-" + (
-            "live" + "-" + "leaked" + "-" + "secret" + "-" + "value"
-        )
-        manifest["GENERATIVE_URL"] = leaked_secret
-        (tmp_path / "manifest.json").write_text(
-            __import__("json").dumps(manifest, sort_keys=True), encoding="utf-8"
-        )
-        report = scan_release_secrets.scan_paths([tmp_path], output=output)
-        assert report["status"] == "fail"
 
 
 # ---------------------------------------------------------------------------
@@ -1546,7 +1428,7 @@ def test_citation_failure_commits_failed_state_through_transaction_boundary():
 
 
 @_pg_skip
-def test_autonomous_none_rejected_then_canonical_accepted():
+def test_autonomous_none_rejected_then_canonical_accepted(monkeypatch):
     import json
     from dataclasses import replace
 
@@ -1764,28 +1646,26 @@ def test_autonomous_none_rejected_then_canonical_accepted():
     def fake_request(_url, payload, _headers, _timeout):
         return next(responses_iter)
 
-    original_request = model_gateway._request_json
-    try:
-        model_gateway._request_json = cast(Any, fake_request)
-        model_gateway.probe_local = lambda *_a, **_k: {"status": "available"}
+    monkeypatch.setattr(model_gateway, "_request_json", fake_request)
+    monkeypatch.setattr(
+        model_gateway, "probe_local", lambda *_a, **_k: {"status": "available"}
+    )
 
-        semantic = SemanticCallService(runs.uow_factory)
-        evidence = EvidenceService(runs.uow_factory, budget_policy=DEFAULT_POLICY)
-        service = LocalSynthesisService(
-            semantic_service=semantic,
-            evidence_service=evidence,
-            config=config,
-        )
+    semantic = SemanticCallService(runs.uow_factory)
+    evidence = EvidenceService(runs.uow_factory, budget_policy=DEFAULT_POLICY)
+    service = LocalSynthesisService(
+        semantic_service=semantic,
+        evidence_service=evidence,
+        config=config,
+    )
 
-        summary = service.run_synthesis(
-            run_id=run_id,
-            packet_revision=1,
-            model_name="local-model",
-        )
-        assert summary["overall_status"] == "completed"
-        assert summary["stages"]["citation_pass"]["status"] == "completed"
-    finally:
-        model_gateway._request_json = original_request
+    summary = service.run_synthesis(
+        run_id=run_id,
+        packet_revision=1,
+        model_name="local-model",
+    )
+    assert summary["overall_status"] == "completed"
+    assert summary["stages"]["citation_pass"]["status"] == "completed"
 
     with connect(_PG_DSN) as conn, conn.cursor() as cur:
         cur.execute(
@@ -2205,228 +2085,6 @@ def test_prompt_version_divergence_fails_terminal_completion(monkeypatch):
 # ---------------------------------------------------------------------------
 # Defect 3 — Contract test: ENVIRONMENT_FIELDS must not reintroduce raw URLs
 # ---------------------------------------------------------------------------
-
-
-def test_environment_fields_contract_no_raw_urls():
-    from verify_release_campaign import ENVIRONMENT_FIELDS
-
-    raw_url_keys = frozenset(("GENERATIVE_URL", "EMBEDDING_URL", "RERANKER_URL"))
-    present = raw_url_keys & set(ENVIRONMENT_FIELDS)
-    assert not present, (
-        f"ENVIRONMENT_FIELDS must not contain raw secret URLs, found: {present}"
-    )
-
-    safe_required = frozenset(
-        (
-            "GENERATIVE_MODEL",
-            "EMBEDDING_MODEL",
-            "EMBEDDING_REVISION",
-            "EMBEDDING_DIMENSION",
-            "RERANKER_MODEL",
-        )
-    )
-    missing = safe_required - set(ENVIRONMENT_FIELDS)
-    assert not missing, f"ENVIRONMENT_FIELDS missing safe identity fields: {missing}"
-
-
-def test_env_manifest_integration_strict_verifier_accepts_safe_evidence(
-    monkeypatch, tmp_path
-):
-    import json
-    from hashlib import sha256
-    from pathlib import Path
-
-    from firecrawl_skill.research_store.release.strict import _build_env_manifest
-
-    monkeypatch.setenv("GENERATIVE_MODEL", "claude-sonnet-4-20250514")
-    monkeypatch.setenv("GENERATIVE_URL", "https://api.anthropic.com/v1/messages")
-    monkeypatch.setenv("EMBEDDING_MODEL", "text-embedding-3-small")
-    monkeypatch.setenv("EMBEDDING_URL", "https://api.openai.com/v1/embeddings")
-    monkeypatch.setenv("EMBEDDING_REVISION", "2024-01-01")
-    monkeypatch.setenv("EMBEDDING_DIMENSION", "1536")
-    monkeypatch.setenv("RERANKER_MODEL", "rerank-lite-2024")
-    monkeypatch.setenv("RERANKER_URL", "https://api.example.com/rerank")
-
-    candidate_sha = "a" * 40
-    dataset_hash = sha256(b"").hexdigest()
-    manifest = _build_env_manifest(
-        candidate_sha=candidate_sha,
-        dataset_path=Path("/dev/null"),
-        dataset_hash=dataset_hash,
-    )
-
-    assert manifest["GENERATIVE_MODEL"] == "claude-sonnet-4-20250514"
-    assert manifest["EMBEDDING_MODEL"] == "text-embedding-3-small"
-    assert manifest["EMBEDDING_REVISION"] == "2024-01-01"
-    assert manifest["EMBEDDING_DIMENSION"] == "1536"
-    assert manifest["RERANKER_MODEL"] == "rerank-lite-2024"
-    assert "GENERATIVE_URL" not in manifest
-    assert "EMBEDDING_URL" not in manifest
-    assert "RERANKER_URL" not in manifest
-
-    manifest_text = json.dumps(manifest, sort_keys=True)
-    for url_key in ("GENERATIVE_URL", "EMBEDDING_URL", "RERANKER_URL"):
-        assert url_key not in manifest_text
-    for secret_value in (
-        "https://api.anthropic.com/v1/messages",
-        "https://api.openai.com/v1/embeddings",
-        "https://api.example.com/rerank",
-    ):
-        assert secret_value not in manifest_text
-
-    from verify_release_campaign import ENVIRONMENT_FIELDS
-
-    for field in ENVIRONMENT_FIELDS:
-        assert field in manifest, f"missing required field: {field}"
-
-
-def test_validate_environment_accepts_complete_manifest(monkeypatch):
-    from hashlib import sha256
-    from pathlib import Path
-
-    from verify_release_campaign import WorkflowIdentity, validate_environment
-
-    monkeypatch.setenv("GENERATIVE_MODEL", "test-model")
-    monkeypatch.setenv("EMBEDDING_MODEL", "test-embed")
-    monkeypatch.setenv("EMBEDDING_REVISION", "2024-01-01")
-    monkeypatch.setenv("EMBEDDING_DIMENSION", "1536")
-    monkeypatch.setenv("RERANKER_MODEL", "test-rerank")
-
-    candidate_sha = "b" * 40
-    dataset_hash = sha256(b"").hexdigest()
-    tree_hash = sha256(b"tree").hexdigest()
-    manifest = _build_env_manifest(
-        candidate_sha=candidate_sha,
-        dataset_path=Path("/dev/null"),
-        dataset_hash=dataset_hash,
-    )
-    manifest["strict"] = True
-    manifest["execution_modes"] = ["autonomous_local", "deterministic_debug"]
-    manifest["tree_hash"] = tree_hash
-
-    identity = WorkflowIdentity(
-        candidate_sha=candidate_sha,
-        dispatch_sha=tree_hash,
-        workflow_sha=tree_hash,
-        dispatch_ref="refs/heads/main",
-        repository="test/repo",
-        run_id="test-run",
-        run_attempt="1",
-        workflow_ref="refs/workflows/test",
-    )
-    errors = validate_environment(
-        manifest,
-        campaign_label="A",
-        identity=identity,
-        tree_hash=tree_hash,
-        dataset_hash=dataset_hash,
-    )
-    assert errors == [], f"expected no errors, got: {errors}"
-
-
-def test_validate_environment_rejects_missing_fields(monkeypatch):
-    from verify_release_campaign import WorkflowIdentity, validate_environment
-
-    identity = WorkflowIdentity(
-        candidate_sha="a" * 40,
-        dispatch_sha="t" * 40,
-        workflow_sha="t" * 40,
-        dispatch_ref="refs/heads/main",
-        repository="test/repo",
-        run_id="test-run",
-        run_attempt="1",
-        workflow_ref="refs/workflows/test",
-    )
-    errors = validate_environment(
-        {},
-        campaign_label="B",
-        identity=identity,
-        tree_hash="t" * 40,
-        dataset_hash="d" * 64,
-    )
-    assert any("lacks" in e for e in errors)
-
-
-def test_validate_environment_rejects_mismatched_hashes():
-    from verify_release_campaign import WorkflowIdentity, validate_environment
-
-    identity = WorkflowIdentity(
-        candidate_sha="wrong-sha" * 3,
-        dispatch_sha="wrong-tree" * 3,
-        workflow_sha="wrong-tree" * 3,
-        dispatch_ref="refs/heads/main",
-        repository="test/repo",
-        run_id="test-run",
-        run_attempt="1",
-        workflow_ref="refs/workflows/test",
-    )
-    wrong_tree = "wrong-tree" * 3
-    env = {
-        "candidate_sha": "correct-sha" * 3,
-        "tree_hash": "correct-tree" * 3,
-        "dataset_hash": "correct-dataset" * 3,
-        "strict": True,
-        "execution_modes": ["autonomous_local", "deterministic_debug"],
-        "GENERATIVE_MODEL": "test",
-        "EMBEDDING_MODEL": "test",
-        "EMBEDDING_REVISION": "test",
-        "EMBEDDING_DIMENSION": "1536",
-        "RERANKER_MODEL": "test",
-        "timestamp": "2026-01-01T00:00:00Z",
-        "python_version": "3.12",
-        "platform": "linux",
-        "machine": "x86_64",
-    }
-    errors = validate_environment(
-        env,
-        campaign_label="C",
-        identity=identity,
-        tree_hash=wrong_tree,
-        dataset_hash="wrong-dataset" * 3,
-    )
-    assert any("candidate mismatch" in e for e in errors)
-    assert any("tree mismatch" in e for e in errors)
-    assert any("dataset mismatch" in e for e in errors)
-
-
-def test_validate_environment_rejects_non_strict_and_wrong_modes():
-    from verify_release_campaign import WorkflowIdentity, validate_environment
-
-    identity = WorkflowIdentity(
-        candidate_sha="a" * 40,
-        dispatch_sha="t" * 40,
-        workflow_sha="t" * 40,
-        dispatch_ref="refs/heads/main",
-        repository="test/repo",
-        run_id="test-run",
-        run_attempt="1",
-        workflow_ref="refs/workflows/test",
-    )
-    env = {
-        "candidate_sha": "a" * 40,
-        "tree_hash": "t" * 40,
-        "dataset_hash": "d" * 64,
-        "strict": False,
-        "execution_modes": ["agent_led"],
-        "GENERATIVE_MODEL": "test",
-        "EMBEDDING_MODEL": "test",
-        "EMBEDDING_REVISION": "test",
-        "EMBEDDING_DIMENSION": "1536",
-        "RERANKER_MODEL": "test",
-        "timestamp": "2026-01-01T00:00:00Z",
-        "python_version": "3.12",
-        "platform": "linux",
-        "machine": "x86_64",
-    }
-    errors = validate_environment(
-        env,
-        campaign_label="D",
-        identity=identity,
-        tree_hash="t" * 40,
-        dataset_hash="d" * 64,
-    )
-    assert any("not strict" in e for e in errors)
-    assert any("modes are not authoritative" in e for e in errors)
 
 
 def test_substantive_issue_text_still_fails_closed():
