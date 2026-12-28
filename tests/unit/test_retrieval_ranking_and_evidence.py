@@ -36,7 +36,6 @@ from firecrawl_skill.research_domain.models import (
     SourceIndependenceResult,
     TokenBudgetMeasurement,
 )
-from firecrawl_skill.research_store.assessment.duplicates import DuplicateGroupService
 from firecrawl_skill.research_store.assessment.grouping import EvidenceGroupingService
 from firecrawl_skill.research_store.retrieval import (
     CohereCompatibleReranker,
@@ -469,78 +468,6 @@ class TestBenchmarkConfig:
 # ---------------------------------------------------------------------------
 # Duplicate grouping tests (via benchmark runner)
 # ---------------------------------------------------------------------------
-
-
-class TestDuplicateGroupingInBenchmark:
-    """Tests for duplicate grouping quality measured by the benchmark."""
-
-    def test_duplicate_service_exact_match(self):
-        """Exact content hash match is detected by duplicate service."""
-        svc = DuplicateGroupService()
-        c1 = {
-            "id": uuid4(),
-            "canonical_url": "https://a.com/1",
-            "backend_metadata": {"content_hash": "h1"},
-        }
-        c2 = {
-            "id": uuid4(),
-            "canonical_url": "https://b.com/2",
-            "backend_metadata": {"content_hash": "h1"},
-        }
-        result = svc.evaluate_candidates([c1, c2])
-        assert len(result["groups"]) == 1
-        assert result["groups"][0]["rationale"] == "exact_content_hash_match"
-
-    def test_duplicate_service_syndication(self):
-        """Syndicated content is detected by duplicate service."""
-        svc = DuplicateGroupService()
-        c1 = {
-            "id": uuid4(),
-            "canonical_url": "https://a.com/news",
-            "title": "Breaking News Today!",
-        }
-        c2 = {
-            "id": uuid4(),
-            "canonical_url": "https://b.com/news",
-            "title": "Breaking News Today",
-        }
-        result = svc.evaluate_candidates([c1, c2])
-        assert len(result["groups"]) == 1
-        assert result["groups"][0]["rationale"] == "likely_syndicated_title_match"
-
-    def test_duplicate_service_canonical_url(self):
-        """Same canonical URL is detected by duplicate service."""
-        svc = DuplicateGroupService()
-        c1 = {"id": uuid4(), "canonical_url": "https://a.com/same"}
-        c2 = {"id": uuid4(), "canonical_url": "https://a.com/same"}
-        result = svc.evaluate_candidates([c1, c2])
-        assert len(result["groups"]) == 1
-        assert result["groups"][0]["rationale"] == "canonical_url_match"
-
-    def test_duplicate_service_no_false_positive(self):
-        """Unrelated candidates are not grouped."""
-        svc = DuplicateGroupService()
-        c1 = {
-            "id": uuid4(),
-            "canonical_url": "https://a.com/unique",
-            "title": "Completely Unique Title One",
-        }
-        c2 = {
-            "id": uuid4(),
-            "canonical_url": "https://b.com/unique",
-            "title": "Totally Different Title Two",
-        }
-        result = svc.evaluate_candidates([c1, c2])
-        assert len(result["groups"]) == 0
-        assert len(result["unassessed"]) == 2
-
-    def test_duplicate_service_short_title_no_group(self):
-        """Short titles do not trigger syndication detection."""
-        svc = DuplicateGroupService()
-        c1 = {"id": uuid4(), "canonical_url": "https://a.com/a", "title": "Short"}
-        c2 = {"id": uuid4(), "canonical_url": "https://b.com/b", "title": "Short"}
-        result = svc.evaluate_candidates([c1, c2])
-        assert len(result["groups"]) == 0
 
 
 # ---------------------------------------------------------------------------

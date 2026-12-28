@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import ast
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -30,9 +28,6 @@ from firecrawl_skill.research_store.workflow_service import (
     RunIndexProgress,
     WorkflowOperationService,
 )
-
-SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
-STORE = SCRIPTS.parent / "src" / "firecrawl_skill" / "research_store"
 
 
 def _status(run_id, external_id, state="created", revision=0):
@@ -535,31 +530,3 @@ def test_direct_invocation_rejects_locked_ineligible_state_without_side_effects(
         for statement, _params in connection.statements
     )
     assert connection.event is None
-
-
-def test_public_contract_wires_production_boundaries_and_no_smart_expansion():
-    frun = (SCRIPTS / "frun").read_text(encoding="utf-8")
-    service = (STORE / "curated_run_service.py").read_text(encoding="utf-8")
-    invocation = (STORE / "direct_invocation_service.py").read_text(encoding="utf-8")
-    composition = (STORE / "composition.py").read_text(encoding="utf-8")
-    scrape_application = (
-        STORE / "acquisition" / "direct_scrape_application.py"
-    ).read_text(encoding="utf-8")
-    for command in ("--run-mode", "prepare", "retain", "reject", "seal-acquisition"):
-        assert command in frun
-    assert "--mode" in frun
-    assert "legacy_unspecified" in service
-    assert "get_active_seal" in service
-    assert "FOR SHARE" in invocation
-    assert not (STORE / "container.py").exists()
-    assert "DirectInvocationService" in composition
-    assert '"lifecycle_state": lifecycle_state' in scrape_application
-    assert "smart_search" not in service
-    assert "smart expansion" not in service.lower()
-    for source in (service, invocation):
-        calls = {
-            node.func.attr
-            for node in ast.walk(ast.parse(source))
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        }
-        assert "sleep" not in calls

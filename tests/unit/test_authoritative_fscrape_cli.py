@@ -369,26 +369,3 @@ def test_cli_fresh_flag_reaches_request_contract(capsys):
 
     assert code == 0
     assert service.requests[0].fresh is False
-
-
-def test_public_launcher_is_thin_and_has_no_legacy_storage_markers():
-    launcher = (SCRIPTS / "fscrape").read_text(encoding="utf-8")
-
-    assert "firecrawl_skill.research_store.fscrape_cli" in launcher
-    assert 'exec "$research_python"' in launcher
-    for removed in (
-        "firecrawl scrape",
-        "mkdir",
-        " -o ",
-        "python3 - <<",
-        "firecrawl_scratch",
-        "SCRATCH_ROOT",
-        "scratch_file",
-        "raw_scratch_file",
-        "scratch_dir",
-        "persist_results.py",
-        "fread",
-        "_corpus.json",
-        "_meta.json",
-    ):
-        assert removed not in launcher

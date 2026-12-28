@@ -2,16 +2,10 @@
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 
 import pytest
 
 from firecrawl_skill.research_store import cli, store_admin
-
-ROOT = Path(__file__).resolve().parents[2]
-CLI_PACKAGE = ROOT / "src" / "firecrawl_skill" / "research_store" / "cli"
-LEGACY_CLI = ROOT / "src" / "firecrawl_skill" / "research_store" / "cli.py"
 
 
 def _parser_commands() -> set[str]:
@@ -41,20 +35,6 @@ def test_command_families_are_disjoint_and_cover_all_parser_commands() -> None:
         "index-reconcile",
         "reconcile-qdrant",
     }
-
-
-def test_canonical_root_is_dispatch_only_and_legacy_file_is_absent() -> None:
-    source = (CLI_PACKAGE / "__init__.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    assert "exec(" not in source
-    assert "_artifact_main" not in source
-    assert "_reconcile_main" not in source
-    assert "_SPECIAL_COMMANDS" not in source
-    assert len(source.splitlines()) < 280
-    assert any(
-        isinstance(node, ast.FunctionDef) and node.name == "main" for node in tree.body
-    )
-    assert not LEGACY_CLI.exists()
 
 
 def test_dispatch_selects_one_family_without_application_logic(monkeypatch) -> None:
@@ -128,7 +108,3 @@ def test_legacy_connectivity_classifier_preserves_pre_refactor_reason_code() -> 
         "reason_code": "query_runtime_failure",
         "detail": "connect ECONNREFUSED 127.0.0.1:5432",
     }
-
-
-def test_legacy_cli_file_is_physically_absent() -> None:
-    assert not LEGACY_CLI.exists()

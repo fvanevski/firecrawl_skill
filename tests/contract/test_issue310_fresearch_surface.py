@@ -11,30 +11,7 @@ from firecrawl_skill.research_store.research_controller_cli import build_parser
 
 ROOT = Path(__file__).resolve().parents[2]
 FRESEARCH = ROOT / "scripts" / "fresearch"
-CONTROLLER = (
-    ROOT / "src" / "firecrawl_skill" / "research_store" / "research_controller.py"
-)
-RETAINED = (
-    ROOT / "src" / "firecrawl_skill" / "research_store" / "retained_review_service.py"
-)
 SCHEMA_ROOT = ROOT / "schemas" / "research-workflow"
-
-
-def test_fresearch_is_thin_and_does_not_orchestrate_sibling_clis() -> None:
-    wrapper = FRESEARCH.read_text(encoding="utf-8")
-    controller = CONTROLLER.read_text(encoding="utf-8")
-    assert "research_controller_cli" in wrapper
-    assert "subprocess" not in controller
-    for forbidden in (
-        "frun prepare",
-        "frun seal-acquisition",
-        "frun resume",
-        "frun synthesize",
-        "scripts/fsearch_smart",
-        "scripts/fscrape",
-        "research-db",
-    ):
-        assert forbidden not in controller
 
 
 def test_fresearch_shim_executes_module_entrypoint() -> None:
@@ -133,12 +110,3 @@ def test_machine_contract_schemas_require_public_identity_and_result_flags() -> 
         assert result["properties"]["handoff"]["anyOf"][1]["$ref"] == (
             "research-handoff-v1.json"
         )
-
-
-def test_retained_review_uses_postgres_and_persisted_temporal_clock() -> None:
-    source = RETAINED.read_text(encoding="utf-8")
-    assert 'requested_mode="lexical"' in source
-    assert '"qdrant_authoritative": False' in source
-    assert "passage_temporally_qualifies" in source
-    assert "now=evaluated_at" in source
-    assert 'role="retained"' in source

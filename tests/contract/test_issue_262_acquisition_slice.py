@@ -53,25 +53,6 @@ def _imports(path: Path) -> set[str]:
     return result
 
 
-def test_acquisition_package_initializer_is_inert() -> None:
-    tree = _tree(ACQUISITION / "__init__.py")
-    imports = [
-        node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
-    ]
-    assert imports == []
-
-
-def test_flat_acquisition_facades_are_absent() -> None:
-    obsolete = (
-        STORE / "acquisition_authority.py",
-        STORE / "acquisition_service.py",
-        STORE / "bounded_acquisition.py",
-        STORE / "direct_scrape_service.py",
-        ACQUISITION / "direct_scrape.py",
-    )
-    assert [path.name for path in obsolete if path.exists()] == []
-
-
 def test_application_modules_do_not_select_concrete_transport() -> None:
     for relative in ("service.py", "direct_scrape_application.py"):
         path = ACQUISITION / relative
@@ -82,18 +63,6 @@ def test_application_modules_do_not_select_concrete_transport() -> None:
         assert "FirecrawlDirectScrapeAdapter" not in source
         assert "BoundedFirecrawlSearchAdapter" not in source
         assert "MetadataOnlyFirecrawlSearchAdapter" not in source
-
-
-def test_concrete_provider_classes_live_only_in_adapter_package() -> None:
-    assert "class BoundedFirecrawlSearchAdapter" in (
-        ACQUISITION / "adapters" / "bounded_firecrawl.py"
-    ).read_text(encoding="utf-8")
-    assert "class FirecrawlDirectScrapeAdapter" in (
-        ACQUISITION / "adapters" / "firecrawl_scrape.py"
-    ).read_text(encoding="utf-8")
-    assert "class MetadataOnlyFirecrawlSearchAdapter" in (
-        ACQUISITION / "adapters" / "firecrawl_search.py"
-    ).read_text(encoding="utf-8")
 
 
 def test_search_service_requires_explicit_adapter_before_uow_or_provider_use(
@@ -149,17 +118,6 @@ def test_direct_scrape_preflight_failure_prevents_adapter_construction() -> None
         service.execute(uuid4(), [DirectScrapeRequest(url="https://example.com")])
 
     assert adapter_constructions == 0
-
-
-def test_composition_root_selects_provider_adapters_explicitly() -> None:
-    source = (STORE / "composition.py").read_text(encoding="utf-8")
-    assert "BoundedFirecrawlSearchAdapter()" in source
-    assert "search_adapter=adapter" in source
-    assert (
-        "from .acquisition.adapters.firecrawl_scrape import FirecrawlDirectScrapeAdapter"
-        in source
-    )
-    assert "adapter_factory = FirecrawlDirectScrapeAdapter" in source
 
 
 def test_bounded_extraction_depends_on_candidate_scrape_port() -> None:

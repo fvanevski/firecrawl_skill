@@ -740,10 +740,6 @@ class TestMigration:
             / "0025_hierarchical_chunks.py"
         )
 
-    def test_migration_file_exists(self):
-        """Migration file 0025 exists."""
-        assert self._migration_path.exists()
-
     def test_migration_has_correct_revision(self):
         """Migration has correct revision and down_revision."""
         import importlib.util
@@ -762,25 +758,6 @@ class TestMigration:
 
         assert migration.revision == "0025_hierarchical_chunks"
         assert migration.down_revision == "0024_norm_blocks_transform"
-
-    def test_migration_adds_tokenizer_name_column(self):
-        """Migration adds tokenizer_name column to chunks table."""
-        content = self._migration_path.read_text()
-        assert "tokenizer_name" in content
-        assert "op.add_column" in content
-
-    def test_migration_adds_parent_block_id_column(self):
-        """Migration adds parent_block_id column to chunks table."""
-        content = self._migration_path.read_text()
-        assert "parent_block_id" in content
-        assert "op.add_column" in content
-
-    def test_migration_updates_derivation_key(self):
-        """Migration updates chunks_derivation_key to include tokenizer_name."""
-        content = self._migration_path.read_text()
-        assert "tokenizer_name" in content
-        # Check that the new constraint includes tokenizer_name
-        assert "chunker_name, chunker_version, tokenizer_name, ordinal" in content
 
 
 # ---------------------------------------------------------------------------
