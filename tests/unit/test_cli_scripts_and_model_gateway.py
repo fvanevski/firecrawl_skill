@@ -26,7 +26,6 @@ def load_module(name, path):
     return module
 
 
-cleanup = load_module("firecrawl_cleanup", SCRIPTS / "cleanup.py")
 smart = load_module("firecrawl_smart", SCRIPTS / "fsearch_smart")
 invocations = load_module("firecrawl_invocation_id", SCRIPTS / "invocation_id.py")
 research = load_module("firecrawl_research_workflow", SCRIPTS / "research_workflow.py")
@@ -1015,12 +1014,3 @@ def test_fscrape_preserves_multiple_urls_and_schema(fake_cli):
     assert "database-native export" in result.stderr
     assert not output.exists()
     assert not Path(env["FAKE_FIRECRAWL_LOG"]).exists()
-
-
-def test_cleanup_preserves_code_and_removes_boilerplate():
-    source = "<!-- hidden -->\r\nCookie policy\r\n```text\r\nCookie policy\r\n```\r\n[Docs](https://example.com?a=1&utm_source=x)"
-    cleaned = cleanup.clean_markdown(source)
-    assert "hidden" not in cleaned
-    assert cleaned.count("Cookie policy") == 1
-    assert "utm_source" not in cleaned
-    assert "https://example.com?a=1" in cleaned

@@ -110,17 +110,6 @@ Short titles (<12 chars) avoid false positives.
 
 `is_valid` and `is_complete` are distinct — a packet can be valid but incomplete.
 
-### Benchmark
-
-`BenchmarkRunner` exercises retrieval modes against a ground-truth corpus:
-
-- Lexical, dense, fused recall.
-- Reranker contribution (rank changes, MRR delta).
-- Candidate limits vs recall curve.
-- 7 degraded modes with recall degradation ratios.
-- Duplicate grouping, source independence, claim binding quality.
-- Evidence density, token budget, provenance completeness.
-
 ## Test coverage
 
 | Suite | Tests | Skipped |
@@ -132,7 +121,6 @@ Short titles (<12 chars) avoid false positives.
 | test_duplicate_service.py | 17 | 0 |
 | test_claim_binding_service.py | 10 | 0 |
 | test_claims_evidence.py | 44 | 6 |
-| test_shadow_comparison.py | 20 | 6 |
 | test_uow_duplicate_methods.py | 7 | 6 |
 | test_retrieval_benchmark.py | 122 | 4 |
 | **Total** | **485** | **22** |

@@ -709,8 +709,7 @@ class NormalizationService:
     def clean_markdown_compat(content: str) -> NormalizationResult:
         """Compatibility adapter for the legacy ``clean_markdown`` function.
 
-        Applies the same rules as the legacy ``cleanup.clean_markdown``
-        but returns a ``NormalizationResult`` so that transformation
+        Applies the legacy cleaning rules but returns a ``NormalizationResult`` so that transformation
         provenance is available.
 
         Args:
