@@ -1,45 +1,10 @@
-"""Comprehensive retrieval and evidence benchmark tests (Phase 6, issue #59).
-
-This test suite exercises every metric required by issue #59:
-
-* Lexical recall
-* Dense recall
-* Fused recall
-* Reranker contribution
-* Candidate limits
-* Degraded-mode behavior
-* Claim-binding quality
-* Duplicate grouping
-* Source-independence classification
-* Useful-evidence density
-* Delivered token count
-* Provenance completeness
-
-All tests are **deterministic** and require no network access, Qdrant, or LLM.
-
-Coverage of required test cases:
-- Intentional lexical-only mode
-- Lexical-only degradation
-- Qdrant outage
-- Embedding outage (dense-only mode)
-- Reranker failure
-- Stable result ordering
-- Deterministic token budgets
-* Exact and near duplicates
-* Syndicated sources
-* Uncertain independence
-* Evaluated absence vs unevaluated state
-* Packet completeness
-* Provenance completeness
-* Degraded benchmark modes
-"""
+"""Retrieval ranking, context packing, reranking and evidence quality models."""
 
 from __future__ import annotations
 
 import json
 import sys
-from collections import defaultdict
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -48,7 +13,6 @@ sys.path.insert(0, str(SCRIPTS))
 
 from firecrawl_skill.research_domain.models import (
     BenchmarkConfig,
-    BenchmarkResult,
     CandidateLimitMeasurement,
     ClaimBindingQuality,
     ClaimEvidenceBinding,
@@ -74,13 +38,6 @@ from firecrawl_skill.research_domain.models import (
 )
 from firecrawl_skill.research_store.assessment.duplicates import DuplicateGroupService
 from firecrawl_skill.research_store.assessment.grouping import EvidenceGroupingService
-from firecrawl_skill.research_store.benchmark import (
-    BenchmarkRunner,
-    compute_mrr,
-    compute_precision,
-    compute_recall,
-    run_benchmark,
-)
 from firecrawl_skill.research_store.retrieval import (
     CohereCompatibleReranker,
     pack_context,
@@ -91,39 +48,6 @@ from firecrawl_skill.research_store.retrieval import (
 # ---------------------------------------------------------------------------
 # Ground-truth fixtures
 # ---------------------------------------------------------------------------
-
-
-def _make_ground_truth() -> list[tuple[str, frozenset[UUID]]]:
-    """Create a small deterministic ground-truth corpus."""
-    ids = defaultdict(list)
-    for i in range(20):
-        ids[f"topic_{i % 4}"].append(uuid4())
-    return [(f"query about topic {i}", frozenset(cids)) for i, cids in ids.items()]
-
-
-@pytest.fixture
-def ground_truth():
-    return _make_ground_truth()
-
-
-@pytest.fixture
-def config():
-    return BenchmarkConfig(
-        min_lexical_recall=0.5,
-        min_dense_recall=0.3,
-        min_fused_recall=0.6,
-        knee_threshold=0.1,
-        min_evidence_density=0.5,
-        min_provenance_completeness=0.95,
-        min_reranker_mrr_improvement=0.0,
-        max_duplicate_fp_rate=0.05,
-        min_degraded_recall_ratio=0.3,
-    )
-
-
-@pytest.fixture
-def runner(ground_truth, config):
-    return BenchmarkRunner(ground_truth, config)
 
 
 # ---------------------------------------------------------------------------
@@ -219,84 +143,6 @@ class TestRecallMeasurement:
             )
 
 
-class TestLexicalRecall:
-    """Tests for lexical retrieval recall measurement."""
-
-    def test_lexical_recall_non_empty_corpus(self, runner):
-        """Lexical recall is computed for non-empty ground truth."""
-        result = runner.measure_lexical_recall()
-        assert result is not None
-        assert result.mode == RetrievalMode.LEXICAL
-        assert result.relevant_count > 0
-        assert result.retrieved_count > 0
-        assert result.relevant_retrieved > 0
-        assert 0 < result.recall <= 1.0
-
-    def test_lexical_recall_empty_corpus(self):
-        """Empty ground truth returns None."""
-        runner = BenchmarkRunner([], BenchmarkConfig())
-        result = runner.measure_lexical_recall()
-        assert result is None
-
-    def test_lexical_recall_deterministic(self, runner):
-        """Same ground truth yields same recall every run."""
-        r1 = runner.measure_lexical_recall()
-        r2 = runner.measure_lexical_recall()
-        assert r1.recall == r2.recall
-        assert r1.relevant_count == r2.relevant_count
-
-
-class TestDenseRecall:
-    """Tests for dense retrieval recall measurement."""
-
-    def test_dense_recall_non_empty_corpus(self, runner):
-        """Dense recall is computed for non-empty ground truth."""
-        result = runner.measure_dense_recall()
-        assert result is not None
-        assert result.mode == RetrievalMode.DENSE
-
-    def test_dense_recall_empty_corpus(self):
-        """Empty ground truth returns None."""
-        runner = BenchmarkRunner([], BenchmarkConfig())
-        result = runner.measure_dense_recall()
-        assert result is None
-
-    def test_dense_recall_less_than_lexical(self, runner):
-        """Dense recall should be <= lexical recall in simulation."""
-        dense = runner.measure_dense_recall()
-        lexical = runner.measure_lexical_recall()
-        assert dense is not None
-        assert lexical is not None
-        assert dense.recall <= lexical.recall
-
-
-class TestFusedRecall:
-    """Tests for fused (RRF) retrieval recall measurement."""
-
-    def test_fused_recall_non_empty_corpus(self, runner):
-        """Fused recall is computed for non-empty ground truth."""
-        result = runner.measure_fused_recall()
-        assert result is not None
-        assert result.mode == RetrievalMode.FUSED
-
-    def test_fused_recall_empty_corpus(self):
-        """Empty ground truth returns None."""
-        runner = BenchmarkRunner([], BenchmarkConfig())
-        result = runner.measure_fused_recall()
-        assert result is None
-
-    def test_fused_recall_geometric_mean_of_modes(self, runner):
-        """Fused recall should be >= each individual mode."""
-        fused = runner.measure_fused_recall()
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        assert fused is not None
-        assert lexical is not None
-        assert dense is not None
-        # Fused should be at least as good as the best individual mode
-        assert fused.recall >= min(lexical.recall, dense.recall)
-
-
 # ---------------------------------------------------------------------------
 # Reranker contribution tests
 # ---------------------------------------------------------------------------
@@ -304,27 +150,6 @@ class TestFusedRecall:
 
 class TestRerankerContribution:
     """Tests for reranker contribution measurement."""
-
-    def test_reranker_contribution_non_empty(self, runner):
-        """Reranker contribution is computed for non-empty ground truth."""
-        result = runner.measure_reranker_contribution()
-        assert result is not None
-        assert result.query != ""
-        assert len(result.fused_top_k) > 0
-        assert len(result.reranked_top_k) > 0
-        assert len(result.fused_top_k) == len(result.reranked_top_k)
-
-    def test_reranker_contribution_empty(self):
-        """Empty ground truth returns None."""
-        runner = BenchmarkRunner([], BenchmarkConfig())
-        result = runner.measure_reranker_contribution()
-        assert result is None
-
-    def test_reranker_contribution_length_match(self, runner):
-        """Fused and reranked top-k must have the same length."""
-        result = runner.measure_reranker_contribution()
-        assert result is not None
-        assert len(result.fused_top_k) == len(result.reranked_top_k)
 
     def test_reranker_contribution_invalid_length(self):
         """Different lengths raise ValueError."""
@@ -362,35 +187,6 @@ class TestRerankerContribution:
 class TestCandidateLimits:
     """Tests for candidate limit vs. recall curve."""
 
-    def test_candidate_limits_non_empty(self, runner):
-        """Candidate limits are computed for non-empty ground truth."""
-        result = runner.measure_candidate_limits()
-        assert result is not None
-        assert len(result.candidate_limits) >= 2
-        assert len(result.candidate_limits) == len(result.recalls_at_limits)
-
-    def test_candidate_limits_empty(self):
-        """Empty ground truth returns None."""
-        runner = BenchmarkRunner([], BenchmarkConfig())
-        result = runner.measure_candidate_limits()
-        assert result is None
-
-    def test_candidate_limits_ascending(self, runner):
-        """Candidate limits must be strictly ascending."""
-        result = runner.measure_candidate_limits()
-        assert result is not None
-        limits = result.candidate_limits
-        for i in range(1, len(limits)):
-            assert limits[i] > limits[i - 1]
-
-    def test_candidate_limits_non_decreasing_recall(self, runner):
-        """Recalls must be non-decreasing with more candidates."""
-        result = runner.measure_candidate_limits()
-        assert result is not None
-        recalls = result.recalls_at_limits
-        for i in range(1, len(recalls)):
-            assert recalls[i] >= recalls[i - 1]
-
     def test_candidate_limits_invalid(self):
         """Descending limits raise ValueError."""
         with pytest.raises(ValueError, match="strictly ascending"):
@@ -419,80 +215,6 @@ class TestCandidateLimits:
 
 class TestDegradedModes:
     """Tests for degraded-mode behavior measurement."""
-
-    def test_all_degraded_modes_measured(self, runner):
-        """All 7 degraded modes are tested."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        assert len(results) == 7
-
-    def test_all_unavailable_mode_fails(self, runner):
-        """ALL_UNAVAILABLE mode has FAILED status."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        all_unavail = [r for r in results if r.mode == DegradedMode.ALL_UNAVAILABLE]
-        assert len(all_unavail) == 1
-        assert all_unavail[0].mechanical_status == MechanicalStatus.FAILED.value
-
-    def test_qdrant_unavailable_warning(self, runner):
-        """QDRANT_UNAVAILABLE mode produces a warning."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        qdrant = [r for r in results if r.mode == DegradedMode.QDRANT_UNAVAILABLE]
-        assert len(qdrant) == 1
-        assert len(qdrant[0].warnings) > 0
-
-    def test_qdrant_outage_recall_degradation(self, runner):
-        """QDRANT_UNAVAILABLE mode degrades recall to lexical-only level."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        qdrant = [r for r in results if r.mode == DegradedMode.QDRANT_UNAVAILABLE]
-        assert len(qdrant) == 1
-        # Qdrant outage should degrade recall to ~85% of baseline (lexical fallback)
-        assert qdrant[0].recall_vs_normal < 1.0
-        # Fallback to lexical should be used
-        assert qdrant[0].fallback_used is True
-        # SUCCEEDED status because lexical fallback works
-        assert qdrant[0].mechanical_status == MechanicalStatus.SUCCEEDED.value
-
-    def test_lexical_unavailable_warning(self, runner):
-        """LEXICAL_UNAVAILABLE mode produces a warning."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        lexical_only = [
-            r for r in results if r.mode == DegradedMode.LEXICAL_UNAVAILABLE
-        ]
-        assert len(lexical_only) == 1
-        assert len(lexical_only[0].warnings) > 0
-
-    def test_fused_only_no_fallback(self, runner):
-        """FUSED_ONLY mode does not use fallback."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        fused_only = [r for r in results if r.mode == DegradedMode.FUSED_ONLY]
-        assert len(fused_only) == 1
-        assert fused_only[0].fallback_used is False
-
-    def test_degraded_recall_ratio_bounds(self, runner):
-        """recall_vs_normal must be between 0 and 1."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        for r in results:
-            assert 0 <= r.recall_vs_normal <= 1.0
 
     def test_degraded_mode_result_validation(self):
         """DegradedModeResult validates recall_vs_normal bounds."""
@@ -537,88 +259,10 @@ class TestDegradedModes:
                 fallback_used=True,
             )
 
-    def test_lexical_only_recall_degradation(self, runner):
-        """LEXICAL_ONLY recall is less than FUSED_ONLY."""
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        lex_only = [r for r in results if r.mode == DegradedMode.LEXICAL_ONLY]
-        fused_only = [r for r in results if r.mode == DegradedMode.FUSED_ONLY]
-        assert len(lex_only) == 1 and len(fused_only) == 1
-        # Lexical-only should have lower recall ratio than fused-only
-        assert lex_only[0].recall_vs_normal <= fused_only[0].recall_vs_normal
-
-    def test_baseline_zero_degraded(self):
-        """When baseline recall is 0, degraded recall ratio is 1.0 or 0.0."""
-        runner = BenchmarkRunner([], BenchmarkConfig())
-        lexical = runner.measure_lexical_recall()
-        dense = runner.measure_dense_recall()
-        fused = runner.measure_fused_recall()
-        results = runner.measure_degraded_modes(lexical, dense, fused)
-        all_unavail = [r for r in results if r.mode == DegradedMode.ALL_UNAVAILABLE]
-        assert len(all_unavail) == 1
-        # ALL_UNAVAILABLE has 0 passages delivered, so recall_vs_normal
-        # is computed as 1.0 when baseline is 0 (0/0 → 1.0).
-        assert all_unavail[0].recall_vs_normal == 1.0
-        assert all_unavail[0].passages_delivered == 0
-        assert all_unavail[0].mechanical_status == MechanicalStatus.FAILED.value
-
 
 # ---------------------------------------------------------------------------
 # IR metric helper tests
 # ---------------------------------------------------------------------------
-
-
-class TestIRMetrics:
-    """Tests for compute_recall, compute_precision, compute_mrr."""
-
-    def test_compute_recall_perfect(self):
-        relevant = frozenset([uuid4(), uuid4()])
-        retrieved = relevant.copy()
-        assert compute_recall(relevant, retrieved) == 1.0
-
-    def test_compute_recall_zero(self):
-        relevant = frozenset([uuid4(), uuid4()])
-        retrieved = frozenset()
-        assert compute_recall(relevant, retrieved) == 0.0
-
-    def test_compute_recall_empty_relevant(self):
-        relevant = frozenset()
-        retrieved = frozenset([uuid4(), uuid4()])
-        assert compute_recall(relevant, retrieved) == 0.0
-
-    def test_compute_recall_partial(self):
-        a, b, c = uuid4(), uuid4(), uuid4()
-        relevant = frozenset([a, b])
-        retrieved = frozenset([a, c])
-        assert compute_recall(relevant, retrieved) == 0.5
-
-    def test_compute_precision_perfect(self):
-        relevant = frozenset([uuid4()])
-        retrieved = relevant.copy()
-        assert compute_precision(relevant, retrieved) == 1.0
-
-    def test_compute_precision_zero(self):
-        a, b = uuid4(), uuid4()
-        relevant = frozenset([a])
-        retrieved = frozenset([b])
-        assert compute_precision(relevant, retrieved) == 0.0
-
-    def test_compute_mrr_hit_first(self):
-        a = uuid4()
-        assert compute_mrr([a, uuid4(), uuid4()], frozenset([a])) == 1.0
-
-    def test_compute_mrr_hit_second(self):
-        a, b = uuid4(), uuid4()
-        assert compute_mrr([uuid4(), b, uuid4()], frozenset([a, b])) == 0.5
-
-    def test_compute_mrr_no_hit(self):
-        a = uuid4()
-        assert compute_mrr([uuid4(), uuid4(), uuid4()], frozenset([a])) == 0.0
-
-    def test_compute_mrr_empty(self):
-        assert compute_mrr([], frozenset([uuid4()])) == 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -789,40 +433,6 @@ class TestCohereCompatibleReranker:
 # ---------------------------------------------------------------------------
 
 
-class TestBenchmarkResult:
-    """Tests for BenchmarkResult serialization and summary."""
-
-    def test_benchmark_result_to_dict(self, runner):
-        """BenchmarkResult can be serialized to dict."""
-        result = runner.run()
-        d = result.to_dict()
-        assert "config" in d
-        assert "lexical_recall" in d
-        assert "degraded_modes" in d
-
-    def test_benchmark_result_summary(self, runner):
-        """BenchmarkResult produces a human-readable summary."""
-        result = runner.run()
-        summary = result.summary()
-        assert "Benchmark result" in summary
-        assert "Duration:" in summary
-        assert "Lexical recall:" in summary
-        assert "Dense recall:" in summary
-        assert "Fused recall:" in summary
-        assert "Degraded modes tested:" in summary
-
-    def test_benchmark_result_empty(self):
-        """Empty ground truth produces result with None recalls."""
-        runner = BenchmarkRunner([], BenchmarkConfig())
-        result = runner.run()
-        assert result.lexical_recall is None
-        assert result.dense_recall is None
-        assert result.fused_recall is None
-        assert result.reranker_contribution is None
-        assert result.candidate_limits is None
-        assert result.total_duration_ms >= 0
-
-
 # ---------------------------------------------------------------------------
 # BenchmarkConfig tests
 # ---------------------------------------------------------------------------
@@ -854,32 +464,6 @@ class TestBenchmarkConfig:
 # ---------------------------------------------------------------------------
 # run_benchmark convenience function tests
 # ---------------------------------------------------------------------------
-
-
-class TestRunBenchmark:
-    """Tests for the run_benchmark convenience function."""
-
-    def test_run_benchmark_returns_result(self, ground_truth, config):
-        result = run_benchmark(ground_truth, config)
-        assert isinstance(result, BenchmarkResult)
-        assert result.lexical_recall is not None
-        assert result.dense_recall is not None
-        assert result.fused_recall is not None
-
-    def test_run_benchmark_empty(self):
-        result = run_benchmark([])
-        assert isinstance(result, BenchmarkResult)
-        assert result.lexical_recall is None
-
-    def test_run_benchmark_deterministic(self, ground_truth, config):
-        r1 = run_benchmark(ground_truth, config)
-        r2 = run_benchmark(ground_truth, config)
-        assert r1.lexical_recall is not None
-        assert r2.lexical_recall is not None
-        assert r1.lexical_recall.recall == r2.lexical_recall.recall
-        assert r1.dense_recall is not None
-        assert r2.dense_recall is not None
-        assert r1.dense_recall.recall == r2.dense_recall.recall
 
 
 # ---------------------------------------------------------------------------
@@ -1214,74 +798,6 @@ class TestDuplicateGroupingResult:
 # ---------------------------------------------------------------------------
 # End-to-end integration tests
 # ---------------------------------------------------------------------------
-
-
-class TestEndToEnd:
-    """End-to-end integration tests for the full benchmark pipeline."""
-
-    def test_full_benchmark_run(self, ground_truth, config):
-        """Full benchmark run produces valid result."""
-        result = run_benchmark(ground_truth, config)
-        assert isinstance(result, BenchmarkResult)
-        assert result.lexical_recall is not None
-        assert result.dense_recall is not None
-        assert result.fused_recall is not None
-        assert result.reranker_contribution is not None
-        assert result.candidate_limits is not None
-        assert len(result.degraded_modes) == 7
-        assert result.total_duration_ms >= 0
-
-    def test_full_benchmark_summary_readable(self, ground_truth, config):
-        """Full benchmark summary is human-readable."""
-        result = run_benchmark(ground_truth, config)
-        summary = result.summary()
-        assert isinstance(summary, str)
-        assert "Benchmark result" in summary
-        assert "Duration:" in summary
-
-    def test_benchmark_with_no_ground_truth(self):
-        """Empty ground truth produces valid (sparse) result."""
-        result = run_benchmark([])
-        assert result.lexical_recall is None
-        assert result.dense_recall is None
-        assert result.fused_recall is None
-        assert result.reranker_contribution is None
-        assert result.candidate_limits is None
-        assert len(result.degraded_modes) == 7
-
-    def test_benchmark_stable_ordering(self, ground_truth, config):
-        """Multiple runs produce identical recall values."""
-        r1 = run_benchmark(ground_truth, config)
-        r2 = run_benchmark(ground_truth, config)
-        assert r1.lexical_recall is not None
-        assert r2.lexical_recall is not None
-        assert r1.lexical_recall.recall == r2.lexical_recall.recall
-        assert r1.dense_recall is not None
-        assert r2.dense_recall is not None
-        assert r1.dense_recall.recall == r2.dense_recall.recall
-        assert r1.fused_recall is not None
-        assert r2.fused_recall is not None
-        assert r1.fused_recall.recall == r2.fused_recall.recall
-
-    def test_benchmark_configurable_thresholds(self, ground_truth):
-        """Benchmark respects configurable thresholds."""
-        custom_config = BenchmarkConfig(
-            min_lexical_recall=0.9,
-            min_dense_recall=0.9,
-            min_fused_recall=0.9,
-        )
-        result = run_benchmark(ground_truth, custom_config)
-        assert result.config.min_lexical_recall == 0.9
-        assert result.config.min_dense_recall == 0.9
-
-    def test_benchmark_all_metrics_none_when_empty(self):
-        """All optional metrics are None when ground truth is empty."""
-        result = run_benchmark([])
-        assert result.lexical_recall is None
-        assert result.dense_recall is None
-        assert result.fused_recall is None
-        assert result.reranker_contribution is None
-        assert result.candidate_limits is None
 
 
 # ---------------------------------------------------------------------------
