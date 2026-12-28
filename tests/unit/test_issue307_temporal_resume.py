@@ -16,6 +16,7 @@ from firecrawl_skill.research_store.orchestration.resume import (
     run_resume,
 )
 from firecrawl_skill.research_store.orchestrator import OrchestratorResult
+from firecrawl_skill.research_store.read_models import ExtractedAssetRecord
 from firecrawl_skill.research_store.smart_result import (
     SMART_RESUMABLE_EXIT,
     OperatorActionOrchestratorResult,
@@ -37,7 +38,7 @@ class _State:
     def completed_candidates(self, run_id: UUID) -> set[str]:
         return set()
 
-    def assets(self, run_id: UUID) -> list[dict[str, Any]]:
+    def assets(self, run_id: UUID) -> list[ExtractedAssetRecord]:
         return []
 
     def packet_revision(self, run_id: UUID) -> int:
@@ -153,16 +154,25 @@ class _RecordingCorpus:
 class _AssetState:
     """Resume state port that returns one asset per persisted chunk id.
 
-    Mirrors the authoritative producer, which stores chunk membership as
-    string identifiers, one bounded representative chunk per asset.
+    Uses the repository row adapter, which owns chunk identifier validation.
     """
 
     def __init__(self, chunk_ids: list[Any]) -> None:
         self._chunk_ids = chunk_ids
 
-    def assets(self, run_id: UUID) -> list[dict[str, Any]]:
+    def assets(self, run_id: UUID) -> list[ExtractedAssetRecord]:
         return [
-            {"status": "complete", "chunk_ids": [chunk_id]}
+            ExtractedAssetRecord.from_repository_row(
+                (
+                    uuid4(),
+                    uuid4(),
+                    uuid4(),
+                    "https://example.test/asset",
+                    [chunk_id],
+                    None,
+                    None,
+                )
+            )
             for chunk_id in self._chunk_ids
         ]
 
@@ -230,21 +240,17 @@ def test_temporal_gap_from_authority_accepts_uuid_chunk_ids() -> None:
     assert gap is not None
 
 
-def test_temporal_gap_from_authority_skips_malformed_chunk_ids() -> None:
-    run_id = uuid4()
-    valid = str(uuid4())
+def test_malformed_persisted_chunk_id_fails_closed_before_classification() -> None:
     corpus = _RecordingCorpus()
     orchestrator: Any = SimpleNamespace(corpus_service=corpus)
-    state_port = _AssetState(["not-a-uuid", valid])
-    spec = {"freshness_requirements": [{"max_age_days": 5}]}
 
-    gap = _temporal_gap_from_authority(
-        orchestrator,
-        state_port,
-        run_id,
-        spec,
-        coverage_revision=1,
-    )
+    with pytest.raises(ValueError, match="chunk_id must be a UUID"):
+        _temporal_gap_from_authority(
+            orchestrator,
+            _AssetState(["not-a-uuid", str(uuid4())]),
+            uuid4(),
+            {"freshness_requirements": [{"max_age_days": 5}]},
+            coverage_revision=1,
+        )
 
-    assert corpus.received == [UUID(valid)]
-    assert gap is not None
+    assert corpus.received is None

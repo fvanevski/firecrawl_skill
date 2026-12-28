@@ -171,13 +171,16 @@ def format_temporal_disposition(result: OrchestratorResult) -> str | None:
     reasons = []
     reason_fields = (
         ("missing_publication", "missing_publication_authority"),
-        ("unparsable_publication", "unparsable_publication_authority"),
-        ("future_publication", "future_publication_authority"),
-        ("publication_out_of_window", "publication_out_of_window"),
+        ("missing_update", "missing_update_authority"),
         ("missing_freshness", "missing_freshness_authority"),
-        ("unparsable_update", "unparsable_update_authority"),
-        ("future_freshness", "future_freshness_authority"),
+        ("publication_out_of_window", "publication_out_of_window"),
         ("stale_freshness", "stale_freshness_authority"),
+        ("event_time_unresolved", "event_time_unresolved"),
+        ("event_out_of_window", "event_out_of_window"),
+        ("as_of_state_unresolved", "as_of_state_unresolved"),
+        ("as_of_state_out_of_window", "as_of_state_out_of_window"),
+        ("invalid_or_conflicting", "invalid_or_conflicting_authority"),
+        ("resolution_exhausted", "provenance_resolution_exhausted"),
         ("retrieval_only", "retrieval_only_passages"),
     )
     for label, metric in reason_fields:

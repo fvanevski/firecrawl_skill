@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4
@@ -13,6 +14,7 @@ from firecrawl_skill.research_store.curated_synthesis_service import (
     CuratedSynthesisError,
     CuratedSynthesisService,
 )
+from firecrawl_skill.research_store.read_models import ExtractedAssetRecord
 
 
 class _RunService:
@@ -315,3 +317,54 @@ def test_validating_resume_guidance_uses_current_authoritative_gates(
 
     result = service.resume("fr_issue300_curated")
     assert result["next_action"] == expected
+
+
+def _sealed_asset_case(*, acquired: bool):
+    service, status, _seal, _evidence, _synthesis = _service()
+    candidate_id, snapshot_id, sealed_chunk = uuid4(), uuid4(), uuid4()
+    member = SimpleNamespace(
+        subject_id=uuid4(), snapshot_id=snapshot_id, chunk_ids=(sealed_chunk,)
+    )
+    record = ExtractedAssetRecord(
+        extraction_attempt_id=uuid4(),
+        candidate_id=candidate_id,
+        snapshot_id=snapshot_id,
+        requested_url="https://example.test/requested",
+        chunk_ids=(sealed_chunk, uuid4()),
+        final_url="https://example.test/final",
+        canonical_url="https://example.test/canonical",
+    )
+    service.promotion = SimpleNamespace(
+        list_assets=lambda _run_id: [
+            {
+                "id": str(member.subject_id),
+                "candidate_id": str(candidate_id),
+                "snapshot_id": str(snapshot_id),
+            }
+        ]
+    )
+    uow = SimpleNamespace(
+        snapshots=SimpleNamespace(
+            resume_assets_for_run=lambda _run_id: [record] if acquired else []
+        )
+    )
+    service.uow_factory = lambda: nullcontext(uow)
+    return service, status, SimpleNamespace(members=(member,)), record
+
+
+def test_sealed_assets_keep_acquired_urls_and_only_sealed_chunks() -> None:
+    service, status, seal, record = _sealed_asset_case(acquired=True)
+
+    (asset,) = service._sealed_assets(status.id, seal)
+
+    assert isinstance(asset, ExtractedAssetRecord)
+    assert asset.candidate_id == record.candidate_id
+    assert asset.identity_urls == record.identity_urls
+    assert asset.chunk_ids == seal.members[0].chunk_ids
+
+
+def test_sealed_asset_without_acquisition_record_fails_closed() -> None:
+    service, status, seal, _record = _sealed_asset_case(acquired=False)
+
+    with pytest.raises(CuratedSynthesisError, match="lacks acquisition provenance"):
+        service._sealed_assets(status.id, seal)

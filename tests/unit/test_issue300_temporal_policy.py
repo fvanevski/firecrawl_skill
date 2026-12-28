@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
+from read_model_test_support import candidate_record
 
 from firecrawl_skill.research_store.recency import (
     RecencyParseError,
@@ -170,7 +171,7 @@ def test_explicit_recency_penalizes_undated_candidate_in_ranking(monkeypatch) ->
 
     candidate_id = uuid4()
     candidate = _RankedCandidate(
-        candidate={},
+        candidate=SimpleNamespace(raw_item={}),
         candidate_id=candidate_id,
         source_rank=1,
         url="https://example.test/undated",
@@ -190,7 +191,7 @@ def test_explicit_recency_penalizes_undated_candidate_in_ranking(monkeypatch) ->
     service = object.__new__(TemporalPolicyFSearchService)
     service.ranking_policy = RankingPolicy()
     service.run_service = SimpleNamespace(
-        get_candidate=lambda *_args, **_kwargs: {"published_at": None}
+        get_candidate_record=lambda *_args, **_kwargs: candidate_record()
     )
     token = service._recency_window.set(normalize_recency_window("qdr:5d"))
     try:
@@ -248,9 +249,9 @@ def test_hour_recency_uses_exact_seconds_not_rounded_day(monkeypatch) -> None:
     service = object.__new__(TemporalPolicyFSearchService)
     service.ranking_policy = RankingPolicy()
     service.run_service = SimpleNamespace(
-        get_candidate=lambda *_args, **_kwargs: {
-            "published_at": datetime(2026, 8, 22, 6, tzinfo=timezone.utc)
-        }
+        get_candidate_record=lambda *_args, **_kwargs: candidate_record(
+            published_at=datetime(2026, 8, 22, 6, tzinfo=timezone.utc)
+        )
     )
     window = normalize_recency_window("qdr:5h")
     assert window is not None and window.exact_seconds == 5 * 60 * 60
@@ -308,9 +309,9 @@ def test_future_publication_is_unsatisfied_for_exact_recency(monkeypatch) -> Non
     service = object.__new__(TemporalPolicyFSearchService)
     service.ranking_policy = RankingPolicy()
     service.run_service = SimpleNamespace(
-        get_candidate=lambda *_args, **_kwargs: {
-            "published_at": datetime(2026, 8, 22, 13, tzinfo=timezone.utc)
-        }
+        get_candidate_record=lambda *_args, **_kwargs: candidate_record(
+            published_at=datetime(2026, 8, 22, 13, tzinfo=timezone.utc)
+        )
     )
     token = service._recency_window.set(normalize_recency_window("qdr:5h"))
     try:

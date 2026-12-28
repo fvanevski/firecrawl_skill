@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
+
 from firecrawl_skill.research_store.smart_result import (
     SMART_RESUMABLE_EXIT,
     OperatorActionOrchestratorResult,
@@ -76,11 +78,12 @@ def test_recent_update_does_satisfy_freshness_basis() -> None:
     assert diagnostics.qualifying_passages == 1
 
 
-def test_strictest_freshness_obligation_drives_stale_diagnostic() -> None:
+def test_strictest_freshness_obligation_drives_diagnostic() -> None:
     diagnostics = diagnose_temporal_coverage(
         [
             {
                 "published_at": "2026-08-13T12:00:00Z",
+                "updated_at": "2026-08-14T12:00:00Z",
                 "retrieved_at": CLOCK,
             }
         ],
@@ -89,8 +92,8 @@ def test_strictest_freshness_obligation_drives_stale_diagnostic() -> None:
     )
 
     assert diagnostics.qualifying_passages == 0
+    assert diagnostics.violating_passages == 1
     assert diagnostics.stale_freshness_authority == 1
-    assert diagnostics.future_freshness_authority == 0
 
 
 def test_retrieval_only_passage_is_typed_missing_publication_authority() -> None:
@@ -104,85 +107,73 @@ def test_retrieval_only_passage_is_typed_missing_publication_authority() -> None
     assert diagnostics.retrieval_only_passages == 1
 
 
-class TestFutureVersusStaleFreshnessDiagnostics:
-    """All-future signal sets must count as future, never as stale.
+OLD = "2026-07-01T00:00:00Z"
+FUTURE = "2026-09-01T00:00:00Z"
 
-    The stale test may only fire when at least one non-future authoritative
-    timestamp is being evaluated for staleness; an empty non-future set must
-    not satisfy ``all(...)`` vacuously.
-    """
 
-    def test_only_future_publication_counts_future_not_stale(self) -> None:
-        diagnostics = diagnose_temporal_coverage(
-            [{"published_at": "2026-09-01T00:00:00Z", "retrieved_at": CLOCK}],
-            _freshness_spec(),
-            now=CLOCK,
+@pytest.mark.parametrize("value", [OLD, FUTURE])
+@pytest.mark.parametrize(
+    ("known", "missing_metric"),
+    [
+        ("published_at", "missing_update_authority"),
+        ("updated_at", "missing_publication_authority"),
+    ],
+)
+def test_one_nonqualifying_date_is_unresolved_not_stale(
+    known: str, missing_metric: str, value: str
+) -> None:
+    """The absent date could still qualify, so staleness is not yet proven."""
+
+    diagnostics = diagnose_temporal_coverage(
+        [{known: value, "retrieved_at": CLOCK}], _freshness_spec(), now=CLOCK
+    )
+    assert diagnostics.qualifying_passages == 0
+    assert diagnostics.unresolved_passages == 1
+    assert diagnostics.violating_passages == 0
+    assert getattr(diagnostics, missing_metric) == 1
+    assert diagnostics.stale_freshness_authority == 0
+
+
+@pytest.mark.parametrize("published", [OLD, FUTURE])
+@pytest.mark.parametrize("updated", [OLD, FUTURE])
+def test_two_nonqualifying_dates_violate_freshness_once(
+    published: str, updated: str
+) -> None:
+    diagnostics = diagnose_temporal_coverage(
+        [{"published_at": published, "updated_at": updated, "retrieved_at": CLOCK}],
+        _freshness_spec(),
+        now=CLOCK,
+    )
+    assert diagnostics.qualifying_passages == 0
+    assert diagnostics.violating_passages == 1
+    assert diagnostics.unresolved_passages == 0
+    assert diagnostics.stale_freshness_authority == 1
+
+
+def test_temporal_summary_labels_every_reason_metric() -> None:
+    """A diagnostic added later must not silently vanish from the summary."""
+
+    totals = {
+        "basis",
+        "examined_passages",
+        "qualifying_passages",
+        "violating_passages",
+        "unresolved_passages",
+    }
+    empty = diagnose_temporal_coverage([], _freshness_spec(), now=CLOCK).to_dict()
+    for metric in empty.keys() - totals:
+        result = OperatorActionOrchestratorResult(
+            run_id=uuid4(),
+            final_state="coverage_review",
+            outcome="operator_action_required",
+            operator_action={
+                "kind": "temporal_coverage_gap",
+                "diagnostics": {**empty, metric: 1},
+            },
         )
-        assert diagnostics.qualifying_passages == 0
-        assert diagnostics.future_freshness_authority == 1
-        assert diagnostics.stale_freshness_authority == 0
-
-    def test_only_future_update_counts_future_not_stale(self) -> None:
-        diagnostics = diagnose_temporal_coverage(
-            [{"updated_at": "2026-09-01T00:00:00Z", "retrieved_at": CLOCK}],
-            _freshness_spec(),
-            now=CLOCK,
-        )
-        assert diagnostics.qualifying_passages == 0
-        assert diagnostics.future_freshness_authority == 1
-        assert diagnostics.stale_freshness_authority == 0
-
-    def test_future_publication_plus_future_update_counts_future_once(self) -> None:
-        diagnostics = diagnose_temporal_coverage(
-            [
-                {
-                    "published_at": "2026-09-01T00:00:00Z",
-                    "updated_at": "2026-09-02T00:00:00Z",
-                    "retrieved_at": CLOCK,
-                }
-            ],
-            _freshness_spec(),
-            now=CLOCK,
-        )
-        assert diagnostics.qualifying_passages == 0
-        assert diagnostics.future_freshness_authority == 1
-        assert diagnostics.stale_freshness_authority == 0
-
-    def test_stale_publication_counts_stale_not_future(self) -> None:
-        diagnostics = diagnose_temporal_coverage(
-            [{"published_at": "2026-07-01T00:00:00Z", "retrieved_at": CLOCK}],
-            _freshness_spec(),
-            now=CLOCK,
-        )
-        assert diagnostics.qualifying_passages == 0
-        assert diagnostics.stale_freshness_authority == 1
-        assert diagnostics.future_freshness_authority == 0
-
-    def test_stale_update_counts_stale_not_future(self) -> None:
-        diagnostics = diagnose_temporal_coverage(
-            [{"updated_at": "2026-07-01T00:00:00Z", "retrieved_at": CLOCK}],
-            _freshness_spec(),
-            now=CLOCK,
-        )
-        assert diagnostics.qualifying_passages == 0
-        assert diagnostics.stale_freshness_authority == 1
-        assert diagnostics.future_freshness_authority == 0
-
-    def test_mixed_future_and_stale_counts_both(self) -> None:
-        diagnostics = diagnose_temporal_coverage(
-            [
-                {
-                    "published_at": "2026-07-01T00:00:00Z",
-                    "updated_at": "2026-09-01T00:00:00Z",
-                    "retrieved_at": CLOCK,
-                }
-            ],
-            _freshness_spec(),
-            now=CLOCK,
-        )
-        assert diagnostics.qualifying_passages == 0
-        assert diagnostics.stale_freshness_authority == 1
-        assert diagnostics.future_freshness_authority == 1
+        summary = format_temporal_disposition(result)
+        assert summary is not None
+        assert "reasons=none-recorded" not in summary, metric
 
 
 def test_temporal_gap_operator_action_is_resumable_and_bounded() -> None:

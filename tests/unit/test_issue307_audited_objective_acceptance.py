@@ -18,7 +18,7 @@ OBJECTIVE = (
 
 def test_exact_audited_language_materializes_freshness_and_semantic_scope() -> None:
     payload = {
-        "schema_version": "smart-objective-intent-v1",
+        "schema_version": "smart-objective-intent-v2",
         "objective": OBJECTIVE,
         "research_questions": [
             "What material developments involving Donald Trump and Iran occurred or were authoritatively updated within the past five days?",
@@ -35,8 +35,12 @@ def test_exact_audited_language_materializes_freshness_and_semantic_scope() -> N
             "relative_quantity": 5,
             "relative_unit": "day",
             "freshness_basis": "publication_or_update",
+            "temporal_basis": "publication_or_update_within",
             "publication_start": None,
             "publication_end": None,
+            "event_start": None,
+            "event_end": None,
+            "as_of": None,
             "uncertainty": "none",
             "rationale": "latest plus past five days expresses rolling freshness",
         },

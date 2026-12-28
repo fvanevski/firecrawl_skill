@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from read_model_test_support import candidate_record
+
 from firecrawl_skill.research_store.candidate_temporal_policy import (
     assess_candidate_temporal,
 )
@@ -40,10 +42,7 @@ def test_candidate_jsonld_distinguishes_published_and_modified() -> None:
             },
         }
     )
-    candidate = {
-        "published_at": publication,
-        "date_signals": signals,
-    }
+    candidate = candidate_record(published_at=publication, date_signals=signals)
 
     pub = assess_candidate_temporal(candidate, _publication_spec(), now=CLOCK)
     fresh = assess_candidate_temporal(candidate, _freshness_spec(), now=CLOCK)
@@ -78,7 +77,7 @@ def test_conflicting_explicit_publication_signals_fail_closed_unknown() -> None:
     assert publication is None
     assert signals["publication_status"] == "explicit_provider_conflict"
     assessment = assess_candidate_temporal(
-        {"published_at": publication, "date_signals": signals},
+        candidate_record(published_at=publication, date_signals=signals),
         _publication_spec(),
         now=CLOCK,
     )
@@ -92,7 +91,7 @@ def test_generic_provider_date_is_never_temporal_authority() -> None:
     assert publication is None
     assert signals["provider_date"] == "2026-08-22T00:00:00Z"
     assessment = assess_candidate_temporal(
-        {"published_at": publication, "date_signals": signals},
+        candidate_record(published_at=publication, date_signals=signals),
         _publication_spec(),
         now=CLOCK,
     )

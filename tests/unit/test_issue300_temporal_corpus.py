@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from read_model_test_support import candidate_record
+
 from firecrawl_skill.research_store.domain import IngestRequest
 from firecrawl_skill.research_store.temporal_corpus import TemporalCorpusService
 
@@ -14,13 +16,29 @@ class _Candidates:
         self.candidate = candidate
 
     def get_candidate(self, candidate_id):
-        assert candidate_id == self.candidate["id"]
+        assert candidate_id == self.candidate.candidate_id
         return self.candidate
+
+
+class _Runs:
+    """No prior provenance resolution is persisted for these candidates."""
+
+    @staticmethod
+    def list_events(*_args, **_kwargs):
+        return []
+
+    @staticmethod
+    def append_event(*_args, **_kwargs):
+        return uuid4()
 
 
 class _Uow:
     def __init__(self, candidate):
         self.candidates = _Candidates(candidate)
+        self.runs = _Runs()
+
+    def commit(self):
+        return None
 
     def __enter__(self):
         return self
@@ -77,11 +95,11 @@ def test_search_publication_and_update_are_carried_without_retrieval_inference()
 ):
     candidate_id = uuid4()
     published = datetime(2026, 8, 20, 10, tzinfo=timezone.utc)
-    candidate = {
-        "id": candidate_id,
-        "published_at": published,
-        "date_signals": {"updated_date": "2026-08-21T11:00:00Z"},
-    }
+    candidate = candidate_record(
+        candidate_id=candidate_id,
+        published_at=published,
+        date_signals={"updated_date": "2026-08-21T11:00:00Z"},
+    )
     delegate = _Delegate()
     service = TemporalCorpusService(delegate, lambda: _Uow(candidate))
     retrieved = datetime(2026, 8, 22, 12, tzinfo=timezone.utc)
@@ -108,7 +126,7 @@ def test_html_temporal_sidecar_enriches_provenance_without_becoming_corpus_conte
     None
 ):
     candidate_id = uuid4()
-    candidate = {"id": candidate_id, "published_at": None, "date_signals": {}}
+    candidate = candidate_record(candidate_id=candidate_id)
     delegate = _Delegate()
     service = TemporalCorpusService(delegate, lambda: _Uow(candidate))
     html = (
@@ -151,7 +169,7 @@ def test_html_temporal_sidecar_enriches_provenance_without_becoming_corpus_conte
 
 def test_sidecar_reconciles_same_day_coarse_and_exact_publication() -> None:
     candidate_id = uuid4()
-    candidate = {"id": candidate_id, "published_at": None, "date_signals": {}}
+    candidate = candidate_record(candidate_id=candidate_id)
     service = TemporalCorpusService(_Delegate(), lambda: _Uow(candidate))
     html = '<meta property="article:published_time" content="2026-09-01T13:30:00Z">'
     request = IngestRequest(
@@ -177,7 +195,7 @@ def test_sidecar_reconciles_same_day_coarse_and_exact_publication() -> None:
 
 def test_sidecar_keeps_distinct_same_day_exact_publications_conflicting() -> None:
     candidate_id = uuid4()
-    candidate = {"id": candidate_id, "published_at": None, "date_signals": {}}
+    candidate = candidate_record(candidate_id=candidate_id)
     service = TemporalCorpusService(_Delegate(), lambda: _Uow(candidate))
     html = '<meta property="article:published_time" content="2026-09-01T13:30:00Z">'
     request = IngestRequest(
@@ -203,7 +221,7 @@ def test_sidecar_keeps_distinct_same_day_exact_publications_conflicting() -> Non
 
 def test_candidate_without_publication_does_not_promote_retrieval_time() -> None:
     candidate_id = uuid4()
-    candidate = {"id": candidate_id, "published_at": None, "date_signals": {}}
+    candidate = candidate_record(candidate_id=candidate_id)
     delegate = _Delegate()
     service = TemporalCorpusService(delegate, lambda: _Uow(candidate))
     request = IngestRequest(
@@ -223,11 +241,11 @@ def test_candidate_without_publication_does_not_promote_retrieval_time() -> None
 def test_orchestrator_batch_metadata_carries_provider_provenance() -> None:
     candidate_id = uuid4()
     published = datetime(2026, 8, 20, 10, tzinfo=timezone.utc)
-    candidate = {
-        "id": candidate_id,
-        "published_at": published,
-        "date_signals": {"updated_date": "2026-08-21T11:00:00Z"},
-    }
+    candidate = candidate_record(
+        candidate_id=candidate_id,
+        published_at=published,
+        date_signals={"updated_date": "2026-08-21T11:00:00Z"},
+    )
     delegate = _BatchDelegate()
     service = TemporalCorpusService(delegate, lambda: _Uow(candidate))
     request = IngestRequest(

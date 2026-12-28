@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from read_model_test_support import candidate_record
+
 from firecrawl_skill.research_store.domain import IngestRequest
 from firecrawl_skill.research_store.temporal_candidate import (
     extract_document_temporal_signals,
@@ -17,13 +19,29 @@ class _Candidates:
         self.candidate = candidate
 
     def get_candidate(self, candidate_id):
-        assert candidate_id == self.candidate["id"]
+        assert candidate_id == self.candidate.candidate_id
         return self.candidate
+
+
+class _Runs:
+    """No prior provenance resolution is persisted for these candidates."""
+
+    @staticmethod
+    def list_events(*_args, **_kwargs):
+        return []
+
+    @staticmethod
+    def append_event(*_args, **_kwargs):
+        return uuid4()
 
 
 class _Uow:
     def __init__(self, candidate):
         self.candidates = _Candidates(candidate)
+        self.runs = _Runs()
+
+    def commit(self):
+        return None
 
     def __enter__(self):
         return self
@@ -87,15 +105,15 @@ def test_nested_live_blog_posts_keep_segment_provenance_and_fail_page_level_clos
 
 def test_equivalent_offset_candidate_and_document_signals_corroborate() -> None:
     candidate_id = uuid4()
-    candidate = {
-        "id": candidate_id,
-        "published_at": datetime(2026, 8, 22, 10, tzinfo=timezone.utc),
-        "date_signals": {
+    candidate = candidate_record(
+        candidate_id=candidate_id,
+        published_at=datetime(2026, 8, 22, 10, tzinfo=timezone.utc),
+        date_signals={
             "publication_status": "explicit_provider_valid",
             "update_status": "explicit_provider_valid",
             "updated_date": "2026-08-22T11:00:00Z",
         },
-    }
+    )
     service = TemporalCorpusService(_Delegate(), lambda: _Uow(candidate))
     request = IngestRequest(
         "https://example.test/equivalent-offsets",
@@ -121,15 +139,15 @@ def test_equivalent_offset_candidate_and_document_signals_corroborate() -> None:
 
 def test_candidate_and_document_update_conflict_fails_closed() -> None:
     candidate_id = uuid4()
-    candidate = {
-        "id": candidate_id,
-        "published_at": datetime(2026, 8, 20, 10, tzinfo=timezone.utc),
-        "date_signals": {
+    candidate = candidate_record(
+        candidate_id=candidate_id,
+        published_at=datetime(2026, 8, 20, 10, tzinfo=timezone.utc),
+        date_signals={
             "publication_status": "explicit_provider_valid",
             "update_status": "explicit_provider_valid",
             "updated_date": "2026-08-21T11:00:00Z",
         },
-    }
+    )
     service = TemporalCorpusService(_Delegate(), lambda: _Uow(candidate))
     request = IngestRequest(
         "https://example.test/conflicting-update",
@@ -150,14 +168,14 @@ def test_candidate_and_document_update_conflict_fails_closed() -> None:
 
 def test_candidate_conflict_is_not_masked_by_valid_document_publication() -> None:
     candidate_id = uuid4()
-    candidate = {
-        "id": candidate_id,
-        "published_at": None,
-        "date_signals": {
+    candidate = candidate_record(
+        candidate_id=candidate_id,
+        published_at=None,
+        date_signals={
             "publication_status": "explicit_provider_conflict",
             "update_status": "unknown",
         },
-    }
+    )
     service = TemporalCorpusService(_Delegate(), lambda: _Uow(candidate))
     request = IngestRequest(
         "https://example.test/conflicting-publication",

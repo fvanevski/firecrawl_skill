@@ -63,7 +63,7 @@ Soft candidate-budget exceptions require explicit durable authorization; hard vi
 The persisted lifecycle remains:
 
 ```text
-created → planning
+created → planning | failed
 planning → corpus_review | failed
 corpus_review → acquiring | retrieving | failed
 acquiring → extracting | coverage_review | partial | failed
