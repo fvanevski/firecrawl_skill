@@ -1,0 +1,36 @@
+# Testing
+
+CI runs on every pull request and every push to `main`. It has two parts, and
+the required `Merge gate` check passes only when both do:
+
+- **Lint and types:** `ruff check .`, `ruff format --check .`, `pyrefly check`
+- **Tests:** the whole suite, split into four parallel shards
+
+## Run it locally
+
+```bash
+pip install -r requirements-ci.txt && pip install --no-deps -e .
+scripts/run-tests                          # everything
+scripts/run-tests tests/unit -k budget     # any pytest arguments
+scripts/run-tests --shard 1/4              # one CI shard
+```
+
+`scripts/run-tests` starts throwaway PostgreSQL, Qdrant and Valkey containers on
+free ports and removes them afterwards. It discards inherited service URLs and
+credentials, because tests drop and recreate schemas. Don't point plain `pytest`
+at a live store.
+
+A skipped test fails the run: every service is available, so a skip means the
+test isn't being run at all.
+
+## Adding tests
+
+- Put tests that need no service in `tests/unit`, and the rest in
+  `tests/integration`. New files are picked up automatically.
+- Name files after the feature they cover, not the issue or pull request.
+- Test behaviour. Don't assert on documentation wording or source text.
+
+## Type-check baseline
+
+`pyrefly-baseline.json` lists known type errors. Fix new errors instead of adding
+them. After fixing old ones, shrink it with `pyrefly check --prune-baseline`.

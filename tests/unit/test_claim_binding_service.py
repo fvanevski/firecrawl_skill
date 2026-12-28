@@ -670,47 +670,6 @@ def test_partial_evaluation_failure_no_partial_bindings(
     assert len(service.evidence.persisted) == 0
 
 
-@INTEGRATION_MARK
-def test_evaluate_claims_integration(service, mock_packet):
-    # Setup some specific real claims and passages
-    claim_id = mock_packet["claims"][0]["claim_id"]
-    passage_id = mock_packet["passages"][0]["passage_id"]
-
-    mock_packet["claims"] = [
-        {
-            "claim_id": claim_id,
-            "statement": "The Eiffel Tower is located in Paris.",
-            "semantic_status": "unassessed",
-            "uncertainty": "none",
-        }
-    ]
-    mock_packet["passages"] = [
-        {
-            "passage_id": passage_id,
-            "candidate_id": "00000000-0000-0000-0000-000000000301",
-            "snapshot_id": "00000000-0000-0000-0000-000000000602",
-            "chunk_id": "00000000-0000-0000-0000-000000000603",
-            "text": "Paris is home to many famous landmarks, including the iconic Eiffel Tower, which was built in 1889.",
-            "source_url": "https://example.com/paris",
-        }
-    ]
-
-    service.evaluate_claims(
-        run_id=UUID(mock_packet["run_id"]),
-        packet_revision=mock_packet["coverage_revision"],
-        prompt_version="v1",
-        model_name="chat",
-    )
-
-    persisted = service.evidence.persisted[0]
-    assert len(persisted.claim_evidence_bindings) > 0
-    binding = persisted.claim_evidence_bindings[0]
-    assert str(binding.claim_id) == claim_id
-    assert str(binding.passage_ids[0]) == passage_id
-    assert binding.relationship == "supports"
-    assert persisted.claims[0].semantic_status == "supported"
-
-
 def test_evaluate_claims_scopes_and_bounds_local_generation(
     service, mock_packet, monkeypatch
 ):

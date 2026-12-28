@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import ast
 import importlib.util
 import inspect
 import json
-import os
 import subprocess
-import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -23,15 +20,6 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 SKILL_ROOT = SCRIPTS.parent
 RUN_ID = "fr_" + "a" * 32
 INVOCATION_ID = "fc_" + "b" * 32
-ASSESSMENT_PROFILE = SKILL_ROOT / "references/local-agent-assessment-profiles.toml"
-ASSESSMENT_SHIM = SCRIPTS / "local-agent-assessment"
-CI_TRANSITION = SKILL_ROOT / "ci/merge-policy-transition.toml"
-
-
-def _ci_transition_state() -> str:
-    return str(
-        tomllib.loads(CI_TRANSITION.read_text(encoding="utf-8"))["transition_state"]
-    )
 
 
 DRAIN_DOCUMENTS = (
@@ -57,163 +45,6 @@ def test_canonical_workflow_reference_exists() -> None:
     path = SKILL_ROOT / "references/authoritative-workflows.md"
     assert path.is_file()
     assert path.stat().st_size > 0
-
-
-def test_local_assessment_entrypoint_and_trusted_inputs_are_present() -> None:
-    assert ASSESSMENT_SHIM.is_file()
-    assert os.access(ASSESSMENT_SHIM, os.X_OK)
-    assert (SCRIPTS / "local_agent_assessment.py").is_file()
-    assert (SKILL_ROOT / "tests/unit/test_local_agent_assessment.py").is_file()
-    assert (SKILL_ROOT / "requirements-ci.txt").is_file()
-    legacy_locks = (
-        SKILL_ROOT / "requirements-local-agent-assessment-py311.lock",
-        SKILL_ROOT / "requirements-local-agent-assessment-py312.lock",
-    )
-    if _ci_transition_state() == "pending-exact-head-proof":
-        assert all(path.exists() for path in legacy_locks)
-    else:
-        assert not any(path.exists() for path in legacy_locks)
-    assert (SKILL_ROOT / "references/local-agent-assessment.md").is_file()
-
-
-def test_phase1_assessment_profile_selectors_are_real() -> None:
-    document = tomllib.loads(ASSESSMENT_PROFILE.read_text(encoding="utf-8"))
-    assert document["schema_version"] == 1
-    profile = document["profiles"]["phase1-control-policy"]
-    assert profile["expected_skips"] == 0
-    assert profile["requires_disposable_services"] is True
-    assert profile["candidate_code_trust"] == "trusted-ref-only"
-    assert profile["trusted_refs"] == ["origin/main"]
-    assert profile["allow_reviewed_pr_head"] is True
-    assert profile["pr_test_python"] == "3.13"
-    assert profile["pr_test_roots"] == [
-        "tests/unit",
-        "tests/integration",
-        "tests/contract",
-        "tests/acceptance",
-    ]
-    assert profile["pr_test_max_files"] == 64
-    assert profile["pr_test_max_nodes"] == 512
-
-    for group in profile["pytest_groups"]:
-        for selector in group["selectors"]:
-            path_text, _, node_text = selector.partition("::")
-            path = SKILL_ROOT / path_text
-            assert path.is_file(), selector
-            if node_text:
-                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-                functions = {
-                    node.name
-                    for node in ast.walk(tree)
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                }
-                assert node_text.split("::", 1)[0] in functions, selector
-
-
-def test_local_assessment_locks_are_hashed_and_pin_tools() -> None:
-    content = (SKILL_ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
-    assert "pytest==9.2.0" in content
-    assert "pyrefly==1.5.3" in content
-    assert "ruff==0.17.8" in content
-    runner = (SCRIPTS / "local_agent_assessment.py").read_text(encoding="utf-8")
-    assert '"toolchain_manifest": self.control_root / "requirements-ci.txt"' in runner
-    assert "requirements-local-agent-assessment-py" not in runner
-
-
-def test_local_assessment_documentation_preserves_authority_boundary() -> None:
-    content = (SKILL_ROOT / "references/local-agent-assessment.md").read_text(
-        encoding="utf-8"
-    )
-    normalized = " ".join(content.split())
-    assert "HOST_EVIDENCE_RESULT" in content
-    assert "GATE_DECISION=NOT_EVALUATED" in content
-    assert "candidate worktree never supplies" in normalized
-    assert "`trusted-ref`" in content
-    assert "`pr-head`" in content
-    assert "refs/pull/<PR_NUMBER>/head" in content
-    assert "hostile/untrusted or arbitrary fork code" in content
-    assert "candidate_test_manifest" in content
-    assert "local-agent-assessment.mjs" in content
-    assert "--spec /tmp/opencode/verify/assessments/<assessment-id>.json" in content
-    assert '"execution": "repository-owned"' in content
-    assert '"authority": "base"' in content
-    assert '"head_ref": "refs/pull/<PR_NUMBER>/head"' in content
-    assert '"--target-kind", "pr-head"' in content
-    assert '"--pr", "{pr_number}"' in content
-    assert '"--sha", "{head_sha}"' in content
-    assert content.count('"--workspace-root", "{workspace_root}"') == 2
-    assert content.count("--workspace-root <gateway-supplied-workspace-root>") == 2
-    assert (
-        "/tmp/opencode/verify/repository-owned/<assessment-id>/results/"
-        "<assessment-id>/assessment.json" in content
-    )
-    assert "Do not use the retired public" in content
-    assert "ISOLATION_BREACH" in content
-    assert "entire process group" in content
-    assert (
-        "before creating a workspace lock or\nrecovery HOME/TMP/XDG/material state"
-        in content
-    )
-    assert 'LOCAL_AGENT_ASSESSMENT_ALLOWED_ROOT="$workspace"' in content
-    assert '    --workspace-root "$workspace"' in content
-    assert "do not use `recover` to bypass the public" in normalized
-    assert "PRESERVED_CONTAINMENT_UNCERTAIN" in content
-    assert "do not bypass that preservation with native recovery" in normalized
-    assert "runner PID alone" in content
-    assert "firecrawl-skill-local-agent-assessment-v1" in content
-    assert "pre-lock snapshot is not authoritative for cleanup" in normalized
-    assert "re-reads and fully revalidates `lifecycle.json`" in normalized
-    assert "only that post-lock snapshot supplies service ports" in normalized
-    assert "post-lock validation failure fails closed" in normalized
-    assert "does not fall back to the pre-lock snapshot" in normalized
-    assert (
-        "The workspace-local file lock is not treated as the host-wide authority"
-        in normalized
-    )
-    assert "Recovery of assessment A therefore cannot overlap" in normalized
-    assert "acquires it before the initial host" in content
-    assert "retains it through disposable service/worktree/material" in normalized
-    assert "final host default-store inventory" in normalized
-    assert "no synthetic empty-baseline diff" in content
-    assert "`plan` phase acquires only the host-wide lease" in normalized
-    assert "does not acquire the workspace-local file lock" in normalized
-    assert (
-        "interleaving writes to shared Git metadata such as `FETCH_HEAD`" in normalized
-    )
-    assert "Do not reuse the earlier Gate #312 assessment" in content
-    assert "pytest_plugins" in content
-    assert "collection-time" in content
-    assert "reported collected count" in content
-    assert "every auto-loaded `conftest.py` ancestor" in content
-    assert "exact current-main Git tree state" in content
-    assert "compiles every changed module before `pytest.main()`" in normalized
-    assert "at most one changed candidate test module" in normalized
-    assert "fresh pytest process" in normalized
-    assert "Python with `-P`" in content
-    assert (
-        "trusted isolated pytest launcher for every PR-mode pytest process"
-        in normalized
-    )
-    assert "every repository path referenced by a trusted profile selector" in content
-    assert "caller's candidate collection status" in content
-
-
-def test_local_assessment_pr_authority_hardening_is_wired() -> None:
-    source = (SCRIPTS / "local_agent_assessment.py").read_text(encoding="utf-8")
-
-    assert "CANDIDATE_PYTEST_LAUNCHER" in source
-    assert "pr_pytest_conftest_paths" in source
-    assert '"-P"' in source
-    assert '"--no-renames"' in source
-    assert '"--diff-filter=AMD"' in source
-    assert "blocked_test_module_plugins=self.candidate_test_files" in source
-    assert "candidate cannot replace trusted regression implementation" in source
-    assert "failure_status=failure_status" in source
-    assert "_require_matching_optional_regular_path" in source
-    assert "CANDIDATE_TEST_SOURCE_MANIFEST_SHA256_ENV" in source
-    assert "_collect_candidate_pytest_nodes_isolated" in source
-    assert "_run_candidate_pytest_nodes_isolated" in source
-    assert "cannot select multiple changed test modules" in source
 
 
 @pytest.mark.parametrize("rel_path", DRAIN_DOCUMENTS)

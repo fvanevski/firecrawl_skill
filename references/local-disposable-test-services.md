@@ -114,27 +114,6 @@ Interpret count/coverage mismatches in two stages:
 
 A collection reset performed by a particular test may be sufficient for that test, but container recreation is the strongest clean-state control and should be the baseline for diagnosing point-count-sensitive failures.
 
-## Review-validation handoff
-
-Central review remediation is complete only at source level. Independent local validation remains a separate evidence gate and must be run against the then-current exact 40-character PR head; CI success does not substitute for it.
-
-For profiles supported by `scripts/local-agent-assessment`, the local OpenCode
-agent should invoke that trusted deterministic runner and return its typed
-host-evidence summary. It must not reconstruct the operations below manually.
-For a legacy profile that has not yet moved to the runner, the agent should:
-
-1. use native Git to `git fetch origin`, resolve the PR head exactly, check it out detached or in an isolated worktree, and report `git rev-parse HEAD`, the base SHA, and the complete ACMR changed-file list;
-2. use Serena with `no-memories` for changed-symbol, reference, dependency, and diagnostic inspection;
-3. use RTK only to compress routine successful output;
-4. run `ruff check` and `ruff format --check --diff` on the exact changed Python paths;
-5. run repository-pinned `pyrefly check` on the complete explicit changed Python set, including changed tests such as `tests/acceptance/test_disposable_test_services.py`, then run full-project `pyrefly check` separately;
-6. run focused `pytest -q tests/acceptance/test_disposable_test_services.py`;
-7. perform a real disposable-container smoke: `up`, verify PostgreSQL and Qdrant accept a first operation after the helper returns, exercise `reset-qdrant`, then `down`;
-8. use native/raw output for exact SHAs, Docker/service failures, and final worktree status; and
-9. treat any failure as review evidence rather than permission to change production code, tests, Pyrefly configuration/baseline, or validation gates.
-
-OpenViking may provide bounded historical rationale only; current source, Git, CI, and runtime evidence remain authoritative.
-
 ## Cleanup
 
 Always remove the disposable pair after the campaign:

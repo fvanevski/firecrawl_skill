@@ -4,10 +4,8 @@ Issue: #223
 Epic: #206
 Branch: `rc/audit-17-release-gates`
 
-This document is the human-readable companion to
-`references/audit-remediation-release-gates.json`. The JSON file is the
-machine-readable source for gate IDs, exact commands, expected evidence,
-execution phases, and artifacts. Source-controlled gate rows always say
+This is a historical record. The JSON gate matrix it described has been removed.
+Source-controlled gate rows always said
 `source_result=pending`; only immutable execution evidence may report pass or
 fail.
 

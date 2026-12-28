@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import tomllib
 from pathlib import Path
 
 from firecrawl_skill.research_store.fsearch_service import build_parser
@@ -24,22 +23,6 @@ def test_fsearch_parser_does_not_register_removed_replay_flags():
     }
     assert "--reuse-search" not in option_strings
     assert "--scrape-ranks" not in option_strings
-
-
-def test_central_storage_profile_records_required_service_contracts():
-    authority = tomllib.loads(
-        (REPO_ROOT / "ci" / "test-profiles.toml").read_text(encoding="utf-8")
-    )
-    storage = authority["profiles"]["storage"]
-    assert authority["python_version"] == "3.13"
-    assert set(storage["services"]) == {"postgres", "qdrant", "valkey"}
-    for token in ("postgres", "storage", "qdrant", "index_runtime", "index_census"):
-        assert token in storage["ownership_tokens"]
-    assert "tests/integration/test_audit_persistence.py" in storage["selectors"]
-
-    runner = (REPO_ROOT / "scripts" / "run_ci_profile.py").read_text(encoding="utf-8")
-    assert "scripts/disposable-test-services" in runner
-    assert '"valkey/valkey:8-alpine"' in runner
 
 
 def test_removed_flag_documentation_matches_parser_contract():

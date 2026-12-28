@@ -220,18 +220,6 @@ def test_completed_blocked_directive_uses_non_resumable_exit_status() -> None:
     )
 
 
-def test_local_validation_contract_binds_deterministic_toolchain() -> None:
-    validation = (ROOT / "references/local-agent-validation.md").read_text(
-        encoding="utf-8"
-    )
-    assert "requirements-ci.txt" in validation
-    assert "scripts/ci_plan.py" in validation
-    assert "scripts/run_ci_profile.py" in validation
-    assert "scripts/local-agent-assessment" in validation
-    assert "Python **3.13**" in validation
-    assert "--import-mode=importlib" in validation
-
-
 def test_canonical_docs_use_public_actions_and_scope_fork() -> None:
     workflow = (ROOT / "references/authoritative-workflows.md").read_text(
         encoding="utf-8"

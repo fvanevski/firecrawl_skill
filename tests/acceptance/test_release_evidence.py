@@ -1743,17 +1743,6 @@ class TestEdgeCases:
         result = _matrix_combinations({})
         assert result == [{}]
 
-    def test_compute_required_ci_jobs_from_yaml(self):
-        """compute_required_ci_jobs reflects the centralized CI topology."""
-        result = compute_required_ci_jobs()
-        assert "Plan" in result
-        assert "Pyrefly" in result
-        assert "Core" in result
-        assert "Profile — ${{ matrix.profile }}" in result
-        assert "Merge gate" in result
-        assert "Test — Python 3.11" not in result
-        assert "Ruff" not in result
-
     def test_compute_required_ci_jobs_fallback(self):
         """compute_required_ci_jobs falls back to hardcoded constant."""
         # When called with a path that has no ci.yml, it should fall back

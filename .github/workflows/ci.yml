@@ -2,297 +2,72 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      candidate-sha:
-        description: Exact candidate SHA; defaults to the dispatch SHA
-        required: false
-        type: string
-      base-sha:
-        description: Exact comparison base; defaults to candidate for a full dispatch
-        required: false
-        type: string
 
 permissions:
-  actions: read
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
-env:
-  PYTHON_VERSION: "3.13"
-  CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || inputs.candidate-sha || github.sha }}
-  BASE_SHA: ${{ inputs.base-sha || github.event.pull_request.base.sha || github.event.before || inputs.candidate-sha || github.sha }}
-
 jobs:
-  plan:
-    name: Plan
+  static:
+    name: Lint and types
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      selected_count: ${{ steps.outputs.outputs.selected_count }}
-      matrix_profiles: ${{ steps.outputs.outputs.matrix_profiles }}
-      selected_profiles: ${{ steps.outputs.outputs.selected_profiles }}
-      validation_scope: ${{ steps.outputs.outputs.validation_scope }}
-      validation_escalation_reasons: ${{ steps.outputs.outputs.validation_escalation_reasons }}
-      baseline_sha: ${{ steps.outputs.outputs.baseline_sha }}
     steps:
-      - name: Check out exact candidate
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          fetch-depth: 0
-
-      - name: Verify exact base/head identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-          if [[ "$GITHUB_EVENT_NAME" = workflow_dispatch && -z "${{ inputs.base-sha }}" ]]; then
-            echo "BASE_SHA=$CANDIDATE_SHA" >> "$GITHUB_ENV"
-          fi
-          git cat-file -e "$BASE_SHA^{commit}"
-          git diff --check "$BASE_SHA...$CANDIDATE_SHA"
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-
-      - name: Generate deterministic impact and membership plan
-        shell: bash
-        run: |
-          set -euo pipefail
-          EVENT_KIND=pull_request
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            EVENT_KIND=main
-          fi
-          python scripts/ci_plan.py \
-            --base-sha "$BASE_SHA" \
-            --head-sha "$CANDIDATE_SHA" \
-            --event "$EVENT_KIND" \
-            --output ci-plan.json
-
-      - name: Publish plan outputs
-        id: outputs
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          plan = json.loads(Path("ci-plan.json").read_text(encoding="utf-8"))
-          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as handle:
-              handle.write(f"selected_count={plan['selected_non_core_count']}\n")
-              handle.write(
-                  "matrix_profiles="
-                  + json.dumps(plan["matrix_profiles"], separators=(",", ":"))
-                  + "\n"
-              )
-              handle.write(
-                  "selected_profiles="
-                  + json.dumps(plan["selected_profiles"], separators=(",", ":"))
-                  + "\n"
-              )
-              handle.write(f"validation_scope={plan['validation_scope']}\n")
-              handle.write(
-                  "validation_escalation_reasons="
-                  + json.dumps(
-                      plan["validation_escalation_reasons"], separators=(",", ":")
-                  )
-                  + "\n"
-              )
-              handle.write(f"baseline_sha={plan['baseline_sha']}\n")
-          PY
-
-      - name: Upload exact-head plan and pre-refactor baseline
+          cache: pip
+          cache-dependency-path: requirements-*.txt
+      - name: Install
+        run: pip install -r requirements-ci.txt && pip install --no-deps -e .
+      - name: Lint
+        run: ruff check --output-format=github .
+      - name: Format
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-plan-${{ env.CANDIDATE_SHA }}
-          path: ci-plan.json
-          if-no-files-found: error
-          retention-days: 90
+        run: ruff format --check .
+      - name: Types
+        if: always()
+        run: pyrefly check --output-format=github
 
-  pyrefly:
-    name: Pyrefly
-    needs: plan
+  tests:
+    name: Tests ${{ matrix.shard }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out exact candidate
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          fetch-depth: 0
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: requirements-ci.txt
-
-      - name: Install canonical CI toolchain
-        run: python -m pip install --disable-pip-version-check -r requirements-ci.txt
-
-      - name: Install canonical package
-        run: python -m pip install --no-deps -e .
-
-      - name: Run static profile once
-        run: |
-          python scripts/run_ci_profile.py \
-            --profile static \
-            --base-sha "$BASE_SHA" \
-            --head-sha "$CANDIDATE_SHA" \
-            --namespace "ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-static"
-
-  core:
-    name: Core
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Check out exact candidate
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          fetch-depth: 0
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: requirements-ci.txt
-
-      - name: Install canonical CI toolchain
-        run: python -m pip install --disable-pip-version-check -r requirements-ci.txt
-
-      - name: Install canonical package
-        run: python -m pip install --no-deps -e .
-
-      - name: Run core profile
-        run: |
-          python scripts/run_ci_profile.py \
-            --profile core \
-            --head-sha "$CANDIDATE_SHA" \
-            --namespace "ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-core"
-
-  profiles:
-    name: Profile — ${{ matrix.profile }}
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(needs.plan.outputs.matrix_profiles) }}
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
-      - name: Record unselected profile state
-        if: matrix.profile == '__none__'
-        run: echo "No non-core profile selected by the deterministic impact plan."
-
-      - name: Check out exact candidate
-        if: matrix.profile != '__none__'
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
-
-      - name: Set up Python 3.13
-        if: matrix.profile != '__none__'
-        uses: actions/setup-python@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: requirements-ci.txt
+          cache-dependency-path: requirements-*.txt
+      - name: Install
+        run: pip install -r requirements-ci.txt && pip install --no-deps -e .
+      - name: Test
+        run: scripts/run-tests --shard ${{ matrix.shard }}
 
-      - name: Install canonical CI toolchain
-        if: matrix.profile != '__none__'
-        run: python -m pip install --disable-pip-version-check -r requirements-ci.txt
-
-      - name: Install canonical package
-        if: matrix.profile != '__none__'
-        run: python -m pip install --no-deps -e .
-
-      - name: Run selected profile
-        if: matrix.profile != '__none__'
-        run: |
-          python scripts/run_ci_profile.py \
-            --profile "${{ matrix.profile }}" \
-            --head-sha "$CANDIDATE_SHA" \
-            --namespace "ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.profile }}"
-
+  # The branch ruleset requires this check by name.
   merge-gate:
     name: Merge gate
     if: always()
-    needs:
-      - plan
-      - pyrefly
-      - core
-      - profiles
+    needs: [static, tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Check out exact candidate
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.CANDIDATE_SHA }}
-          fetch-depth: 0
-
-      - name: Set up Python 3.13
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
-      - name: Capture profile job execution evidence
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Require every job to have passed
         run: |
-          set -euo pipefail
-          gh api \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-            > ci-profile-jobs.json
-
-      - name: Evaluate aggregate authority fail-closed
-        env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          STATIC_RESULT: ${{ needs.pyrefly.result }}
-          CORE_RESULT: ${{ needs.core.result }}
-          PROFILES_RESULT: ${{ needs.profiles.result }}
-          SELECTED_COUNT: ${{ needs.plan.outputs.selected_count || '0' }}
-          SELECTED_PROFILES: ${{ needs.plan.outputs.selected_profiles || '[]' }}
-          MATRIX_PROFILES: ${{ needs.plan.outputs.matrix_profiles || '[]' }}
-          VALIDATION_SCOPE: ${{ needs.plan.outputs.validation_scope || 'invalid' }}
-          VALIDATION_ESCALATION_REASONS: ${{ needs.plan.outputs.validation_escalation_reasons || '[]' }}
-        run: |
-          EVENT_KIND=pull_request
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            EVENT_KIND=main
-          fi
-          python scripts/ci_merge_gate.py \
-            --base-sha "$BASE_SHA" \
-            --head-sha "$CANDIDATE_SHA" \
-            --event "$EVENT_KIND" \
-            --plan "$PLAN_RESULT" \
-            --static "$STATIC_RESULT" \
-            --core "$CORE_RESULT" \
-            --profiles "$PROFILES_RESULT" \
-            --selected-count "$SELECTED_COUNT" \
-            --validation-scope "$VALIDATION_SCOPE" \
-            --validation-escalation-reasons-json "$VALIDATION_ESCALATION_REASONS" \
-            --selected-profiles-json "$SELECTED_PROFILES" \
-            --matrix-profiles-json "$MATRIX_PROFILES" \
-            --profile-jobs-json ci-profile-jobs.json \
-            --run-id "$GITHUB_RUN_ID" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT"
+          test "${{ needs.static.result }}" = success
+          test "${{ needs.tests.result }}" = success

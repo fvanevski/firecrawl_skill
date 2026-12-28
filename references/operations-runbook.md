@@ -429,8 +429,7 @@ CI must test the exact candidate SHA and record:
 - documentation/parser and lifecycle contracts;
 - blob-before-metadata ordering and failed-blob-write suppression;
 - multi-batch worker drain behavior;
-- disposable PostgreSQL, Qdrant, Valkey, worker, and recovery contracts;
-- exact-head evidence artifact and digest.
+- disposable PostgreSQL, Qdrant, Valkey, worker, and recovery contracts.
 
 Any code or configuration change invalidates earlier evidence.
 

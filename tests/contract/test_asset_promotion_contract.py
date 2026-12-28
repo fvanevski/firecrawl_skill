@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import importlib
-import tomllib
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
@@ -200,18 +199,6 @@ def test_asset_promotion_modules_import_without_default_argument_name_errors():
     importlib.import_module(
         "firecrawl_skill.research_store.retrieval.projection.index_checkpoint_service"
     )
-
-
-def test_central_profiles_own_asset_promotion_and_migration_regressions():
-    authority = tomllib.loads(
-        (SCRIPTS.parent / "ci" / "test-profiles.toml").read_text(encoding="utf-8")
-    )
-    retrieval = authority["profiles"]["retrieval"]
-    migration = authority["profiles"]["migration"]
-    assert "asset_promotion" in retrieval["ownership_tokens"]
-    assert set(retrieval["services"]) == {"postgres", "qdrant"}
-    assert "migration" in migration["ownership_tokens"]
-    assert set(migration["services"]) == {"postgres", "qdrant", "fresh-migration-db"}
 
 
 def test_reference_documents_authority_stages_reopen_and_compatibility():
