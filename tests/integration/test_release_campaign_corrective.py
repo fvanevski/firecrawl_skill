@@ -200,7 +200,7 @@ def test_release_workflow_uses_executable_strict_gate_contracts():
 def test_corrective_database_regression_is_owned_by_release_profile():
     authority = tomllib.loads(PROFILE_AUTHORITY.read_text(encoding="utf-8"))
     release = authority["profiles"]["release"]
-    assert authority["python_version"] == "3.12"
+    assert authority["python_version"] == "3.13"
     assert set(release["services"]) == {"postgres", "qdrant", "valkey"}
     assert "corrective" in release["ownership_tokens"]
 

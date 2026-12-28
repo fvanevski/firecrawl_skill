@@ -176,13 +176,13 @@ def test_pr_bootstrap_collects_trusted_membership_from_main_snapshot(
     runner = bootstrap.ReviewedPRRunner.__new__(bootstrap.ReviewedPRRunner)
     group = base.PytestGroup(
         name="trusted",
-        python_versions=("3.12",),
+        python_versions=("3.13",),
         selectors=("tests/unit/test_example.py",),
         expected_tests=1,
     )
     cast(Any, runner).profile = SimpleNamespace(
         pytest_groups=(group,),
-        pr_test_python="3.12",
+        pr_test_python="3.13",
         pr_test_max_nodes=8,
     )
     runner.control_snapshot = tmp_path / "control-main"
@@ -217,7 +217,7 @@ def test_pr_bootstrap_collects_trusted_membership_from_main_snapshot(
     cast(Any, runner)._run_exact_pytest_nodes = lambda *args, **kwargs: None
 
     runner._run_pr_pytest(
-        {"3.12": tmp_path / "venv"},
+        {"3.13": tmp_path / "venv"},
         {},
     )
 
@@ -585,7 +585,7 @@ def test_pr_bootstrap_uses_isolated_candidate_helpers(tmp_path: Path) -> None:
     candidate_nodes = (f"{first}::test_one", f"{second}::test_one")
     cast(Any, runner).profile = SimpleNamespace(
         pytest_groups=(),
-        pr_test_python="3.12",
+        pr_test_python="3.13",
     )
     runner.control_snapshot = tmp_path / "control-main"
     runner.control_snapshot.mkdir()
@@ -609,7 +609,7 @@ def test_pr_bootstrap_uses_isolated_candidate_helpers(tmp_path: Path) -> None:
     cast(Any, runner)._run_candidate_pytest_nodes_isolated = execute
 
     runner._run_pr_pytest(
-        {"3.12": tmp_path / "venv"},
+        {"3.13": tmp_path / "venv"},
         {"EXAMPLE": "1"},
     )
 

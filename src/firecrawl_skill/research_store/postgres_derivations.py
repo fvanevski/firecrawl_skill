@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from typing import Any
 from uuid import UUID
 
@@ -14,7 +15,7 @@ class PostgresDerivationRepository:
     def __init__(self, connection: Any) -> None:
         self.__connection = connection
 
-    def list_all_targets(self) -> list[dict]:
+    def list_all_targets(self) -> builtins.list[dict]:
         with self.__connection.cursor() as cur:
             cur.execute(
                 """
@@ -43,7 +44,7 @@ class PostgresDerivationRepository:
                 result.append(item)
             return result
 
-    def get_document_for_snapshot(self, snapshot_id: UUID) -> list[dict]:
+    def get_document_for_snapshot(self, snapshot_id: UUID) -> builtins.list[dict]:
         with self.__connection.cursor() as cur:
             cur.execute(
                 """
@@ -71,7 +72,7 @@ class PostgresDerivationRepository:
                 result.append(item)
             return result
 
-    def get_snapshots_for_document(self, document_id: UUID) -> list[dict]:
+    def get_snapshots_for_document(self, document_id: UUID) -> builtins.list[dict]:
         with self.__connection.cursor() as cur:
             cur.execute(
                 """
@@ -296,7 +297,7 @@ class PostgresDerivationRepository:
         document_id: UUID | None = None,
         snapshot_id: UUID | None = None,
         status: str | None = None,
-    ) -> list[dict]:
+    ) -> builtins.list[dict]:
         conditions = []
         params: list[Any] = []
         if document_id is not None:

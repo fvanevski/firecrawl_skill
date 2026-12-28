@@ -228,7 +228,7 @@ def test_local_validation_contract_binds_deterministic_toolchain() -> None:
     assert "scripts/ci_plan.py" in validation
     assert "scripts/run_ci_profile.py" in validation
     assert "scripts/local-agent-assessment" in validation
-    assert "Python **3.12**" in validation
+    assert "Python **3.13**" in validation
     assert "--import-mode=importlib" in validation
 
 

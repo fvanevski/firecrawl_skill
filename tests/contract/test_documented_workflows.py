@@ -85,7 +85,7 @@ def test_phase1_assessment_profile_selectors_are_real() -> None:
     assert profile["candidate_code_trust"] == "trusted-ref-only"
     assert profile["trusted_refs"] == ["origin/main"]
     assert profile["allow_reviewed_pr_head"] is True
-    assert profile["pr_test_python"] == "3.12"
+    assert profile["pr_test_python"] == "3.13"
     assert profile["pr_test_roots"] == [
         "tests/unit",
         "tests/integration",
@@ -112,9 +112,9 @@ def test_phase1_assessment_profile_selectors_are_real() -> None:
 
 def test_local_assessment_locks_are_hashed_and_pin_tools() -> None:
     content = (SKILL_ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
-    assert "pytest==9.1.1" in content
-    assert "pyrefly==1.2.0" in content
-    assert "ruff==0.16.5" in content
+    assert "pytest==9.2.0" in content
+    assert "pyrefly==1.5.3" in content
+    assert "ruff==0.17.8" in content
     runner = (SCRIPTS / "local_agent_assessment.py").read_text(encoding="utf-8")
     assert '"toolchain_manifest": self.control_root / "requirements-ci.txt"' in runner
     assert "requirements-local-agent-assessment-py" not in runner

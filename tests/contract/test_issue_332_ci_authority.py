@@ -69,14 +69,14 @@ def _transition_state() -> str:
     return str(transition["transition_state"])
 
 
-def test_python312_toolchain_is_single_central_authority() -> None:
+def test_python313_toolchain_is_single_central_authority() -> None:
     manifest = (ROOT / "requirements-ci.txt").read_text(encoding="utf-8").splitlines()
-    assert "pytest==9.1.1" in manifest
-    assert "ruff==0.16.5" in manifest
-    assert "pyrefly==1.2.0" in manifest
+    assert "pytest==9.2.0" in manifest
+    assert "ruff==0.17.8" in manifest
+    assert "pyrefly==1.5.3" in manifest
 
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert project["tool"]["ruff"]["target-version"] == "py312"
+    assert project["tool"]["ruff"]["target-version"] == "py313"
     assert project["tool"]["ruff"]["extend-exclude"] == ["*.md"]
     assert project["tool"]["ruff"]["lint"]["select"] == ["E4", "E7", "E9", "F"]
 
@@ -176,7 +176,7 @@ def test_service_backed_historical_selectors_do_not_fall_into_core() -> None:
 def test_profile_and_impact_authority_is_single_runtime_and_fail_closed() -> None:
     profiles, _, _ = load_profiles(ROOT)
     config = tomllib.loads((CI / "test-profiles.toml").read_text(encoding="utf-8"))
-    assert config["python_version"] == "3.12"
+    assert config["python_version"] == "3.13"
     assert config["toolchain_manifest"] == "requirements-ci.txt"
     assert set(profiles) == set(REQUIRED_PROFILES)
 
@@ -683,7 +683,7 @@ def test_e731_debt_is_only_the_main_owned_host_regression_exception() -> None:
     assert debt["counts"] == {"tests/integration/test_acquisition_authority.py": 1}
 
 
-def test_active_workflow_inventory_is_consolidated_and_python312_only() -> None:
+def test_active_workflow_inventory_is_consolidated_and_python313_only() -> None:
     retained = {
         "ci.yml",
         "pyrefly-baseline.yml",
@@ -704,18 +704,20 @@ def test_active_workflow_inventory_is_consolidated_and_python312_only() -> None:
     for workflow_name in retained:
         text = (WORKFLOWS / workflow_name).read_text(encoding="utf-8")
         assert "3.11" not in text
+        assert "3.12" not in text
         assert "mypy" not in text.lower()
 
 
-def test_operations_runbook_release_evidence_is_python312_only() -> None:
+def test_operations_runbook_release_evidence_is_python313_only() -> None:
     runbook = (ROOT / "references" / "operations-runbook.md").read_text(
         encoding="utf-8"
     )
     release_section = runbook.split("## 13. Release evidence", 1)[1].split(
         "## 14. Destructive commands", 1
     )[0]
-    assert "Python 3.12" in release_section
+    assert "Python 3.13" in release_section
     assert "3.11" not in release_section
+    assert "3.12" not in release_section
 
 
 def test_ci_emits_static_and_merge_gate_after_policy_cutover() -> None:
@@ -910,12 +912,12 @@ def test_release_campaign_remains_manual_exact_main_and_credentialed() -> None:
     assert "requirements-ci.txt" not in workflow
 
 
-def test_local_assessment_control_uses_python312_and_central_tool_manifest() -> None:
+def test_local_assessment_control_uses_python313_and_central_tool_manifest() -> None:
     runner = (SCRIPTS / "local_agent_assessment.py").read_text(encoding="utf-8")
     profile = (ROOT / "references/local-agent-assessment-profiles.toml").read_text(
         encoding="utf-8"
     )
-    assert 'ALLOWED_PYTHONS = {"3.12"}' in runner
+    assert 'ALLOWED_PYTHONS = {"3.13"}' in runner
     assert '"toolchain_manifest": self.control_root / "requirements-ci.txt"' in runner
     assert (
         '"pytest_skip_allowlist": self.control_root / PYTEST_SKIP_ALLOWLIST_PATH'
@@ -926,8 +928,8 @@ def test_local_assessment_control_uses_python312_and_central_tool_manifest() -> 
         in runner
     )
     assert "requirements-local-agent-assessment-py" not in runner
-    assert 'python_versions = ["3.12"]' in profile
-    assert 'python_versions = ["3.11", "3.12"]' not in profile
+    assert 'python_versions = ["3.13"]' in profile
+    assert 'python_versions = ["3.12", "3.13"]' not in profile
 
 
 def _git_head() -> str:

@@ -1,5 +1,5 @@
 schema_version = 1
-python_version = "3.12"
+python_version = "3.13"
 toolchain_manifest = "requirements-ci.txt"
 skip_allowlist = "references/pytest-skip-allowlist.json"
 

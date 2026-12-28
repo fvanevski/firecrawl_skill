@@ -31,7 +31,7 @@ def test_central_storage_profile_records_required_service_contracts():
         (REPO_ROOT / "ci" / "test-profiles.toml").read_text(encoding="utf-8")
     )
     storage = authority["profiles"]["storage"]
-    assert authority["python_version"] == "3.12"
+    assert authority["python_version"] == "3.13"
     assert set(storage["services"]) == {"postgres", "qdrant", "valkey"}
     for token in ("postgres", "storage", "qdrant", "index_runtime", "index_census"):
         assert token in storage["ownership_tokens"]

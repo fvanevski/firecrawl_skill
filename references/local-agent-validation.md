@@ -1,13 +1,13 @@
 # Local AI agent validation contract
 
-The repository has one normal validation vocabulary. Python **3.12** is the sole
+The repository has one normal validation vocabulary. Python **3.13** is the sole
 validation runtime and `requirements-ci.txt` is the canonical toolchain
 manifest. It pins exactly:
 
 ```text
-pytest==9.1.1
-ruff==0.16.5
-pyrefly==1.2.0
+pytest==9.2.0
+ruff==0.17.8
+pyrefly==1.5.3
 ```
 
 Pyrefly is the sole authoritative Python static type checker. Do not introduce
@@ -59,11 +59,11 @@ Start from exact Git identity. For PR work, fetch the repository and bind both
 base and candidate to exact 40-character commit SHAs. Do not substitute a
 synthetic merge ref for the candidate head.
 
-Install the canonical toolchain into the Python 3.12 validation environment:
+Install the canonical toolchain into the Python 3.13 validation environment:
 
 ```bash
-python3.12 -m pip install -r requirements-ci.txt
-python3.12 -m pip install --no-deps -e .
+python3.13 -m pip install -r requirements-ci.txt
+python3.13 -m pip install --no-deps -e .
 ```
 
 Authoritative profile execution validates the installed canonical package
@@ -128,7 +128,7 @@ proof of the changed validation control plane.
 
 For a pre-merge local Verify of a CI-control transition, use a fresh, clean
 `origin/main` control checkout and a separate detached exact-candidate worktree.
-The control checkout owns the Python 3.12 toolchain and invokes its unchanged
+The control checkout owns the Python 3.13 toolchain and invokes its unchanged
 `scripts/run_ci_profile.py` and imported `scripts/ci_authority.py` with
 `--repo <candidate-worktree>`. Select the profile vocabulary from the trusted
 control checkout and execute all twelve profiles: `static`, `core`, `tooling`,
@@ -158,7 +158,7 @@ execution. Any movement or dirty control/candidate state invalidates the Verify.
 
 ## Static authority
 
-The `static` profile runs exactly once per candidate. Ruff 0.16.5 lint and
+The `static` profile runs exactly once per candidate. Ruff 0.17.8 lint and
 format checks are repository-wide, plus the explicitly owned extensionless
 `scripts/fsearch_smart` entrypoint. Pyrefly remains a full-project check, with
 the extensionless entrypoint checked explicitly as well. Domain/service
@@ -191,7 +191,7 @@ separation, process-group lifecycle, isolated candidate-test execution, and
 host-store audit. It is supplementary to the normal centralized CI profile
 plan; it is not a second toolchain authority.
 
-The host runner is Python 3.12-only and fingerprints `requirements-ci.txt` as
+The host runner is Python 3.13-only and fingerprints `requirements-ci.txt` as
 its toolchain input. Its static phase delegates to the fingerprinted central
 `scripts/run_ci_profile.py --profile static` implementation, including both
 exact Ruff debt contracts, rather than maintaining a second Ruff/Pyrefly command
@@ -262,7 +262,7 @@ Return at minimum:
 BASE_SHA=<40-char SHA>
 HEAD_SHA=<40-char SHA>
 TOOLCHAIN_MANIFEST=requirements-ci.txt
-RUNTIME_VERSION=3.12
+RUNTIME_VERSION=3.13
 VALIDATION_PLAN=ci-plan.json
 SELECTED_PROFILES=<exact ordered names>
 STATIC_RESULT=<PASS|FAIL|BLOCKED>

@@ -318,8 +318,8 @@ def load_profiles(repo: Path) -> tuple[dict[str, Profile], tuple[str, ...], str]
     data = load_toml(repo, PROFILES_PATH)
     if data.get("schema_version") != 1:
         raise AuthorityError("unsupported CI profile schema")
-    if data.get("python_version") != "3.12":
-        raise AuthorityError("CI profile authority must use Python 3.12 only")
+    if data.get("python_version") != "3.13":
+        raise AuthorityError("CI profile authority must use Python 3.13 only")
     order = tuple(str(name) for name in data.get("ownership_order", []))
     raw_profiles = data.get("profiles")
     if not isinstance(raw_profiles, dict):

@@ -154,7 +154,7 @@ def test_orchestration_ci_uses_central_toolchain_before_profile_execution() -> N
     )
     authority = tomllib.loads(PROFILE_AUTHORITY.read_text(encoding="utf-8"))
     orchestration = authority["profiles"]["orchestration"]
-    assert authority["python_version"] == "3.12"
+    assert authority["python_version"] == "3.13"
     assert set(orchestration["services"]) == {"postgres", "qdrant"}
     assert "orchestration" in orchestration["ownership_tokens"]
 

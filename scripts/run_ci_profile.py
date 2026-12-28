@@ -25,9 +25,9 @@ from ci_authority import (
 )
 
 EXPECTED_TOOLS = {
-    "pytest": "9.1.1",
-    "ruff": "0.16.5",
-    "pyrefly": "1.2.0",
+    "pytest": "9.2.0",
+    "ruff": "0.17.8",
+    "pyrefly": "1.5.3",
 }
 EXTENSIONLESS_STATIC_TARGETS = ("scripts/fsearch_smart",)
 E402_DEBT_PATH = Path("ci/ruff-e402-debt.toml")
