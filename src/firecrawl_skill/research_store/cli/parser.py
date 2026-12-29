@@ -14,7 +14,6 @@ def parser():
     sub.add_parser("ingest-ready")
 
     sub.add_parser("endpoint-health")
-    sub.add_parser("resource-status")
 
     sub.add_parser("parser-info", help="Show parser registry information")
 

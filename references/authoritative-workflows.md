@@ -77,9 +77,9 @@ one that was started with `frun`. It only reads. `handoff.py` builds it:
   checked has none, and says so in `limitations`.
 - **`unresolved_items`** lists every question and requirement that is not satisfied, with
   its text and what is missing.
-- **`authority`** gives the packet and coverage hashes. For a completed run they must be
-  the ones it was completed with; otherwise there is no handoff and the run is reported
-  as blocked.
+- **`authority`** gives the packet and coverage hashes. For a completed run the records
+  behind them are verified again (`completion-provenance.md`); if that fails there is no
+  handoff and the run is reported as blocked.
 
 The skill does not write reports. The agent that asked writes its answer from the
 claims. (Until December 2026 `--delivery-mode self_synthesized` had the local model write

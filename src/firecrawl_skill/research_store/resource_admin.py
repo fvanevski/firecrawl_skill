@@ -1,4 +1,4 @@
-"""Model-endpoint and resource-governance administrative views."""
+"""Check that the model endpoints answer."""
 
 from __future__ import annotations
 
@@ -10,32 +10,10 @@ from firecrawl_skill.research_store.retrieval.projection.indexing import (
 )
 
 from .retrieval import CohereCompatibleReranker
-from .store_runtime import uow_factory
 
 
 def endpoint_health(config) -> dict[str, Any]:
     result: dict[str, Any] = {"endpoints": []}
-    try:
-        with uow_factory(config)() as uow:
-            rows = uow.model_endpoints.list_endpoints()
-            for row in rows:
-                result["endpoints"].append(
-                    {
-                        "endpoint_name": row["endpoint_name"],
-                        "url": row["url"],
-                        "status": row["status"],
-                        "last_check_at": row["last_check_at"],
-                        "last_error": row["last_error"],
-                        "concurrent_requests": row["concurrent_requests"],
-                        "queued_requests": row["queued_requests"],
-                        "total_checks": row["total_checks"],
-                        "total_failures": row["total_failures"],
-                        "restart_count": row["restart_count"],
-                    }
-                )
-    except Exception as exc:  # noqa: BLE001
-        result["error"] = f"failed to query health store: {exc}"
-
     if config.embedding_url:
         try:
             vector = OpenAICompatibleEmbedder(
@@ -133,48 +111,3 @@ def endpoint_health(config) -> dict[str, Any]:
             }
         )
     return result
-
-
-def resource_status(config) -> dict[str, Any]:
-    status: dict[str, Any] = {
-        "configuration": {
-            "generative": {
-                "max_concurrent": config.generative_max_concurrent,
-                "max_input_tokens": config.generative_max_input_tokens,
-                "max_batch_size": config.generative_max_batch_size,
-                "health_check_interval": config.generative_health_check_interval,
-                "backpressure_threshold": config.generative_backpressure_threshold,
-                "token_cap": config.generative_token_cap,
-            },
-            "embedding": {
-                "max_concurrent": config.embedding_max_concurrent,
-                "max_batch_size": config.embedding_max_batch_size,
-                "health_check_interval": config.embedding_health_check_interval,
-                "backpressure_threshold": config.embedding_backpressure_threshold,
-            },
-            "reranker": {
-                "max_concurrent": config.reranker_max_concurrent,
-                "max_batch_size": config.reranker_max_batch_size,
-                "health_check_interval": config.reranker_health_check_interval,
-                "backpressure_threshold": config.reranker_backpressure_threshold,
-            },
-        },
-        "endpoints": [],
-    }
-    try:
-        with uow_factory(config)() as uow:
-            rows = uow.model_endpoints.list_endpoints()
-            for row in rows:
-                status["endpoints"].append(
-                    {
-                        "endpoint_name": row["endpoint_name"],
-                        "url": row["url"],
-                        "status": row["status"],
-                        "concurrent_requests": row["concurrent_requests"],
-                        "queued_requests": row["queued_requests"],
-                        "restart_count": row["restart_count"],
-                    }
-                )
-    except Exception as exc:  # noqa: BLE001
-        status["error"] = f"failed to query health store: {exc}"
-    return status

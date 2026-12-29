@@ -193,66 +193,6 @@ def build_claim_service(config: StoreConfig | None = None):
     return ClaimManifestService(build_uow_factory(config))
 
 
-def build_resource_governor(
-    config: StoreConfig | None = None,
-) -> Any:
-    """Build a ResourceGovernor wired to configured persistence/endpoints."""
-    config = config or StoreConfig.from_env()
-    config.require_database()
-    from .resource_governor import (
-        EndpointConfig,
-        ResourceGovernor,
-        make_health_query,
-        make_health_store,
-    )
-
-    uow_factory = build_uow_factory(config)
-    governor = ResourceGovernor(
-        health_store=make_health_store(uow_factory),
-        health_query=make_health_query(uow_factory),
-    )
-
-    if config.generative_url:
-        governor.register_endpoint(
-            EndpointConfig(
-                name="generative",
-                url=config.generative_url,
-                max_concurrent=config.generative_max_concurrent,
-                max_input_tokens=config.generative_max_input_tokens,
-                max_batch_size=config.generative_max_batch_size,
-                health_check_interval=config.generative_health_check_interval,
-                backpressure_threshold=config.generative_backpressure_threshold,
-                token_cap=config.generative_token_cap,
-            )
-        )
-
-    if config.embedding_url:
-        governor.register_endpoint(
-            EndpointConfig(
-                name="embedding",
-                url=config.embedding_url,
-                max_concurrent=config.embedding_max_concurrent,
-                max_batch_size=config.embedding_max_batch_size,
-                health_check_interval=config.embedding_health_check_interval,
-                backpressure_threshold=config.embedding_backpressure_threshold,
-            )
-        )
-
-    if config.reranker_url:
-        governor.register_endpoint(
-            EndpointConfig(
-                name="reranker",
-                url=config.reranker_url,
-                max_concurrent=config.reranker_max_concurrent,
-                max_batch_size=config.reranker_max_batch_size,
-                health_check_interval=config.reranker_health_check_interval,
-                backpressure_threshold=config.reranker_backpressure_threshold,
-            )
-        )
-
-    return governor
-
-
 def build_audit_service(config: StoreConfig | Any | None = None):
     """Build an AuditService from a store config or existing UoW factory."""
     from .assessment.audit import AuditService
@@ -543,7 +483,6 @@ __all__ = [
     "build_orchestrator_instance",
     "build_policy_fsearch_service",
     "build_production_resumable_orchestrator",
-    "build_resource_governor",
     "build_run_service",
     "build_semantic_service",
     "build_service",

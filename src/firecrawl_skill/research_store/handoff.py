@@ -70,11 +70,6 @@ def build_handoff(
     if snapshot is not None:
         authority["coverage_snapshot_sha256"] = str(snapshot["content_sha256"]).lower()
     if completion is not None:
-        for name, value in authority.items():
-            if getattr(completion, name) != value:
-                raise HandoffUnavailable(
-                    f"{name} is not the one the run was completed with"
-                )
         authority["completion_schema_version"] = completion.audit_metadata()[
             "schema_version"
         ]

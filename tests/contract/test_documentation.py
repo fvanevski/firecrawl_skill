@@ -140,7 +140,6 @@ class TestParserBackedExamples:
             ["index-rollback", "prior-index-id"],
             ["index-prune", "--dry-run"],
             ["endpoint-health"],
-            ["resource-status"],
             ["rederive", "--snapshot", "snapshot-id"],
             ["export-invocation", INVOCATION_ID, "--output", "invocation.json"],
             ["export-run", RUN_ID, "--output", "run.json"],

@@ -104,7 +104,6 @@ class OrchestratorConfig:
     execution_mode: str = "autonomous_local"
     budget_policy_version: str = "budget-policy-v1"
     max_adaptive_cycles: int = 10
-    resource_governor: Any = None
     host_artifact_supplier: Any = None
 
 

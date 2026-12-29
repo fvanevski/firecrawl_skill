@@ -162,8 +162,6 @@ class PostgresUnitOfWork:
     evidence_packets: PostgresRepositoryView
     audits: PostgresRepositoryView
     semantic_calls: PostgresRepositoryView
-    semantic_cache: PostgresRepositoryView
-    model_endpoints: PostgresRepositoryView
     _repository_context: PostgresRepositoryContext
 
     # Explicit, published direct-UoW compatibility APIs only. These annotations

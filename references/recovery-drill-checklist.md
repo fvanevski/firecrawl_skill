@@ -92,7 +92,7 @@ Repeat with a failed preflight and prove the Firecrawl invocation count remains 
 | Step | Action | Command / evidence | Status |
 |---|---|---|---|
 | 1 | Stop embedding or reranking endpoint | controlled staging outage | [ ] |
-| 2 | Observe failure | `endpoint-health`, `resource-status`, `doctor` | [ ] |
+| 2 | Observe failure | `endpoint-health`, `doctor` | [ ] |
 | 3 | Verify no silent substitute | recorded degraded or failed status | [ ] |
 | 4 | Restart with identical model identity | service procedure | [ ] |
 | 5 | Drain retryable jobs | `drain_index_jobs.py --batch-size 32` | [ ] |

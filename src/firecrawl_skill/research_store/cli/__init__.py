@@ -14,9 +14,6 @@ from firecrawl_skill.research_store.composition import (
     build_audit_service as build_audit_service,
 )
 from firecrawl_skill.research_store.composition import (
-    build_resource_governor as build_resource_governor,
-)
-from firecrawl_skill.research_store.composition import (
     build_run_service as build_run_service,
 )
 from firecrawl_skill.research_store.composition import build_service
@@ -91,7 +88,6 @@ def _blob_health(config):
 
 _classify_connectivity_failure = store_admin.classify_connectivity_failure
 _endpoint_health = resource_admin.endpoint_health
-_resource_status = resource_admin.resource_status
 
 
 def _export_json(path, payload):

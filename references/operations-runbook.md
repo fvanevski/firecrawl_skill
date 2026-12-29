@@ -315,13 +315,12 @@ For embedding or reranking outages:
 
 1. stop the worker for an extended outage;
 2. restart the endpoint with the same model identity;
-3. run `endpoint-health`, `resource-status`, and `doctor`;
+3. run `endpoint-health` and `doctor`;
 4. restart the worker or run the fail-closed drain helper;
 5. verify no failed, dead, missing, or incompatible work remains.
 
 ```bash
 scripts/research-db endpoint-health
-scripts/research-db resource-status
 scripts/research-db doctor
 python3 scripts/drain_index_jobs.py --batch-size 32
 ```

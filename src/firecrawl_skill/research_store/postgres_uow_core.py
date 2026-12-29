@@ -40,8 +40,6 @@ from .postgres_operator_actions import PostgresOperatorActionRepository
 from .postgres_research import PostgresResearchRepository, _lock_workflow_run
 from .read_models import CandidateOccurrenceRecord
 from .postgres_semantic_state import (
-    PostgresModelEndpointRepository,
-    PostgresSemanticCacheRepository,
     PostgresSemanticCallRepository,
 )
 from .postgres_strategy import PostgresStrategyRevisionRepository
@@ -69,8 +67,6 @@ REPOSITORY_ROLES: tuple[str, ...] = (
     "evidence_packets",
     "audits",
     "semantic_calls",
-    "semantic_cache",
-    "model_endpoints",
     "operator_actions",
 )
 
@@ -238,13 +234,11 @@ class PostgresRepositoryContext:
         "__evidence_packet_repository",
         "__extraction_attempt_repository",
         "__index_job_repository",
-        "__model_endpoint_repository",
         "__operator_action_repository",
         "__repositories",
         "__research_repository",
         "__retrieval_repository",
         "__search_acquisition_repository",
-        "__semantic_cache_repository",
         "__semantic_call_repository",
         "__strategy_repository",
         "__terminal_repository",
@@ -295,8 +289,6 @@ class PostgresRepositoryContext:
         self.__semantic_call_repository = PostgresSemanticCallRepository(
             connection, getattr(implementation, "_telemetry_service", None)
         )
-        self.__semantic_cache_repository = PostgresSemanticCacheRepository(connection)
-        self.__model_endpoint_repository = PostgresModelEndpointRepository(connection)
 
         corpus = _CompositeRepository(
             self.__corpus_repository, self.__corpus_query_repository
@@ -325,8 +317,6 @@ class PostgresRepositoryContext:
             "evidence_packets": self.__evidence_packet_repository,
             "audits": self.__audit_repository,
             "semantic_calls": self.__semantic_call_repository,
-            "semantic_cache": self.__semantic_cache_repository,
-            "model_endpoints": self.__model_endpoint_repository,
             "operator_actions": self.__operator_action_repository,
         }
         self.__repositories = {
