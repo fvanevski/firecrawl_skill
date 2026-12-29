@@ -475,12 +475,12 @@ class AcquisitionService:
                             "plan row"
                         )
                     # A search that could not run may be tried again under a new key.
-                    if plan_query[1] in {"pending", "failed"}:
+                    if plan_query[1] in {"pending", "failed", "cancelled"}:
                         cur.execute(
                             """UPDATE search_plan_queries
                                SET status='running'
                                WHERE id=%s AND plan_id=%s AND run_id=%s
-                                 AND status IN ('pending','failed')""",
+                                 AND status IN ('pending','failed','cancelled')""",
                             (plan_query_id, plan_id, run_id),
                         )
                     elif plan_query[1] != "running":

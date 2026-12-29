@@ -74,6 +74,7 @@ class World:
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
         self.nonsense: set[str] = set()
+        self.hanging: set[str] = set()
         self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
         self.failing_search = ""
         self.unreadable: set[str] = set()
@@ -121,6 +122,8 @@ class World:
             raise RuntimeError("simulated outage")
 
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
+        if argv[0] in self.hanging:
+            time.sleep(3)
         if argv[0] in self.down:
             self.events[f"refused {argv[0]}"] += 1
             return {"error": f"Error: {self.outage}"}
@@ -1149,6 +1152,25 @@ def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
     result = run.finish(process)
     _assert_paused(result, "Firecrawl")
     run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("planned", [1, 2])
+def test_a_search_left_hanging_is_run_again(lab: Any, planned: int) -> None:
+    rounds = [_pages("other", OTHER), _pages("docs", ANSWER)][-planned:]
+    run = lab(World({QUESTION: ANSWER}, rounds))
+    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    run.world.stop_at("plan", planned)
+    process = run.start("run", QUESTION, **env)
+    assert run.world.wait_until_stopped()
+    run.world.hanging = {"search"}
+    run.world.release()
+    result = run.finish(process)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"], **env)
+    _assert_paused(result, "Firecrawl")
+    run.world.hanging = set()
     _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
 
 

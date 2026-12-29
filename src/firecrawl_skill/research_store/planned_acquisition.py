@@ -23,10 +23,7 @@ from .acquisition.candidate_ranking import (
     limit_generic_pages,
 )
 from ..outage import report_outage
-from .acquisition.adapters.bounded_firecrawl import (
-    firecrawl_gave_no_reply,
-    firecrawl_is_unreachable,
-)
+from .acquisition.adapters.bounded_firecrawl import search_got_no_reply
 from .acquisition.models import AcquisitionResult
 from .acquisition.ports import AcquisitionExecutor
 from .assessment.coverage import CoverageService
@@ -658,11 +655,7 @@ class DeterministicPlannedAcquisitionStage:
         if (
             failure
             and not searches
-            and (
-                not authority.executed_query_texts
-                or firecrawl_is_unreachable(failure)
-                or firecrawl_gave_no_reply(failure)
-            )
+            and (not authority.executed_query_texts or search_got_no_reply(failure))
         ):
             report_outage(failed_service, f"no search could run: {failure}")
 

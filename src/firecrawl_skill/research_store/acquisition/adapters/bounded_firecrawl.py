@@ -50,6 +50,15 @@ def firecrawl_gave_no_reply(error: str | None) -> bool:
     return bool(error and _NO_REPLY.search(error))
 
 
+def search_got_no_reply(error: str) -> bool:
+    """A page may be slow by itself; a search that runs out of time is Firecrawl's."""
+    return (
+        firecrawl_is_unreachable(error)
+        or firecrawl_gave_no_reply(error)
+        or "deadline exceeded" in error
+    )
+
+
 class BoundedFirecrawlSearchAdapter:
     """Firecrawl adapter with discovery/extraction separation and hard deadlines."""
 

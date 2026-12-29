@@ -557,17 +557,18 @@ class PostgresSearchAcquisitionRepository:
             return [row[0] for row in cur.fetchall()]
 
     def failed_searches(self, run_id) -> list[FailedSearch]:
-        """Return the searches that failed at least once, whether or not they ran later."""
+        """Return the searches that got no answer at least once, whether or not they ran later."""
+        # A search that ran out of time is stored as cancelled.
         with self.__connection.cursor() as cur:
             cur.execute(
                 """SELECT input->>'query_text',
-                          count(*) FILTER (WHERE status='failed'),
+                          count(*) FILTER (WHERE status IN ('failed','cancelled')),
                           (array_agg(error ORDER BY completed_at DESC)
-                             FILTER (WHERE status='failed'))[1],
+                             FILTER (WHERE status IN ('failed','cancelled')))[1],
                           bool_or(status='complete')
                      FROM research_invocations
                     WHERE run_id=%s AND operation='search_provider'
-                    GROUP BY 1 HAVING bool_or(status='failed') ORDER BY min(created_at)""",
+                    GROUP BY 1 HAVING bool_or(status IN ('failed','cancelled')) ORDER BY min(created_at)""",
                 (run_id,),
             )
             return [
