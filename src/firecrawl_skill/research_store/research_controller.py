@@ -20,6 +20,7 @@ from .candidate_budget_outcomes import (
     CandidateBudgetOverrideRequired,
 )
 from .completion_provenance import (
+    MAX_STAGE_FAILURES,
     MAX_SYNTHESIS_DRAFTS,
     CompletionProvenanceError,
     load_authoritative_completion_provenance,
@@ -1329,7 +1330,7 @@ class ResearchWorkflowController:
         )
 
     def _synthesis_recoverability_blocker(self, status: RunStatus) -> str | None:
-        """Fail closed when a terminal semantic success lacks its stage checkpoint."""
+        """Explain why continuing cannot help: retries used up or state unclear."""
         if status.state != "synthesizing":
             return None
         uow_factory = getattr(self.run_service, "uow_factory", None)
@@ -1362,6 +1363,13 @@ class ResearchWorkflowController:
                 if record.get("stage_status") == "completed":
                     continue
                 stage_name = str(record.get("stage_name") or "")
+                if stage_name == "validation":
+                    failures = int(record.get("attempts") or 1) - 1
+                    if failures >= MAX_STAGE_FAILURES:
+                        return (
+                            f"the finished report failed validation {failures} times; "
+                            f"last: {record.get('error')}"
+                        )
                 if stage_name not in {"outline", "binding", "draft", "citation_pass"}:
                     continue
                 try:
@@ -1373,6 +1381,12 @@ class ResearchWorkflowController:
                     return f"synthesis stage {stage_name} has invalid retry authority"
                 key_stage = "citation" if stage_name == "citation_pass" else stage_name
                 base = f"{status.id}-r{packet_revision}-{key_stage}"
+                unusable = semantic_calls.list_unusable_answers(status.id, base)
+                if len(unusable) >= MAX_STAGE_FAILURES:
+                    return (
+                        f"the {stage_name} stage got {len(unusable)} unusable answers "
+                        f"from the model in a row; last: {unusable[-1]}"
+                    )
                 key = base if attempt == 1 else f"{base}-attempt{attempt}"
                 try:
                     semantic_call = semantic_calls.get_semantic_call_by_idempotency_key(

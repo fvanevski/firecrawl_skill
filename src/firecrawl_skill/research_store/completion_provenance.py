@@ -1002,6 +1002,10 @@ def resolve_completion_assertions(
 # has to look at it.
 MAX_SYNTHESIS_DRAFTS = 5
 
+# How many times in a row one report stage may fail on its own merits. Times when
+# the model could not be reached do not count.
+MAX_STAGE_FAILURES = 3
+
 _CITATION_REJECTIONS = frozenset({"invented", "unsupported", "entailment_mismatch"})
 
 
@@ -1076,6 +1080,7 @@ def validate_citation_artifact(
 
 
 __all__ = [
+    "MAX_STAGE_FAILURES",
     "MAX_SYNTHESIS_DRAFTS",
     "CompletionProvenance",
     "CompletionProvenanceError",
