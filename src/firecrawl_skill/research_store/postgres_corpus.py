@@ -463,6 +463,18 @@ class PostgresCorpusRepository:
             )
             return {str(row[0]) for row in cur.fetchall()}
 
+    def rejected_snapshot_ids(self, run_id) -> set[str]:
+        """Return the snapshots that a person rejected for this run."""
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT snapshot_id FROM run_asset_promotion_subjects
+                   WHERE run_id=%s AND snapshot_id IS NOT NULL
+                   GROUP BY snapshot_id
+                   HAVING bool_and(current_stage='rejected')""",
+                (run_id,),
+            )
+            return {str(row[0]) for row in cur.fetchall()}
+
     def resume_assets_for_run(self, run_id) -> list[ExtractedAssetRecord]:
         """Return exact run-owned resume assets, including reused snapshots.
 
