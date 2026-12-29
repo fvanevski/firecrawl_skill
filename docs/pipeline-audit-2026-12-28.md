@@ -37,7 +37,7 @@ Severity: **1** loses runs or gives wrong answers, **2** misleads or wastes work
 | F2 | 1 | Two processes continuing one healthy run make it fail permanently. | Losing the race raises a stale-revision error, which is recorded as a failed run instead of a harmless conflict. |
 | F3 | 1 | A run killed while reading pages can fail for good when continued: "duplicate ingestion result ordinal". | `ingestion_batch_semantics.py` uses each search's own result number as the page number. Likely cause: two searches both supply number 1 when the pages are replayed. |
 | F4 | 1 | Another killed run stays blocked with only `'run_id'` as the message. | When a coverage event already exists, `postgres_coverage.py` returns it without `run_id`, which `CoverageEvent.from_mapping` requires. |
-| F5 | 1 | One invalid planner reply fails the whole run. | The model named an unknown claim ID. The reply was rejected correctly, but not asked for again. |
+| F5 | 1 | One invalid planner reply fails the whole run. | The model named an unknown claim ID. The reply was rejected and asked for again, up to three times, but always with the same fixed settings and without listing the valid IDs. |
 | F6 | 2 | A Qdrant outage blocks a run. | Indexing must finish before an answer is prepared, although answers are chosen from PostgreSQL text. Runs completed with no active vector index at all. |
 
 ### Answers that mislead
@@ -45,12 +45,12 @@ Severity: **1** loses runs or gives wrong answers, **2** misleads or wastes work
 | # | Sev. | Finding | Cause |
 |---|---|---|---|
 | A1 | 1 | "Saturn has 18 confirmed moons", from an old press kit, was marked complete. NASA lists 293. | The better pages timed out (A2). Nothing asks whether a changing fact comes from a current source. |
-| A2 | 1 | Eight of ten pages in that run timed out, including NASA and Wikipedia. | The skill gives up after 10 s without a first byte and asks again, while Firecrawl is still working on the first request. One slow page delays all the pages after it. |
+| A2 | 1 | Eight of ten pages in that run timed out, including NASA and Wikipedia. | The 10 s "first byte" limit is really a limit on the whole page, because the Firecrawl CLI prints nothing until it has finished. The skill then asks again, while Firecrawl may still be working on the first request. One slow page delays the pages read alongside it. |
 | A3 | 1 | Contradictory claims are both reported as "supported". The Kubernetes answer says service class does not decide eviction order, and also that it comes first. | Each claim is checked against its own passage only. Claims are never compared. |
 | A4 | 1 | The "primary or controlling source" requirement means little. The model gave that label to a hosting company's blog and to an unrelated GitHub repository. | The model labels its own sources and code accepts the label. |
 | A5 | 2 | The latest Python was given as 3.15; the current release was 3.15.3. | One passage per question, with no check that it answers at the detail asked. |
 | A6 | 2 | A broad comparison was answered from one vendor page. | One claim and one passage per question, whatever its breadth. |
-| A7 | 2 | A repeated question came back partial during a search outage, although the corpus held the answer. | The retained search did not select the passage used the first time. |
+| A7 | 2 | A repeated question came back partial during a search outage, although the corpus held the answer. | The retained search sends the whole question to PostgreSQL, which requires every word to match, including "what" and "the". |
 
 ### Results that hide what happened
 
@@ -72,6 +72,9 @@ Severity: **1** loses runs or gives wrong answers, **2** misleads or wastes work
 | D2 | 2 | The Firecrawl host name stopped resolving to the local server during the exercise, so every search failed. |
 | D3 | 2 | Firecrawl drops the date filter before calling SearXNG, so recency searches are not narrowed. SearXNG itself supports it. The skill still checks dates afterwards. |
 | D4 | 3 | The exercise left 269 unreferenced blobs. Nothing cleans them up. |
+
+The causes of F5, A2 and A7 were corrected after further checks. The work is planned in
+[#409](https://github.com/fvanevski/firecrawl_skill/issues/409).
 
 ## Why the tests did not catch this
 
