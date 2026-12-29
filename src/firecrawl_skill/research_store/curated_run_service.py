@@ -256,10 +256,14 @@ class CuratedRunService:
             seal = self.promotion_service.get_active_seal(status.id)
             if seal is not None:
                 return self._seal_result(status, seal)
-        if self.workflow_service.index_progress(status.id).assets == 0:
+        if all(
+            asset["current_stage"] == "rejected"
+            for asset in self.promotion_service.list_assets(status.id)
+        ):
             raise CuratedRunError(
-                f"run {external_run_id} has no saved pages; read at least one with "
-                f"'fscrape <url> --research-run-id {external_run_id}' first"
+                f"run {external_run_id} has no page to answer from; read one with "
+                f"'fscrape <url> --research-run-id {external_run_id}' or retain one "
+                f"that 'frun assets {external_run_id}' lists"
             )
         preview_check_id: UUID | None = None
         if status.state == "acquiring":

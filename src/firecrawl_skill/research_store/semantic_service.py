@@ -22,7 +22,7 @@ _BEARER = re.compile(r"(?i)(\bbearer\s+)[^\s,;]+")
 _QUERY_SECRET = re.compile(
     r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|key)=)[^&#\s]+"
 )
-_URL_PASSWORD = re.compile(r"(://[^/@:\s]*:)[^/@\s]+(?=@)")
+_URL_PASSWORD = re.compile(r"(://[^/@:\s\"'\\]*:)[^/\s\"'\\]+(?=@)")
 # Page text reaches a prompt inside JSON, so a quote may have backslashes before it.
 _QUOTE = r"\\*[\"']"
 _ASSIGNMENT_SECRET = re.compile(
@@ -32,15 +32,20 @@ _ASSIGNMENT_SECRET = re.compile(
       (?: [\w-]*? (?: password | passwd | secret | api[_-]?key | access[_-]?key
                     | private[_-]?key
                     | (?:access|refresh|auth|api|session|client)[_-]?token )
-        | token )
-      (?:{_QUOTE})? \s* [:=] \s*
-    | \b key \s* [:=] \s*                 # too common a word to accept in quotes
+        | [\w-]+ [_-] pass | token )
+      (?:{_QUOTE})? \s* (?: => | [:=] ) \s*
+    | \b key \s* [:=] \s* (?=[^\s,;&]{{16}})  # too common a word to hide more
     )
     (?: (?P<quote>{_QUOTE}) .*? (?P=quote) | [^\s,;&]+ )"""
 )
 _AUTHORIZATION = re.compile(
     rf"(?i)(authorization(?:{_QUOTE})?\s*[:=]\s*(?:{_QUOTE})?"
     r"(?:basic|digest|token|apikey)\s+)[^\s\"'\\,;]+"
+)
+# A word without a digit is more likely to be the next word of a sentence.
+_FLAG_SECRET = re.compile(
+    r"(?i)(?<![\w-])(--[\w-]*(?:password|passwd|secret|token|api-key)\s+)"
+    r"(?=\S*\d)[^\s\"'\\,;]+"
 )
 _PRIVATE_KEY = re.compile(
     r"(?s)(-----BEGIN [A-Z ]*PRIVATE KEY-----).*?(-----END [A-Z ]*PRIVATE KEY-----)"
@@ -82,6 +87,7 @@ def redact_sensitive(value: Any) -> Any:
         text = _QUERY_SECRET.sub(r"\1[REDACTED]", text)
         text = _URL_PASSWORD.sub(r"\1[REDACTED]", text)
         text = _AUTHORIZATION.sub(r"\1[REDACTED]", text)
+        text = _FLAG_SECRET.sub(r"\1[REDACTED]", text)
         text = _PRIVATE_KEY.sub(r"\1[REDACTED]\2", text)
         text = _KNOWN_KEY.sub("[REDACTED]", text)
         return _ASSIGNMENT_SECRET.sub(_hide_value, text)

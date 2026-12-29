@@ -61,7 +61,8 @@ class CuratedEvidenceService:
         with hold_run(self.config.database_url, run_id) as hold:
             if hold is None:
                 raise CuratedEvidenceNotNow(
-                    "another process is already working on this run"
+                    "another process is already working on this run, or one has only just "
+                    "lost its connection"
                 )
             return self._prepare(self.run_service.status(run_id=run_id))
 

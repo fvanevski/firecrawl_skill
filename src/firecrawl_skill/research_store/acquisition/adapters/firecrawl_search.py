@@ -141,9 +141,6 @@ class MetadataOnlyFirecrawlSearchAdapter:
 def _classify_search_transport_error(
     returncode: int, diagnostic: str, has_payload: bool
 ) -> str:
-    for marker in _TRANSIENT_MARKERS:
-        if marker in diagnostic:
-            return f"Network transport error: {marker}"
     if returncode == 0 and not has_payload:
         return "Firecrawl search returned an empty response"
     if diagnostic:

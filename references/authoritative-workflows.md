@@ -65,8 +65,8 @@ from the same place. If PostgreSQL was down before the run was created, `run_id`
 
 The signal is a `BaseException`, so that no broad `except Exception` can turn an outage
 into a result. It is raised only in `fresearch` and in the curated `frun` commands, which
-print `ERROR:` with the service and also exit with 75; other commands get the original
-error.
+print `ERROR:` with the service and also exit with 75. Every other `frun` and `research-db`
+command does the same if PostgreSQL cannot be reached.
 
 ## The result
 

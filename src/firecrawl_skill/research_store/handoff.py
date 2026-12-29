@@ -58,6 +58,7 @@ def build_handoff(
             else uow.coverage.current_ledger(status.id)
         )
         completion = check_ended_run(uow, status.id)
+        unread = 0 if packet is not None else uow.snapshots.pages_never_read(status.id)
 
     authority: dict[str, Any] = {}
     if record is not None:
@@ -75,7 +76,11 @@ def build_handoff(
     unresolved = _unresolved_items(spec, ledger)
     limitations = [str(item) for item in evidence.get("limitations", ())]
     if packet is None:
-        limitations.append("the run ended before any evidence was checked")
+        limitations.append(
+            f"none of the {unread} pages chosen could be read"
+            if unread
+            else "the run ended before any evidence was checked"
+        )
     return {
         "schema_version": HANDOFF_SCHEMA_VERSION,
         "run_id": status.external_id,

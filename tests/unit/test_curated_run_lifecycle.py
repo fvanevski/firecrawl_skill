@@ -202,6 +202,9 @@ class _PromotionService:
         self.candidate_budget = None
         self.candidate_policy_service = _PreviewPolicy()
 
+    def list_assets(self, _run_id):
+        return [{"id": uuid4(), "current_stage": "retained"}]
+
     def promote(self, subject_id, target_stage, **metadata):
         assert metadata["expected_run_id"] == self.runs.run_id
         assert self.runs.current.state == "acquiring"

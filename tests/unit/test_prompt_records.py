@@ -44,6 +44,10 @@ def test_addresses_without_a_password_are_kept() -> None:
         f"Authorization: Basic {SECRET}",
         f'{{"Authorization": "Basic {SECRET}"}}',
         f"-H 'authorization: token {SECRET}'",
+        f"password => '{SECRET}'",
+        f"DB_PASS={SECRET}",
+        f"mysql --user root --password {SECRET} --host db",
+        f"postgresql://app:{SECRET}@{SECRET}@db.test/x",
         f"-----BEGIN RSA PRIVATE KEY-----\n{SECRET}\n-----END RSA PRIVATE KEY-----",
     ],
 )
@@ -69,6 +73,9 @@ def test_known_key_shapes_are_removed() -> None:
         "Password authentication is the default method.",
         "Authorization: users need the read role.",
         "The skill sk-learn and risk-free",
+        '{"source_url":"https://example.test","author":"joe@example.test"}',
+        "Use --password to be asked, or bypass: yes",
+        "Sort by key: 42 comes first",
     ],
 )
 def test_ordinary_documentation_is_kept(text: str) -> None:

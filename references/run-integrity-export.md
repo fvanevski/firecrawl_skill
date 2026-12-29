@@ -18,7 +18,7 @@ scripts/finspect prompts --run 'fr_<uuid>' [--stage NAME]      # what the model 
 
 Each row in `semantic_calls` keeps the system and user prompt that were sent, in `request`. A retry adds a correction to the user prompt; that text is kept with the attempt. `finspect prompts` puts them together for each attempt, next to the answers and errors. `matches_recorded_hash` compares the prompt with the hash taken when it was sent. It is `null` for calls from before prompts were stored.
 
-Secrets are removed before a prompt is sent, so the stored text is exactly what the model saw. Removed are: passwords in addresses, `Authorization` values, private key blocks, keys with a well-known shape (such as `sk-…` or `ghp_…`), and values that follow a name ending in `password`, `secret`, `api_key`, `access_key`, `access_token` or similar, also in quotes and in JSON. This works by pattern: a secret in plain prose, without such a name or shape, is not recognised.
+Secrets are removed before a prompt is sent, so the stored text is exactly what the model saw. Removed are: passwords in addresses, `Authorization` values, private key blocks, keys with a well-known shape (such as `sk-…` or `ghp_…`), values of options such as `--password` if they contain a digit, and values that follow a name ending in `password`, `secret`, `api_key`, `access_key`, `access_token` or similar, also in quotes and in JSON. This works by pattern: a secret in plain prose, without such a name or shape, is not recognised.
 
 ## One PostgreSQL snapshot
 
@@ -72,8 +72,8 @@ The audited 1,376-member scenario is covered at both layers: the exact census re
 
 Each domain has a `status`, a machine-readable `reason_code`, and details. `export-run` contains the same domains, except `stored_pages`.
 
-- `completion`: runs the check that a run must pass to complete again, on the stored evidence. A completed run must also still give the digests stored when it completed. A partial run must still give the digest of its evidence that was stored when it ended (see [completion-provenance.md](completion-provenance.md)). A failed or cancelled run returns no evidence, so this does not apply to it. A run that has not ended is `inconclusive`, and so is a partial run from before that digest was stored. `fresearch result` uses the same check and returns no result if it fails.
-- `stored_pages`: every page and provider response must exist in `BLOB_ROOT` with the right hash.
+- `completion`: runs the check that a run must pass to complete again, on the stored evidence. A completed or partial run must also still give the digests that were stored when it ended (see [completion-provenance.md](completion-provenance.md)). A failed or cancelled run returns no evidence, so this does not apply to it. A run that has not ended is `inconclusive`, and so is a run that ended before the digest of all its evidence was stored. `fresearch result` uses the same check and returns no result if it fails.
+- `stored_pages`: every page and provider response must exist in `BLOB_ROOT` with the right hash. The text of every sealed passage must also match its stored hash.
 - `membership`: the locked set of pages has the recorded counts and agrees with its index checkpoint. An old checkpoint without a lock is `inconclusive`.
 - `indexing`: uses the exact PostgreSQL census. Work that the worker will still finish is `pending`; dead, missing or inconsistent work is a `failure`. For an old run with an index checkpoint, any unfinished work is a `failure`.
 - `terminal_decision`: a `failure` if the census stored with the decision has unfinished index work. A locked run without a checkpoint did not wait for the index, and passes.

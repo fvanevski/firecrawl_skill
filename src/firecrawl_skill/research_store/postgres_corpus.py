@@ -12,6 +12,7 @@ import hashlib
 import json
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from .domain import BlobReference, IngestRequest, IngestResult
 from .ingestion_batch_semantics import (
@@ -474,6 +475,18 @@ class PostgresCorpusRepository:
                 (run_id,),
             )
             return {str(row[0]) for row in cur.fetchall()}
+
+    def pages_never_read(self, run_id: UUID) -> int:
+        """Count the pages that were tried, if not one of them could be read."""
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT count(DISTINCT candidate_id) FROM extraction_attempts
+                    WHERE run_id=%s
+                   HAVING NOT bool_or(exit_status='succeeded')""",
+                (run_id,),
+            )
+            row = cur.fetchone()
+        return int(row[0]) if row else 0
 
     def resume_assets_for_run(self, run_id) -> list[ExtractedAssetRecord]:
         """Return exact run-owned resume assets, including reused snapshots.

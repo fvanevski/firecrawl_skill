@@ -14,8 +14,6 @@ export PYTHONPATH="$SRC_DIR:$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
   exit 1
 }
 
-"$SCRIPT_DIR/research-db" ingest-ready >/dev/null
-
 usage() {
   cat >&2 <<'USAGE'
 Usage:

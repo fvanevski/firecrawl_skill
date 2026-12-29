@@ -74,6 +74,7 @@ class World:
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
         self.nonsense: set[str] = set()
+        self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
         self.failing_search = ""
         self.unreadable: set[str] = set()
         self._lock = threading.Lock()
@@ -122,7 +123,7 @@ class World:
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
         if argv[0] in self.down:
             self.events[f"refused {argv[0]}"] += 1
-            return {"error": "Error: connect ECONNREFUSED 127.0.0.1:3002"}
+            return {"error": f"Error: {self.outage}"}
         if argv[0] == "search":
             self.seen("search")
             query = argv[1]
@@ -1125,6 +1126,70 @@ def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
     _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        "getaddrinfo ENOTFOUND firecrawl.test",
+        "getaddrinfo EAI_AGAIN firecrawl.test",
+        "connect ETIMEDOUT 192.0.2.1:3002",
+        "Request failed with status code 502",
+    ],
+)
+def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
+    lab: Any, error: str
+) -> None:
+    rounds = [_pages("other", OTHER), _pages("docs", ANSWER)]
+    run = lab(World({QUESTION: ANSWER}, rounds))
+    run.world.outage = error
+    run.world.stop_at("plan", 2)
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    run.world.down = {"search"}
+    run.world.release()
+    result = run.finish(process)
+    _assert_paused(result, "Firecrawl")
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_result_says_when_no_page_could_be_read(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.unreadable = set(world.pages)
+    result = lab(world).run("run", QUESTION)
+    assert result["disposition"] == "terminal_partial"
+    assert any(
+        "none of the 2 pages" in text for text in result["handoff"]["limitations"]
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("start", QUESTION, "--run-mode", "curated"),
+        ("prepare", "ID"),
+        ("assets", "ID"),
+        ("seal-acquisition", "ID"),
+        ("resume", "ID"),
+        ("finish", "ID", "--outcome", "satisfied"),
+        ("status", "ID"),
+        ("cancel", "ID"),
+        ("integrity", "ID"),
+    ],
+    ids=lambda command: command[0],
+)
+def test_frun_names_a_postgresql_outage(lab: Any, command: tuple[str, ...]) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = f"fr_{uuid4().hex}"
+    process = run.start(
+        *(run_id if part == "ID" else part for part in command),
+        script="frun",
+        DATABASE_URL="postgresql://postgres@127.0.0.1:1/none",
+    )
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    assert process.returncode == 75, out + err
+    assert "ERROR: PostgreSQL could not be used" in err and "Traceback" not in err
+
+
 def test_a_page_that_never_gets_a_reply_does_not_stop_a_run_for_ever(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
     run.world.no_reply = {url for url, text in run.world.pages.items() if text == OTHER}
@@ -1281,6 +1346,15 @@ _NEW_PACKET_CLAIM = (
             ],
             "completion",
         ),
+        (
+            [
+                "UPDATE research_specs SET payload="
+                "jsonb_set(payload,'{questions,0,text}','\"Another question?\"')"
+            ],
+            "completion",
+        ),
+        (["DELETE FROM research_specs"], "completion"),
+        (["UPDATE chunks SET text='Port 1 is used.'"], "stored_pages"),
         ([], "stored_pages"),
     ],
     ids=[
@@ -1290,6 +1364,9 @@ _NEW_PACKET_CLAIM = (
         "digest",
         "page list",
         "membership",
+        "question",
+        "no question",
+        "page text",
         "page",
     ],
 )
@@ -1308,7 +1385,7 @@ def test_the_integrity_check_fails_a_damaged_run(
     code, verdict = _integrity(run, run_id)
     assert domain in _faults(verdict), verdict
     assert (code, verdict["overall_status"]) == (1, "failure")
-    if damage:
+    if domain == "completion":
         assert run.run("result", run_id).get("handoff") is None
 
 
@@ -1398,16 +1475,24 @@ def test_an_ended_run_cannot_be_finished_with_another_outcome(lab: Any) -> None:
 
 
 def test_a_curated_run_without_pages_can_still_get_them(lab: Any) -> None:
-    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", OTHER, ANSWER)]))
     code, said = _frun(run, "start", QUESTION, "--run-mode", "curated")
     run_id = said.split()[0]
     assert _frun(run, "prepare", run_id)[0] == 0
     code, said = _frun(run, "seal-acquisition", run_id)
-    assert code == 1 and "no saved pages" in said, said
-    (page,) = run.world.pages
-    scrape = run.start(page, "--research-run-id", run_id, script="fscrape")
-    out, err = scrape.communicate(timeout=RUN_SECONDS)
-    assert scrape.returncode == 0, out + err
+    assert code == 1 and "no page to answer from" in said, said
+    pages = list(run.world.pages)
+    for number, page in enumerate(pages):
+        scrape = run.start(page, "--research-run-id", run_id, script="fscrape")
+        out, err = scrape.communicate(timeout=RUN_SECONDS)
+        assert scrape.returncode == 0, out + err
+        if number:
+            break
+        ((subject,),) = run.sql("SELECT id::text FROM run_asset_promotion_subjects")
+        code, said = _frun(run, "reject", run_id, subject, "--reason", "not useful")
+        assert code == 0, said
+        code, said = _frun(run, "seal-acquisition", run_id)
+        assert code == 1 and "no page to answer from" in said, said
     code, said = _frun(run, "seal-acquisition", run_id)
     assert code == 0, said
 

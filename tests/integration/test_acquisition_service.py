@@ -13,6 +13,9 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
+    firecrawl_is_unreachable,
+)
+from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
     BoundedFirecrawlSearchAdapter as FirecrawlSearchAdapter,
 )
 from firecrawl_skill.research_store.acquisition.service import AcquisitionService
@@ -108,7 +111,8 @@ def test_firecrawl_search_adapter_transport_error_classification():
     adapter = FirecrawlSearchAdapter(runner=failing_runner)
     res = adapter.search("python programming", retries=1)
     assert res.http_status == 500
-    assert res.transport_error == "Network transport error: EAI_AGAIN"
+    assert "getaddrinfo EAI_AGAIN" in (res.transport_error or "")
+    assert firecrawl_is_unreachable(res.transport_error)
     assert b"EAI_AGAIN" in res.raw_payload
 
 

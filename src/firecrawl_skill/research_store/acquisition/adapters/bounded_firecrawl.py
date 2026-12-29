@@ -140,14 +140,7 @@ class BoundedFirecrawlSearchAdapter:
 
         assert command_result is not None
         responded_at = utcnow()
-        transient_tag = next(
-            (tag for tag in _TRANSIENT_TAGS if tag in command_result.stderr), None
-        )
-        error = (
-            f"Network transport error: {transient_tag}"
-            if transient_tag
-            else self._command_error("Firecrawl search", command_result)
-        )
+        error = self._command_error("Firecrawl search", command_result)
         return SearchAdapterResult(
             raw_payload=json.dumps({"success": False, "error": error}).encode(),
             http_status=500,

@@ -1741,7 +1741,10 @@ class ResearchWorkflowController:
             status,
             DISPOSITION_CONTINUE,
             action_kind="wait",
-            diagnostics=["another process is already working on this run"],
+            diagnostics=[
+                "another process is already working on this run, or one has only just "
+                "lost its connection"
+            ],
         )
 
     def _directive(

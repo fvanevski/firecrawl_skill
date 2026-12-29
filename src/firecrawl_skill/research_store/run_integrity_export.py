@@ -16,7 +16,7 @@ from firecrawl_skill.research_store.export_serialization import json_default
 from .completion_provenance import (
     CompletionProvenanceError,
     check_ended_run,
-    stored_partial_digest,
+    stored_evidence_digest,
 )
 from .composition import build_run_service
 from .index_census import (
@@ -670,10 +670,10 @@ def _completion_domain(uow: Any, run: Mapping[str, Any]) -> dict[str, Any]:
             "reason_code": "stored_evidence_does_not_verify",
             "detail": _safe(str(exc)),
         }
-    if state == "partial" and stored_partial_digest(uow, run_id) is None:
+    if stored_evidence_digest(uow, run_id) is None:
         return {
             "status": "inconclusive",
-            "reason_code": "partial_run_from_before_digests_were_stored",
+            "reason_code": "run_from_before_this_digest_was_stored",
         }
     return {"status": "pass", "reason_code": "stored_evidence_verifies"}
 
@@ -969,8 +969,9 @@ def build_integrity_report(config: Any, identifier: str) -> dict[str, Any]:
     export = build_run_export(config, identifier)
     domains = dict(export["diagnostics"]["domains"])
     run_id = UUID(str(export["run"]["id"]))
+    service = build_run_service(config)
     domains["stored_pages"] = _stored_pages_domain(
-        build_run_service(config).verify(run_id)
+        service.verify(run_id), _changed_chunks(service, run_id)
     )
     return {
         "schema_version": "integrity-v2",
@@ -981,13 +982,34 @@ def build_integrity_report(config: Any, identifier: str) -> dict[str, Any]:
     }
 
 
-def _stored_pages_domain(report: Mapping[str, Any]) -> dict[str, Any]:
+def _changed_chunks(service: Any, run_id: UUID) -> list[str]:
+    """Return the sealed passages whose text no longer has its stored digest."""
+    with service.uow_factory() as uow, uow.connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT DISTINCT chunk.id::text FROM chunks chunk
+                 JOIN run_asset_membership_members member
+                   ON chunk.id=ANY(member.chunk_ids)
+                WHERE member.run_id=%s AND chunk.content_sha256
+                      <> encode(sha256(convert_to(chunk.text,'UTF8')),'hex')
+                ORDER BY 1""",
+            (run_id,),
+        )
+        return [row[0] for row in cursor.fetchall()]
+
+
+def _stored_pages_domain(
+    report: Mapping[str, Any], changed_chunks: Sequence[str]
+) -> dict[str, Any]:
     if not report["total"]:
         return {"status": "not_applicable", "reason_code": "run_stored_no_pages"}
     damaged = [
         {key: item[key] for key in ("source", "record_id", "sha256", "state")}
         for item in report["artifacts"]
         if item["state"] in {"missing", "hash_mismatch"}
+    ]
+    damaged += [
+        {"source": "chunks", "record_id": chunk_id, "state": "hash_mismatch"}
+        for chunk_id in changed_chunks
     ]
     return {
         "status": "failure" if damaged else "pass",
