@@ -225,7 +225,7 @@ def _prepare_sealed_coverage_review(
     curated.run_service.record_research_spec(
         started.run.id,
         spec,
-        revision=1,
+        revision=2,
         idempotency_key=f"issue300:spec:{external_id}",
     )
     return curated, started, external_id

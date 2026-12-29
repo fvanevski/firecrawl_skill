@@ -40,7 +40,10 @@ frun finish <fr_id> --outcome satisfied     # checks the evidence, then closes
 fresearch result <fr_id>                    # claims, sources, and what is open
 ```
 
-`frun finish` never searches for more pages.
+`frun start` records the objective as the one question that the chosen pages have to
+answer. It refuses an objective whose dates it does not understand ("since last week");
+`fresearch run --curated` has the model read the objective, and can split it into several
+questions. `frun finish` never searches for more pages.
 
 ## Preparation and direct invocation
 

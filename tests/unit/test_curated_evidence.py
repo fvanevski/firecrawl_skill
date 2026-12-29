@@ -183,15 +183,6 @@ def _sealed_asset_case(*, acquired: bool):
         final_url="https://example.test/final",
         canonical_url="https://example.test/canonical",
     )
-    service.promotion = SimpleNamespace(
-        list_assets=lambda _run_id: [
-            {
-                "id": str(member.subject_id),
-                "candidate_id": str(candidate_id),
-                "snapshot_id": str(snapshot_id),
-            }
-        ]
-    )
     uow = SimpleNamespace(
         snapshots=SimpleNamespace(
             resume_assets_for_run=lambda _run_id: [record] if acquired else []

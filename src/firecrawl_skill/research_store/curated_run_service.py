@@ -5,13 +5,20 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
+
+from firecrawl_skill.research_domain.registry import serialize_model
 
 from .asset_promotion_service import AssetMembershipSeal, AssetPromotionService
 from .candidate_policy_service import CandidatePolicyError, decision_error_message
 from .curated_evidence_service import CuratedEvidenceError, CuratedEvidenceNotNow
 from .evidence_lock import lock_evidence
+from .fallback_temporal_spec import (
+    FallbackTemporalError,
+    materialize_smart_fallback_spec,
+)
 from .run_service import TERMINAL_STATES, ResearchRunService, RunStateError, RunStatus
 from .workflow_service import WorkflowBoundaryError, WorkflowOperationService
 
@@ -71,6 +78,19 @@ class CuratedRunService:
         idempotency_key: str | None = None,
     ) -> RunModeStatus:
         normalized_mode = self._validate_run_mode(run_mode)
+        spec = None
+        if normalized_mode == "curated":
+            try:
+                spec = materialize_smart_fallback_spec(
+                    objective,
+                    execution_mode=execution_mode,
+                    evaluated_at=datetime.now(timezone.utc),
+                )
+            except FallbackTemporalError as exc:
+                raise CuratedRunError(
+                    "frun does not understand the dates in this objective; use "
+                    "'fresearch run --curated', which asks the model to read them"
+                ) from exc
         status = self.run_service.create(
             objective,
             external_id,
@@ -80,6 +100,9 @@ class CuratedRunService:
             actor_identifier="frun",
             metadata={"run_mode": normalized_mode},
         )
+        if spec is not None:
+            # The objective is the question that the chosen pages have to answer.
+            self.run_service.record_research_spec(status.id, serialize_model(spec))
         return RunModeStatus(status, self.mode(status.id))
 
     def mode(self, run_id: UUID) -> str:

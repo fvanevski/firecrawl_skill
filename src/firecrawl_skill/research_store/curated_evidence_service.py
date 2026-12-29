@@ -196,14 +196,9 @@ class CuratedEvidenceService:
     def _sealed_assets(self, run_id: UUID, seal: Any) -> list[ExtractedAssetRecord]:
         """Bind sealed membership to the persisted acquisition records.
 
-        The seal owns candidate, snapshot, and chunk membership. URLs come only
-        from the acquisition record because exact-source authority relies on them.
+        The seal owns snapshot and chunk membership. The candidate and the URLs come
+        from what this run acquired, also when another run stored the page first.
         """
-        by_subject = {
-            str(item["id"]): item
-            for item in self.promotion.list_assets(run_id)
-            if item.get("id") is not None
-        }
         with self.uow_factory() as uow:
             acquired = {
                 record.snapshot_id: record
@@ -211,15 +206,6 @@ class CuratedEvidenceService:
             }
         result: list[ExtractedAssetRecord] = []
         for ordinal, member in enumerate(seal.members):
-            subject = by_subject.get(str(member.subject_id))
-            if subject is None or not subject.get("candidate_id"):
-                raise CuratedEvidenceError(
-                    f"sealed subject {member.subject_id} lacks candidate provenance"
-                )
-            if str(subject.get("snapshot_id")) != str(member.snapshot_id):
-                raise CuratedEvidenceError(
-                    f"sealed subject {member.subject_id} snapshot provenance changed"
-                )
             record = acquired.get(UUID(str(member.snapshot_id)))
             if record is None:
                 raise CuratedEvidenceError(
@@ -228,7 +214,6 @@ class CuratedEvidenceService:
             result.append(
                 replace(
                     record,
-                    candidate_id=UUID(str(subject["candidate_id"])),
                     chunk_ids=tuple(UUID(str(value)) for value in member.chunk_ids),
                     ordinal=ordinal,
                 )

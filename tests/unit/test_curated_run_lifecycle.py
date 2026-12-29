@@ -66,6 +66,10 @@ class _RunService:
         self.current = _status(self.run_id, external_id)
         return self.current
 
+    def record_research_spec(self, run_id, spec):
+        assert run_id == self.run_id
+        self.spec = spec
+
     def status(self, *, run_id=None, external_id=None):
         assert run_id in (None, self.run_id)
         assert external_id in (None, self.external_id)
@@ -430,6 +434,19 @@ def test_finish_depends_on_what_the_retained_sources_answer(
         with pytest.raises(CuratedRunError, match=said):
             service.finish(runs.external_id, outcome="partial")
         assert runs.current.state == "coverage_review"
+
+
+def test_a_curated_run_has_its_objective_as_its_question() -> None:
+    runs, _workflow, _subjects, _promotions, service = _service()
+    service.start("Which port is used?", runs.external_id, run_mode="curated")
+    assert [item["text"] for item in runs.spec["questions"]] == ["Which port is used?"]
+
+
+def test_a_curated_run_with_unclear_dates_is_not_started() -> None:
+    runs, _workflow, _subjects, _promotions, service = _service()
+    runs.create = lambda *_args, **_kwargs: pytest.fail("the run was created")
+    with pytest.raises(CuratedRunError, match="fresearch run --curated"):
+        service.start("What changed since last week?", "fr_x", run_mode="curated")
 
 
 def test_curated_commands_reject_autonomous_or_legacy_modes():

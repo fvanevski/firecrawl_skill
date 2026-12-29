@@ -643,6 +643,25 @@ def _curated(lab: Any, world: World) -> tuple[Lab, str]:
     return run, run_id
 
 
+def test_curated_runs_of_the_same_chosen_page_answer_their_objective(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    run = lab(world)
+    (page,) = world.pages
+    # The second run gets a page that the store already has from the first.
+    for _ in range(2):
+        code, said = _frun(run, "start", QUESTION, "--run-mode", "curated")
+        assert code == 0, said
+        run_id = said.split()[0]
+        assert _frun(run, "prepare", run_id)[0] == 0
+        scrape = run.start(page, "--research-run-id", run_id, script="fscrape")
+        out, err = scrape.communicate(timeout=RUN_SECONDS)
+        assert scrape.returncode == 0, out + err
+        assert _frun(run, "seal-acquisition", run_id)[0] == 0
+        code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+        assert code == 0, said
+        _assert_completed(run.run("result", run_id), world, ANSWER)
+
+
 @pytest.mark.parametrize("step", ["claims", "bindings"])
 def test_a_curated_finish_that_was_killed_can_be_repeated(lab: Any, step: str) -> None:
     run, run_id = _curated(lab, _two_questions())
