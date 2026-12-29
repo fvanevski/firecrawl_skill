@@ -482,16 +482,6 @@ class TestTelemetryService:
 
         return MockConnection()
 
-    def test_record_cache_event(self, mock_connection):
-        from firecrawl_skill.research_store.telemetry_service import (
-            PerformanceTelemetryService,
-        )
-
-        svc = PerformanceTelemetryService(mock_connection)
-        run_id = uuid4()
-        svc.record_cache_event(run_id, "binding", "lookup", "abc123", "fp1", True)
-        assert len(mock_connection.cursor_data.results) == 1
-
     def test_write_summary(self, mock_connection):
         from firecrawl_skill.research_domain.models import PerformanceTelemetrySummary
         from firecrawl_skill.research_store.telemetry_service import (

@@ -28,6 +28,10 @@ RUN_MODES = frozenset({"autonomous", "curated"})
 LEGACY_RUN_MODE = "legacy_unspecified"
 
 
+# Sealing takes the pages in these stages; the others are unread or dropped.
+_ANSWERABLE_STAGES = frozenset({"retained", "evidence_eligible", "completion_critical"})
+
+
 class CuratedRunError(WorkflowBoundaryError):
     """An explicit curated-run command violates run-mode policy."""
 
@@ -175,6 +179,11 @@ class CuratedRunService:
                 f"cannot retain assets while run {external_run_id} is in "
                 f"state {status.state}; retain or reject before seal-acquisition"
             )
+        if any(
+            asset["id"] == str(subject_id) and asset["current_stage"] == "rejected"
+            for asset in self.promotion_service.list_assets(status.id)
+        ):
+            raise CuratedRunError(f"page {subject_id} was rejected; that is final")
         return self.promotion_service.promote(
             subject_id,
             "retained",
@@ -256,8 +265,8 @@ class CuratedRunService:
             seal = self.promotion_service.get_active_seal(status.id)
             if seal is not None:
                 return self._seal_result(status, seal)
-        if all(
-            asset["current_stage"] == "rejected"
+        if not any(
+            asset["current_stage"] in _ANSWERABLE_STAGES
             for asset in self.promotion_service.list_assets(status.id)
         ):
             raise CuratedRunError(

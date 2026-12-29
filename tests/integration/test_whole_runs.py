@@ -641,8 +641,8 @@ def test_a_run_killed_in_its_second_round_can_be_continued(
     assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
 
 
-def _frun(run: Lab, command: str, *args: str) -> tuple[int, str]:
-    process = run.start(command, *args, script="frun")
+def _frun(run: Lab, command: str, *args: str, **env: str) -> tuple[int, str]:
+    process = run.start(command, *args, script="frun", **env)
     out, err = process.communicate(timeout=RUN_SECONDS)
     return process.returncode, out + err
 
@@ -1136,6 +1136,7 @@ def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
         "getaddrinfo EAI_AGAIN firecrawl.test",
         "connect ETIMEDOUT 192.0.2.1:3002",
         "Request failed with status code 502",
+        "Request failed with status code 401",
     ],
 )
 def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
@@ -1448,7 +1449,8 @@ def test_the_integrity_check_fails_a_damaged_partial_run(lab: Any, damage: str) 
     _damage(run, damage)
     code, verdict = _integrity(run, run_id)
     assert (code, "completion" in _faults(verdict)) == (1, True), verdict
-    assert run.run("result", run_id).get("handoff") is None
+    result = run.run("result", run_id)
+    assert (result.get("handoff"), result["disposition"]) == (None, "blocked")
 
 
 @pytest.mark.parametrize("step", ["claims", "bindings"])
@@ -1488,6 +1490,14 @@ def test_an_unusable_model_answer_does_not_end_a_curated_run(
     assert ANSWER in _statements(run.run("result", run_id))
 
 
+def test_a_curated_finish_without_a_model_names_it(lab: Any) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    finish = ("finish", run_id, "--outcome", "partial")
+    code, said = _frun(run, *finish, GENERATIVE_URL=f"{CLOSED}/v1")
+    assert code == 75 and "model could not be used" in said, said
+    assert _frun(run, *finish)[0] == 0
+
+
 def test_an_ended_run_cannot_be_finished_with_another_outcome(lab: Any) -> None:
     run, run_id = _curated(lab, _half_answered())
     assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
@@ -1515,14 +1525,19 @@ def test_a_curated_run_without_pages_can_still_get_them(lab: Any) -> None:
         assert code == 0, said
         code, said = _frun(run, "seal-acquisition", run_id)
         assert code == 1 and "no page to answer from" in said, said
+        code, said = _frun(run, "retain", run_id, subject)
+        assert code == 1 and "was rejected" in said, said
     code, said = _frun(run, "seal-acquisition", run_id)
     assert code == 0, said
 
 
 def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    # Removing secrets twice would change the first; the second is one of ours.
+    (page,) = run.world.pages
+    run.world.pages[page] += " Set the cache key: token:v2 here. Ask zebra-lamp-moon."
     run.world.bad_plans = 1
-    run_id = run.run("run", QUESTION)["run_id"]
+    run_id = run.run("run", QUESTION, QDRANT_API_KEY="zebra-lamp-moon")["run_id"]
     shown = run.run("prompts", "--run", run_id, script="finspect")["items"]
     sent = [
         (attempt["system_prompt"], attempt["user_prompt"])
@@ -1530,6 +1545,8 @@ def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
         for attempt in call["attempts"]
     ]
     assert sorted(sent) == sorted(run.world.prompts)
+    assert "key: token:[REDACTED] here" in str(sent)
+    assert "Ask [REDACTED]" in str(sent) and "zebra-lamp-moon" not in str(sent)
     assert all(call["matches_recorded_hash"] for call in shown)
     assert any(len(call["attempts"]) == 2 for call in shown), "no retry was shown"
     (claims,) = run.run(

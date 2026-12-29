@@ -52,7 +52,7 @@ nothing is recorded as a finding, no attempt limit is used up, and `continue` go
 from the same place. If PostgreSQL was down before the run was created, `run_id` is null.
 
 - **Searches.** The run stops if no search of a round works because Firecrawl cannot be
-  reached, gives a gateway error or does not answer in time, or if every search of the
+  reached, gives a gateway error or does not answer in time, or does not accept the key, or if every search of the
   first round fails. If only some fail, or a later search is rejected by a working
   Firecrawl, the run goes on and the result lists them under `limitations`.
 - **Pages.** One unreadable page is not an outage. The run stops if Firecrawl cannot be

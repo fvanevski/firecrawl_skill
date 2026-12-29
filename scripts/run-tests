@@ -22,18 +22,24 @@ if [[ "${1:-}" == --shard ]]; then
   shift 2
 fi
 
-targets=()
-if [[ -n "$shard" ]]; then
-  # Hash each path so adding a test file never moves the others between shards.
-  while IFS= read -r file; do
-    hash="$(printf '%s' "$file" | cksum | cut -d' ' -f1)"
-    ((hash % count == index - 1)) && targets+=("$file")
-  done < <(find tests -name 'test_*.py' | LC_ALL=C sort)
-fi
-
 while IFS= read -r name; do
   unset "$name"
 done < <(compgen -e | grep -E '(_API_KEY|_URL|_DSN)$|^(FIRECRAWL|RESEARCH|EMBEDDING|RERANKER|GENERATIVE|QDRANT|VALKEY)_' || true)
+
+targets=()
+if [[ -n "$shard" ]]; then
+  # The whole-run tests take most of the time, so they are divided one by one.
+  whole_runs=tests/integration/test_whole_runs.py
+  collected="$(python -m pytest -q --collect-only "$whole_runs")"
+  # Hash each name so adding a test never moves the others between shards.
+  while IFS= read -r name; do
+    hash="$(printf '%s' "$name" | cksum | cut -d' ' -f1)"
+    ((hash % count == index - 1)) && targets+=("$name")
+  done < <(
+    find tests -name 'test_*.py' ! -path "$whole_runs" | LC_ALL=C sort
+    grep "^$whole_runs::" <<<"$collected"
+  )
+fi
 
 namespace="fctest_$$"
 work="$(mktemp -d)"

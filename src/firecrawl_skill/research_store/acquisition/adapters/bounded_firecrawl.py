@@ -37,7 +37,10 @@ _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
 
 # What the Firecrawl command prints when it gets no usable reply from Firecrawl.
 # A page that cannot be reached is reported in other words, by Firecrawl itself.
-_UNREACHABLE = re.compile(r"connect E[A-Z]+|getaddrinfo E[A-Z_]+")
+# 401: Firecrawl does not accept our key, so it cannot be used either.
+_UNREACHABLE = re.compile(
+    r"connect E[A-Z]+|getaddrinfo E[A-Z_]+|failed with status code 401"
+)
 # Firecrawl was reached but gave up. A single page can cause this too.
 _NO_REPLY = re.compile(r"socket hang up|read ECONNRESET|status code 50[234]")
 

@@ -18,7 +18,10 @@ scripts/finspect prompts --run 'fr_<uuid>' [--stage NAME]      # what the model 
 
 Each row in `semantic_calls` keeps the system and user prompt that were sent, in `request`. A retry adds a correction to the user prompt; that text is kept with the attempt. `finspect prompts` puts them together for each attempt, next to the answers and errors. `matches_recorded_hash` compares the prompt with the hash taken when it was sent. It is `null` for calls from before prompts were stored.
 
-Secrets are removed before a prompt is sent, so the stored text is exactly what the model saw. Removed are: passwords in addresses, `Authorization` values, private key blocks, keys with a well-known shape (such as `sk-…` or `ghp_…`), values of options such as `--password` if they contain a digit, and values that follow a name ending in `password`, `secret`, `api_key`, `access_key`, `access_token` or similar, also in quotes and in JSON. This works by pattern: a secret in plain prose, without such a name or shape, is not recognised.
+Secrets are removed once, before a prompt is sent, and the text is stored as it was sent:
+
+- **The tool's own credentials** are always removed: the value of every setting whose name ends in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`, and the password in every address, if it has at least 8 characters.
+- **Secrets in the text of a page** are removed by pattern, as far as they can be recognised: values that follow a telling name (such as `password`, `client_secret`, `HF_TOKEN`), also in quotes and in JSON; passwords in addresses; `Authorization` and `Cookie` headers; private key blocks; and keys with a well-known shape (such as `sk-…` or `ghp_…`). A secret without such a name or shape stays in the prompt.
 
 ## One PostgreSQL snapshot
 

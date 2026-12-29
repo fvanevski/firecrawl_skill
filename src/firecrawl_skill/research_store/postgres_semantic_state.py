@@ -268,35 +268,6 @@ class PostgresSemanticCallRepository:
             ]
             return result
 
-    def get_semantic_call_by_idempotency_key(self, run_id, idempotency_key):
-        """Return one exact semantic attempt identity without changing it."""
-        with self.__connection.cursor() as cur:
-            cur.execute(
-                """SELECT id,run_id,stage,provider,model,prompt_version,status,error,
-                          idempotency_key,created_at,started_at,completed_at
-                   FROM semantic_calls
-                   WHERE run_id=%s AND idempotency_key=%s""",
-                (run_id, idempotency_key),
-            )
-            row = cur.fetchone()
-        if row is None:
-            raise KeyError((run_id, idempotency_key))
-        keys = (
-            "id",
-            "run_id",
-            "stage",
-            "provider",
-            "model",
-            "prompt_version",
-            "status",
-            "error",
-            "idempotency_key",
-            "created_at",
-            "started_at",
-            "completed_at",
-        )
-        return dict(zip(keys, row))
-
     def record_semantic_artifact(
         self,
         run_id,

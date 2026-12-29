@@ -224,6 +224,7 @@ def _check_stored_claims(
 
 
 _ENDED_EVIDENCE = (
+    "SELECT objective FROM research_runs WHERE id=%s",
     "SELECT payload FROM research_specs WHERE run_id=%s ORDER BY spec_revision",
     "SELECT packet_revision,payload FROM evidence_packets WHERE run_id=%s "
     "ORDER BY packet_revision",

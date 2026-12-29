@@ -9,9 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
 from .outage import report_outage
@@ -30,6 +31,23 @@ def estimate_tokens(value) -> int:
     """Cheap sizing estimate used only for context budgeting."""
     text = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
     return max(1, (len(text.encode("utf-8")) + 3) // 4)
+
+
+_OWN_SECRET = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD)$")
+
+
+def _without_own_secrets(value):
+    """Remove the credentials this process was given, wherever they appear."""
+    text = str(value or "")
+    for name, setting in os.environ.items():
+        secrets = [setting] if _OWN_SECRET.search(name) else []
+        if "://" in setting and "@" in setting:
+            password = setting.split("://", 1)[1].rsplit("@", 1)[0].partition(":")[2]
+            secrets += [password, unquote(password)]
+        for secret in secrets:
+            if len(secret) >= 8:  # A shorter one may be an ordinary word.
+                text = text.replace(secret, "[REDACTED]")
+    return text
 
 
 def _redact(value):
@@ -218,8 +236,8 @@ def call_structured(
     enable_thinking=False,
     post_validate=None,
 ):
-    system_prompt = _redact(system_prompt)
-    user_prompt = _redact(user_prompt)
+    system_prompt = _redact(_without_own_secrets(system_prompt))
+    user_prompt = _redact(_without_own_secrets(user_prompt))
     config = provider_config(provider, model)
     context = semantic_context or {}
     system_prompt_hash = hashlib.sha256(system_prompt.encode()).hexdigest()

@@ -29,11 +29,14 @@ _ASSIGNMENT_SECRET = re.compile(
     rf"""(?ix)
     (                                     # the name, and what separates it
       (?<![\w-])
-      (?: [\w-]*? (?: password | passwd | secret | api[_-]?key | access[_-]?key
-                    | private[_-]?key
-                    | (?:access|refresh|auth|api|session|client)[_-]?token )
-        | [\w-]+ [_-] pass | token )
+      (?: [\w-]*? (?: password | passwd | passphrase | pwd | [_-]pass | secret
+                    | (?:api|access|private|secret)[_-]?key
+                    | (?:access|refresh|auth|api|session|client)[_-]?token
+                    | x-amz-(?:signature|credential) )
+        | (?-i:[A-Z0-9_]+_TOKEN) | token )
       (?:{_QUOTE})? \s* (?: => | [:=] ) \s*
+    | (?<![\w-]) [\w-]+ token (?:{_QUOTE})? \s* [:=] \s*  # may be a term, such as pad_token
+      (?=(?:{_QUOTE})?(?=[^\s,;&\"'\\]{{7}})[^\s,;&\"'\\]*\d)
     | \b key \s* [:=] \s* (?=[^\s,;&]{{16}})  # too common a word to hide more
     )
     (?: (?P<quote>{_QUOTE}) .*? (?P=quote) | [^\s,;&]+ )"""
@@ -47,12 +50,16 @@ _FLAG_SECRET = re.compile(
     r"(?i)(?<![\w-])(--[\w-]*(?:password|passwd|secret|token|api-key)\s+)"
     r"(?=\S*\d)[^\s\"'\\,;]+"
 )
+_COOKIE = re.compile(
+    rf"(?i)(\bcookie(?:{_QUOTE})?\s*:\s*(?:{_QUOTE})?)(?=[\w.-]+=)[^\r\n\"'\\]+"
+)
 _PRIVATE_KEY = re.compile(
-    r"(?s)(-----BEGIN [A-Z ]*PRIVATE KEY-----).*?(-----END [A-Z ]*PRIVATE KEY-----)"
+    r"(?s)(-----BEGIN [A-Z ]*PRIVATE KEY-----).{0,9999}?(-----END [A-Z ]*PRIVATE KEY-----)"
 )
 _KNOWN_KEY = re.compile(
     r"\b(?:sk-[\w-]{20,}|gh[pousr]_\w{36,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}"
-    r"|xox[abprs]-[\w-]{10,})"
+    r"|xox[abprs]-[\w-]{10,}|AIza[\w-]{35}|glpat-[\w-]{20,}|hf_[A-Za-z0-9]{30,}"
+    r"|npm_[A-Za-z0-9]{36}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+)"
 )
 
 LOCAL_QUERY_PLANNER_AUTHORITY = "local-query-planner-v1"
@@ -88,6 +95,7 @@ def redact_sensitive(value: Any) -> Any:
         text = _URL_PASSWORD.sub(r"\1[REDACTED]", text)
         text = _AUTHORIZATION.sub(r"\1[REDACTED]", text)
         text = _FLAG_SECRET.sub(r"\1[REDACTED]", text)
+        text = _COOKIE.sub(r"\1[REDACTED]", text)
         text = _PRIVATE_KEY.sub(r"\1[REDACTED]\2", text)
         text = _KNOWN_KEY.sub("[REDACTED]", text)
         return _ASSIGNMENT_SECRET.sub(_hide_value, text)
@@ -380,10 +388,10 @@ class SemanticCallService:
             }
         )
         request["schema"] = _redact_schema(schema)
-        # The gateway removes secrets before it sends and hashes a prompt, so this
-        # is the text that the model got.
-        request["system_prompt"] = redact_sensitive(system_prompt)
-        request["user_prompt"] = redact_sensitive(user_prompt)
+        # Stored as sent. The gateway has removed the secrets; doing it again here
+        # could change the text.
+        request["system_prompt"] = system_prompt
+        request["user_prompt"] = user_prompt
         with self.uow_factory() as uow:
             return uow.semantic_calls.record_semantic_call(
                 run_id,

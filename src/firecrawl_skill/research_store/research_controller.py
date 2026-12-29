@@ -583,7 +583,9 @@ class ResearchWorkflowController:
                 ValueError,
             ) as exc:
                 message = f"authoritative handoff unavailable: {bounded_text(exc)}"
-                if status.state == "completed":
+                if status.state == "completed" or isinstance(
+                    exc, CompletionProvenanceError
+                ):
                     # A completed lifecycle cannot be presented as a usable final
                     # result when its canonical handoff no longer verifies. Keep
                     # the persisted lifecycle fact visible, but fail the delivery
