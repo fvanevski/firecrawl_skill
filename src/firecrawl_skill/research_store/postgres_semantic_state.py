@@ -583,7 +583,7 @@ class PostgresSynthesisStageRepository:
             )
             return [row[0] for row in cur.fetchall() if rejected_citations(row[0])]
 
-    def advance_failed_attempt_after_semantic_call(
+    def close_attempt(
         self,
         run_id: UUID,
         stage_name: str,
@@ -591,7 +591,7 @@ class PostgresSynthesisStageRepository:
         expected_attempt: int,
         error: str,
     ) -> int | None:
-        """CAS-advance a generation consumed by a terminal failed semantic call."""
+        """End an attempt that did not complete its stage, so the next one is new."""
         if expected_attempt < 1:
             raise ValueError("expected synthesis attempt must be positive")
         with self.__connection.cursor() as cur:

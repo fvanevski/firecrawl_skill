@@ -1301,7 +1301,14 @@ class EvidencePreparationService:
                 "item_status_changed",
                 item_id=item_id,
                 new_status="acquired",
-                payload={"confidence": 0.0, "remaining_gap": gap},
+                payload={
+                    "snapshot_ids": [],
+                    "passage_ids": [],
+                    "independent_source_count": 0,
+                    "authority_classes_present": [],
+                    "confidence": 0.0,
+                    "remaining_gap": gap,
+                },
                 idempotency_key=f"unanswered:{run_id}:{item_id}:{coverage_revision}",
             )
 

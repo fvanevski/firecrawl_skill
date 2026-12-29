@@ -198,13 +198,9 @@ class ResearchWorkflowController:
         status = self.run_service.status(external_id=external_id)
         if status.state in TERMINAL_STATES:
             return self.result(external_id)
-        with hold_run(self.config.database_url, status.id) as hold:
+        with hold_run(self.run_service, self.config.database_url, status.id) as hold:
             if hold is not None:
-                self.run_service.hold = hold
-                try:
-                    response = self._advance(external_id)
-                finally:
-                    self.run_service.hold = None
+                response = self._advance(external_id)
                 if hold.alive():
                     return response
         status = self.run_service.status(external_id=external_id)
@@ -1414,28 +1410,6 @@ class ResearchWorkflowController:
                     return (
                         f"the {stage_name} stage got {len(unusable)} unusable answers "
                         f"from the model in a row; last: {unusable[-1]}"
-                    )
-                key = base if attempt == 1 else f"{base}-attempt{attempt}"
-                try:
-                    semantic_call = semantic_calls.get_semantic_call_by_idempotency_key(
-                        status.id, key
-                    )
-                except KeyError:
-                    continue
-                expected_semantic_stage = (
-                    "claim_binding" if stage_name == "binding" else stage_name
-                )
-                if semantic_call.get("stage") != expected_semantic_stage:
-                    return (
-                        f"synthesis stage {stage_name} retry identity belongs to another "
-                        "semantic stage"
-                    )
-                semantic_status = str(semantic_call.get("status") or "")
-                if semantic_status in {"running", "complete", "cancelled"}:
-                    qualifier = "active" if semantic_status == "running" else "terminal"
-                    return (
-                        f"synthesis stage {stage_name} has {qualifier} semantic attempt "
-                        f"{semantic_status} without a completed stage checkpoint"
                     )
         return None
 

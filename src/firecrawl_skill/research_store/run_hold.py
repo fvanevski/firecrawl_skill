@@ -42,8 +42,13 @@ class RunHold:
 
 
 @contextmanager
-def hold_run(database_url: str, run_id: UUID) -> Iterator[RunHold | None]:
-    """Hold the run for this process, or yield ``None`` if another one has it."""
+def hold_run(
+    run_service: Any, database_url: str, run_id: UUID
+) -> Iterator[RunHold | None]:
+    """Hold the run for this process, or yield ``None`` if another one has it.
+
+    Until the hold ends, ``run_service`` changes the run's state only while it lasts.
+    """
     from psycopg.errors import LockNotAvailable
 
     connection = connect(database_url)
@@ -61,7 +66,11 @@ def hold_run(database_url: str, run_id: UUID) -> Iterator[RunHold | None]:
         except LockNotAvailable:
             yield None
         else:
-            yield RunHold(connection)
+            run_service.hold = RunHold(connection)
+            try:
+                yield run_service.hold
+            finally:
+                run_service.hold = None
     finally:
         connection.close()
 

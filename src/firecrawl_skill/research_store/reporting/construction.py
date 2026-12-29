@@ -155,6 +155,27 @@ class CommercialFallbackError(ReportServiceError):
     """Raised when a commercial provider is used without explicit permission."""
 
 
+def _stage_call(
+    run_id: UUID, record: dict[str, Any], semantic_stage: str | None = None
+) -> tuple[str, int, int]:
+    """Return the key, attempt and packet revision of a stage's current call."""
+    stage_name = str(record["stage_name"])
+    try:
+        attempt = int(record.get("attempts", 1))
+        revision = int(record.get("evidence_packet_revision", 0))
+    except (TypeError, ValueError):
+        attempt = revision = 0
+    if attempt < 1 or revision < 1:
+        raise ReportServiceError(
+            f"synthesis stage {stage_name} has invalid attempt authority"
+        )
+    name = semantic_stage or (
+        "citation" if stage_name == "citation_pass" else stage_name
+    )
+    base = f"{run_id}-r{revision}-{name}"
+    return base if attempt == 1 else f"{base}-attempt{attempt}", attempt, revision
+
+
 class LocalSynthesisService:
     """Bounded autonomous-local report synthesis service.
 
@@ -446,69 +467,46 @@ class LocalSynthesisService:
         *,
         semantic_stage: str | None = None,
     ) -> tuple[str, int, int]:
-        """Return one durable stage attempt identity and reconcile failed crash gaps."""
-        key_stage = semantic_stage or stage_name
-        semantic_call_stage = "claim_binding" if stage_name == "binding" else stage_name
+        """Return the key, attempt and packet revision for a stage's next call."""
         with uow_factory() as uow:
-            for _ in range(4):
-                record = uow.synthesis_stages.get_synthesis_stage(run_id, stage_name)
-                try:
-                    attempt = int(record.get("attempts", 1))
-                    durable_packet_revision = int(
-                        record.get("evidence_packet_revision", 0)
-                    )
-                except (TypeError, ValueError) as exc:
-                    raise ReportServiceError(
-                        f"synthesis stage {stage_name} has invalid attempt authority"
-                    ) from exc
-                if attempt < 1 or durable_packet_revision < 1:
-                    raise ReportServiceError(
-                        f"synthesis stage {stage_name} has invalid attempt authority"
-                    )
-                if durable_packet_revision != packet_revision:
-                    raise ReportServiceError(
-                        f"synthesis stage {stage_name} packet authority r"
-                        f"{durable_packet_revision} does not match active packet r"
-                        f"{packet_revision}"
-                    )
+            record = uow.synthesis_stages.get_synthesis_stage(run_id, stage_name)
+        key, attempt, revision = _stage_call(run_id, record, semantic_stage)
+        if revision != packet_revision:
+            raise ReportServiceError(
+                f"synthesis stage {stage_name} packet authority r{revision} does not "
+                f"match active packet r{packet_revision}"
+            )
+        return key, attempt, revision
 
-                base = f"{run_id}-r{durable_packet_revision}-{key_stage}"
-                key = base if attempt == 1 else f"{base}-attempt{attempt}"
+    def _close_interrupted_attempts(self, uow_factory: Any, run_id: UUID) -> None:
+        """Give each unfinished stage a fresh attempt if its last one was cut off.
+
+        The caller holds the run, so a call that is still open belongs to a process
+        that is gone. A saved reply whose stage was not marked is asked for again.
+        """
+        with uow_factory() as uow:
+            for record in uow.synthesis_stages.get_synthesis_stages(run_id):
+                stage_name = str(record["stage_name"])
+                if stage_name == "validation" or self._is_stage_completed(record):
+                    continue
+                key, attempt, _revision = _stage_call(run_id, record)
                 try:
-                    semantic_call = (
-                        uow.semantic_calls.get_semantic_call_by_idempotency_key(
-                            run_id, key
-                        )
+                    call = uow.semantic_calls.get_semantic_call_by_idempotency_key(
+                        run_id, key
                     )
                 except KeyError:
-                    return key, attempt, durable_packet_revision
-
-                if semantic_call.get("status") != "failed":
-                    return key, attempt, durable_packet_revision
-                if semantic_call.get("stage") != semantic_call_stage:
-                    raise ReportServiceError(
-                        f"synthesis stage {stage_name} retry identity belongs to "
-                        "another semantic stage"
-                    )
-
-                advanced = (
-                    uow.synthesis_stages.advance_failed_attempt_after_semantic_call(
-                        run_id,
-                        stage_name,
-                        expected_attempt=attempt,
-                        error=str(
-                            semantic_call.get("error")
-                            or record.get("error")
-                            or "semantic call failed before stage checkpoint"
-                        ),
-                    )
-                )
-                if advanced is not None:
                     continue
-
-        raise ReportServiceError(
-            f"synthesis stage {stage_name} attempt authority could not be reconciled"
-        )
+                interrupted = "interrupted before it finished"
+                if call["status"] == "running":
+                    uow.semantic_calls.finalize_semantic_call(
+                        run_id, call["id"], "cancelled", {}, interrupted
+                    )
+                uow.synthesis_stages.close_attempt(
+                    run_id,
+                    stage_name,
+                    expected_attempt=attempt,
+                    error=str(call.get("error") or interrupted),
+                )
 
     def _stage_semantic_idempotency_key(
         self,
@@ -899,6 +897,7 @@ class LocalSynthesisService:
             self._init_stages(
                 uow, run_id, packet_revision, model_name, prompt_version, 1
             )
+        self._close_interrupted_attempts(self.semantic.uow_factory, run_id)
         self._align_stage_packet_authority(
             self.semantic.uow_factory, run_id, packet_revision
         )
@@ -1435,15 +1434,12 @@ class LocalSynthesisService:
         # Cache miss or invalid — run the real LLM call.  Bind a retry to the
         # synthesis stage's durable attempt generation rather than reusing the
         # terminal semantic identity from a prior failed attempt.
-        try:
-            binding_key, binding_attempt, binding_packet_revision = (
-                self._stage_semantic_attempt_identity(
-                    uow_factory,
-                    run_id,
-                    packet_revision,
-                    "binding",
-                )
+        binding_key, binding_attempt, binding_packet_revision = (
+            self._stage_semantic_attempt_identity(
+                uow_factory, run_id, packet_revision, "binding"
             )
+        )
+        try:
             new_revision = self._binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=packet_revision,
@@ -1460,7 +1456,11 @@ class LocalSynthesisService:
             # would invalidate the winner while its model call is still running.
             raise
         except (RuntimeError, ValueError) as exc:
-            self._commit_stage_failure(uow_factory, run_id, "binding", str(exc))
+            # The answer may be late: another process may have moved on already.
+            with uow_factory() as uow:
+                uow.synthesis_stages.close_attempt(
+                    run_id, "binding", expected_attempt=binding_attempt, error=str(exc)
+                )
             raise ReportServiceError(f"binding stage failed: {exc}") from exc
 
         with uow_factory() as uow:
@@ -2311,42 +2311,3 @@ class LocalSynthesisService:
             else:
                 records = uow.synthesis_stages.get_synthesis_stages(run_id)
                 return records
-
-    def resume_failed_synthesis(
-        self,
-        run_id: UUID,
-        packet_revision: int,
-        model_name: str | None = None,
-        prompt_version: str = "synthesis-v1",
-        allow_commercial_fallback: bool = False,
-    ) -> dict[str, Any]:
-        """Resume synthesis from the last failed stage.
-
-        This is a thin wrapper around ``run_synthesis`` that exists to give
-        callers a clear, discoverable entry point for resumption.  The
-        underlying ``run_synthesis`` method already handles both initial runs
-        and resumption (skipping completed stages, retrying failed ones).
-
-        Args:
-            run_id: The research run ID.
-            packet_revision: The EvidencePacket revision.
-            model_name: The local model name.
-            prompt_version: Prompt template version.
-            allow_commercial_fallback: If True, allow commercial providers.
-
-        Returns:
-            Pipeline summary dict.
-        """
-        logger.info(
-            "resume_failed_synthesis called for run %s (rev %d); "
-            "delegating to run_synthesis",
-            run_id,
-            packet_revision,
-        )
-        return self.run_synthesis(
-            run_id=run_id,
-            packet_revision=packet_revision,
-            model_name=model_name,
-            prompt_version=prompt_version,
-            allow_commercial_fallback=allow_commercial_fallback,
-        )

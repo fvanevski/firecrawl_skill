@@ -28,7 +28,8 @@ Passages selected in the retained review stay in play after acquisition: the fin
 
 `fresearch` holds a run while it works on it (`run_hold.py`). A second `continue`
 waits up to 2 seconds, then changes nothing and returns `continue_automatic` with
-`action_kind` `wait`; `status` says the same.
+`action_kind` `wait`; `status` says the same. `frun synthesize` and `synthesis-run`
+take the same hold and stop with an error if another process has it.
 
 - **The holder is killed.** The hold is a PostgreSQL session lock, so it ends with the
   process and the next `continue` takes over at once. If the holder's machine vanished
@@ -90,6 +91,7 @@ the run's saved state and does what is left:
 | Reading pages | The saved page selection is the list of work. Pages with a finished attempt are skipped, whether they were stored or unreadable. |
 | Preparing evidence | It is prepared again from the start, until an `evidence.prepared` event says it is done for this lock. |
 | Waiting for the model | The interrupted call is closed as `cancelled` and asked again under a new key. |
+| Writing the report | Finished steps are kept. The interrupted step is asked again, even if its reply was saved but the step was not marked complete. |
 
 Everything about one page (its attempt, its text, its index jobs and its coverage
 events) is saved in one transaction, so a page is stored whole or not at all. Only

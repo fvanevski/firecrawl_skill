@@ -22,11 +22,11 @@ from firecrawl_skill.research_store.evidence_preparation_service import (
 def test_a_requirement_without_evidence_is_recorded_as_unmet(
     item_type: str, requirement: dict[str, Any]
 ) -> None:
-    recorded: list[tuple[Any, Any]] = []
+    recorded: list[tuple[Any, ...]] = []
     service: Any = object.__new__(EvidencePreparationService)
     service.coverage = SimpleNamespace(
         apply_event=lambda *_args, **event: recorded.append(
-            (event["item_id"], event["new_status"])
+            (event["item_id"], event["new_status"], event["payload"]["passage_ids"])
         ),
         apply_freshness_observed=lambda *_args, **_event: None,
     )
@@ -57,5 +57,5 @@ def test_a_requirement_without_evidence_is_recorded_as_unmet(
         corpus_passages={},
         **{name: wanted if kind == item_type else [] for kind, name in kinds.items()},
     )
-    assert recorded == [(item_id, "acquired")]
+    assert recorded == [(item_id, "acquired", [])]
     assert unresolved == ()

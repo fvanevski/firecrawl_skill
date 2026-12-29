@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+
 from types import SimpleNamespace
 from typing import cast
 from uuid import uuid4
@@ -15,6 +16,15 @@ from firecrawl_skill.research_store.curated_synthesis_service import (
     CuratedSynthesisService,
 )
 from firecrawl_skill.research_store.read_models import ExtractedAssetRecord
+
+
+@pytest.fixture(autouse=True)
+def _held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These services have no database, so there is nothing to hold."""
+    monkeypatch.setattr(
+        "firecrawl_skill.research_store.curated_synthesis_service.hold_run",
+        lambda *_args: nullcontext(object()),
+    )
 
 
 class _RunService:
@@ -84,6 +94,7 @@ def _service(*, execution_mode: str = "autonomous_local"):
         generative_url="http://127.0.0.1:8002/v1",
         generative_model="chat",
         generative_api_key="",
+        database_url="",
     )
     coverage = cast(
         CompleteCoverageService,

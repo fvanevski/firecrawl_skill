@@ -1,6 +1,8 @@
 """Evidence that is not recent enough: detection, recovery and reporting."""
 
 from __future__ import annotations
+
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from uuid import uuid4
 import pytest
@@ -56,6 +58,15 @@ from firecrawl_skill.research_store.research_controller_contract import (
 
 
 CLOCK = datetime(2026, 8, 23, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These services have no database, so there is nothing to hold."""
+    monkeypatch.setattr(
+        "firecrawl_skill.research_store.curated_synthesis_service.hold_run",
+        lambda *_args: nullcontext(object()),
+    )
 
 
 def _publication_spec():
@@ -841,7 +852,7 @@ def _service_curated_temporal_boundary(
         execution_mode="operator_led",
     )
     service = CuratedSynthesisService(
-        config=SimpleNamespace(generative_model=""),
+        config=SimpleNamespace(generative_model="", database_url=""),
         run_service=SimpleNamespace(uow_factory=lambda: None),
         promotion_service=SimpleNamespace(
             get_active_seal=lambda run_id: SimpleNamespace(

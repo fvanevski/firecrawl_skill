@@ -632,7 +632,7 @@ class TestCitationStageAcceptance:
             mock_result.semantic_call_id = str(uuid4())
             mock_result.artifact_ids = [str(uuid4())]
             mock_call.return_value = mock_result
-            summary = service.resume_failed_synthesis(
+            summary = service.run_synthesis(
                 run_id=run_id,
                 packet_revision=1,
                 model_name="test-model",
@@ -799,6 +799,7 @@ def test_failed_semantic_attempt_reconciles_after_interrupted_stage_checkpoint(
         )
 
     service: Any = object.__new__(LocalSynthesisService)
+    service._close_interrupted_attempts(uow_factory, run_id)
     retry_key = service._stage_semantic_idempotency_key(uow_factory, run_id, 4, "draft")
 
     assert retry_key == f"{run_id}-r4-draft-attempt3"
@@ -1404,7 +1405,7 @@ def test_citation_failure_commits_failed_state_through_transaction_boundary():
         mock_result.artifact_ids = []
         mock_call.return_value = mock_result
 
-        summary = service.resume_failed_synthesis(
+        summary = service.run_synthesis(
             run_id=run_id,
             packet_revision=1,
             model_name="test-model",

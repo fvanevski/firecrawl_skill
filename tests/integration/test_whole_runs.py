@@ -150,6 +150,14 @@ class World:
             if field in schema:
                 self.seen(step.__name__.strip("_"))
                 return step(prompt)
+        for field, write in (
+            ("outline_sections", self._outline),
+            ("report_sections", self._draft),
+            ("validation_results", self._citations),
+        ):
+            if field in schema:
+                self.seen(write.__name__.strip("_"))
+                return write(prompt, schema)
         raise AssertionError(f"unexpected model step: {sorted(schema)}")
 
     def _intent(self, _prompt: str) -> dict[str, Any]:
@@ -255,6 +263,57 @@ class World:
                 }
             )
         return {"claims": claims}
+
+    @staticmethod
+    def _report(name: str, schema: dict[str, Any], sections: str, **section: Any):
+        return {
+            "schema_version": name,
+            "run_id": schema["run_id"]["enum"][0],
+            "evidence_packet_revision": schema["evidence_packet_revision"]["enum"][0],
+            sections: [{"section_id": "findings", "title": "Findings", **section}],
+            "unsupported_claims": [],
+        }
+
+    def _outline(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        packet = _json_after(prompt)
+        cited = {b["claim_id"]: b["passage_ids"] for b in packet["bindings"]}
+        claims = [
+            {
+                "claim_id": claim["claim_id"],
+                "statement": claim["statement"],
+                "section_role": "primary",
+                "required_passage_ids": cited[claim["claim_id"]],
+            }
+            for claim in packet["claims"]
+        ]
+        return self._report(
+            "synthesis-outline-v1", schema, "outline_sections", claims=claims
+        )
+
+    def _draft(self, _prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        section = schema["report_sections"]["items"]["properties"]
+        references = [
+            {
+                "claim_id": choice["properties"]["claim_id"]["const"],
+                "passage_ids": choice["properties"]["passage_ids"]["items"]["enum"],
+                "relationship": choice["properties"]["relationship"]["const"],
+            }
+            for choice in section["claim_references"]["items"]["oneOf"]
+        ]
+        body = " ".join(self.answers.values())
+        report = self._report(
+            "synthesis-draft-v1",
+            schema,
+            "report_sections",
+            body=body,
+            claim_references=references,
+        )
+        return {**report, "limitations": []}
+
+    @staticmethod
+    def _citations(_prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        count = schema["validation_results"]["minItems"]
+        return {"validation_results": [{"status": "valid", "issue": ""}] * count}
 
     def _bindings(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
@@ -384,9 +443,11 @@ class Lab:
         )
         assert built.returncode == 0, built.stdout + built.stderr
 
-    def start(self, *args: str, **env: str) -> subprocess.Popen[str]:
+    def start(
+        self, *args: str, script: str = "fresearch", **env: str
+    ) -> subprocess.Popen[str]:
         return subprocess.Popen(
-            [str(REPO / "scripts/fresearch"), *args],
+            [str(REPO / "scripts" / script), *args],
             env={**self.env, **env},
             cwd=REPO,
             stdin=subprocess.DEVNULL,
@@ -423,7 +484,11 @@ class Lab:
         return rows[0][0] if rows else ""
 
     def kill_before_write(
-        self, process_args: list[str], table: str, when: str = "true"
+        self,
+        process_args: list[str],
+        table: str,
+        when: str = "true",
+        write: str = "INSERT",
     ) -> str:
         """Kill a run as it writes the first matching row, before it commits."""
         with connect(self.dsn) as control:
@@ -434,7 +499,7 @@ class Lab:
                 "$$BEGIN PERFORM pg_advisory_xact_lock(1); RETURN NEW; END$$"
             )
             control.execute(
-                f"CREATE TRIGGER hold BEFORE INSERT ON {table} FOR EACH ROW "
+                f"CREATE TRIGGER hold BEFORE {write} ON {table} FOR EACH ROW "
                 f"WHEN ({when}) EXECUTE FUNCTION hold()"
             )
             process = self.start(*process_args)
@@ -605,6 +670,117 @@ def test_a_run_killed_in_its_second_round_can_be_continued(
     run_id = run.kill(run.start("run", QUESTION))
     _assert_completed(run.run("continue", run_id), world, ANSWER)
     assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
+
+
+WITH_REPORT = ["run", "--delivery-mode", "self_synthesized", BOTH]
+
+
+def _assert_reported(run: Any, result: dict[str, Any]) -> None:
+    _assert_completed(result, run.world, ANSWER, SECOND_ANSWER)
+    calls = run.sql(
+        "SELECT stage, count(*) FROM semantic_calls WHERE status = 'complete' "
+        "AND stage IN ('outline', 'draft', 'citation_pass') GROUP BY stage"
+    )
+    assert len(calls) == 3, calls
+    assert not run.sql("SELECT 1 FROM semantic_calls WHERE status = 'running'")
+
+
+@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
+def test_a_run_killed_while_asking_for_its_report_can_be_continued(
+    lab: Any, step: str
+) -> None:
+    run = lab(_two_questions())
+    run.world.stop_at(step)
+    run_id = run.kill(run.start(*WITH_REPORT))
+    _assert_reported(run, run.run("continue", run_id))
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["saving", "saved"])
+@pytest.mark.parametrize("step", ["outline", "draft", "citation_pass"])
+def test_a_run_killed_while_saving_its_report_can_be_continued(
+    lab: Any, step: str, saved: bool
+) -> None:
+    run = lab(_two_questions())
+    name = f"synthesis-{step.replace('_', '-')}-v1"
+    run_id = (
+        run.kill_before_write(
+            WITH_REPORT,
+            "synthesis_stages",
+            f"NEW.stage_name = '{step}' AND NEW.stage_status = 'completed'",
+            "UPDATE",
+        )
+        if saved
+        else run.kill_before_write(
+            WITH_REPORT, "semantic_artifacts", f"NEW.schema_name = '{name}'"
+        )
+    )
+    _assert_reported(run, run.run("continue", run_id))
+
+
+@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
+def test_a_curated_report_killed_while_being_written_can_be_continued(
+    lab: Any, step: str
+) -> None:
+    run = lab(_two_questions())
+    run_id = run.run("run", "--curated", BOTH)["run_id"]
+
+    def frun(command: str, *args: str) -> tuple[int, str]:
+        process = run.start(command, run_id, *args, script="frun")
+        out, err = process.communicate(timeout=RUN_SECONDS)
+        return process.returncode, out + err
+
+    assert frun("seal-acquisition")[0] == 0
+    run.world.stop_at(step)
+    run.kill(run.start("synthesize", run_id, script="frun"))
+    # Another process works on it: the second one is told so and changes nothing.
+    run.world.stop_at(step)
+    process = run.start("synthesize", run_id, script="frun")
+    assert run.world.wait_until_stopped()
+    code, said = frun("synthesize")
+    assert code != 0
+    assert "another process is already working" in said
+    run.world.release()
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    assert process.returncode == 0, out + err
+    code, said = frun("finish", "--outcome", "satisfied")
+    assert code == 0, said
+    assert run.sql("SELECT state FROM research_runs") == [("completed",)]
+
+
+@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
+def test_a_process_that_lost_its_hold_cannot_harm_the_report(
+    lab: Any, step: str
+) -> None:
+    run = lab(_two_questions())
+    run.world.stop_at(step)
+    first = run.start(*WITH_REPORT)
+    assert run.world.wait_until_stopped()
+    _drop_hold(run)
+    second = run.start("continue", run.run_id())
+    # The first process gets its answer while the second is asking the same thing.
+    run.world.pause_next(step)
+    late = run.finish(first)
+    assert run.sql(
+        "SELECT count(*) FROM synthesis_stages WHERE stage_status = 'running'"
+    ) == [(1,)], late
+    run.world.release()
+    _assert_reported(run, run.finish(second))
+    _assert_told_to_wait(late)
+
+
+@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
+def test_a_late_answer_cannot_undo_a_finished_report(lab: Any, step: str) -> None:
+    run = lab(_two_questions())
+    run.world.stop_at(step)
+    first = run.start(*WITH_REPORT)
+    assert run.world.wait_until_stopped()
+    _drop_hold(run)
+    _assert_reported(run, run.run("continue", run.run_id()))
+    query = "SELECT stage_name, stage_status, attempts FROM synthesis_stages ORDER BY 1"
+    stages = run.sql(query)
+    run.world.release()
+    _assert_reported(run, run.finish(first))
+    assert run.sql(query) == stages
 
 
 def test_a_run_killed_again_while_being_continued_can_still_finish(lab: Any) -> None:
