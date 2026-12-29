@@ -37,6 +37,11 @@ five times over about half a minute, then marks it `dead`. After a longer outage
 `research-db index-build --current-config --all` to queue the dead jobs again; until
 then those pages are missing from vector search.
 
+Each evidence step judges every question and requirement on the pages its own packet
+cites. A source, exact-source or date requirement met in an earlier round is withdrawn
+if the pages that met it are no longer cited. The run then searches again or ends
+`partial`.
+
 `research-db integrity` reports unfinished work as `index_work_pending`, and
 `index-reconcile <run>` compares Qdrant with the locked set.
 

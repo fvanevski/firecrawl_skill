@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 from typing import Any
 from uuid import UUID
 
@@ -295,7 +294,6 @@ def run_resume(
             "_max_adaptive_cycles": max_cycles,
         }
     )
-    ctx.setdefault(ContextKeys.WALL_CLOCK_START, time.monotonic())
     state, revision = orchestrator._refresh(run_id)
     counts = state_port.counts(run_id)
     ctx.setdefault(ContextKeys.WAVE_COUNT, counts.waves)

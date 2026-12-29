@@ -1,35 +1,4 @@
-"""Integration tests for terminal-decision authority in orchestration.
-
-These tests verify the fix for issue #133 — terminal-decision persistence
-failures must propagate through orchestration rather than being swallowed.
-
-Key scenarios:
-
-1. Historical failure: before the fix, ``_evaluate_terminal_decision``
-   caught ``TerminalDecisionError`` in a broad ``except Exception`` and
-   returned ``None``, allowing the orchestration loop to continue as if
-   no terminal decision was reached.
-
-2. Blocking: ``TerminalDecisionError`` must propagate to the orchestration
-   caller and prevent the lifecycle transition.
-
-3. No committed context: a failed persistence attempt must not leave a
-   terminal outcome in ``_terminal_outcome``.
-
-4. Retry after recovery: a successful retry persists exactly one decision
-   and completes the intended transition.
-
-5. Duplicate idempotency: a duplicate idempotency key is handled correctly
-   without creating two decisions.
-
-6. Policy evaluation failure: ``TerminalDecisionPolicyError`` is non-fatal
-   and falls back to budget check.
-
-7. End-to-end: the full orchestrator call path with a failing service.
-
-8. Atomic commit: ``commit_terminal_decision`` executes both the INSERT
-   and lifecycle transition in a single PostgreSQL transaction.
-"""
+"""A terminal decision and its state change are saved together or not at all."""
 
 from __future__ import annotations
 

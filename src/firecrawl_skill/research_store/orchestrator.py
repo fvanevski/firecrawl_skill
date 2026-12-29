@@ -31,7 +31,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from firecrawl_skill.research_domain import load_model, serialize_model
-from firecrawl_skill.research_domain.models import ResearchSpec, TerminalDecisionOutcome
+from firecrawl_skill.research_domain.models import ResearchSpec
 from firecrawl_skill.research_store.acquisition.ports import AcquisitionExecutor
 
 from .assessment.coverage import CoverageService
@@ -594,24 +594,7 @@ class CoverageReviewStage:
         decision_type, reason = _coverage_decision(
             overall_status,
             budget_exhausted=context.get("_budget_exhausted", False),
-            no_progress=context.get("_no_progress", False),
         )
-        terminal_outcome = context.get("_terminal_outcome")
-        if terminal_outcome:
-            if terminal_outcome == TerminalDecisionOutcome.SUFFICIENT.value:
-                decision_type = STRATEGY_DECISION_SYNTHESIZE
-                reason = context.get("_terminal_reason", "sufficient coverage")
-            elif terminal_outcome == TerminalDecisionOutcome.FAILED.value:
-                decision_type = STRATEGY_DECISION_FAIL
-                reason = context.get("_terminal_reason", "no-progress or loop detected")
-            elif terminal_outcome in (
-                TerminalDecisionOutcome.PARTIAL.value,
-                TerminalDecisionOutcome.BLOCKED.value,
-            ):
-                decision_type = STRATEGY_DECISION_PARTIAL
-                reason = context.get(
-                    "_terminal_reason", "partial coverage or blocked requirement"
-                )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):
             if state_name == "failed":

@@ -162,7 +162,7 @@ class _AssetPromotionSealMixin:
         reason_code: str,
         reason: str,
     ) -> AssetMembershipSeal:
-        """Explicitly reopen membership and invalidate its active checkpoint."""
+        """Reopen membership so that pages can be added."""
         self._require_text(actor_type, "actor_type")
         self._require_text(policy_version, "policy_version")
         self._require_text(reason_code, "reason_code")

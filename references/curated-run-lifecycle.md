@@ -292,7 +292,7 @@ globally satisfy another requirement.
 
 ## Terminal completion guard
 
-`frun finish --outcome satisfied` remains the independent checkpoint-guarded
+`frun finish --outcome satisfied` remains the independent guarded
 terminal boundary. Inside the same UoW/run lock used for terminal commit it
 revalidates existing completion provenance and then temporal obligations.
 

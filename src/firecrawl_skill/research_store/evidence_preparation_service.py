@@ -1289,7 +1289,21 @@ class EvidencePreparationService:
         freshness_requirements: list[dict[str, Any]],
         corpus_passages: dict[UUID, dict[str, Any]],
     ) -> tuple[UUID, ...]:
-        """Record what the evidence settled and return the items it did not."""
+        """Record what the evidence settled and return the questions it did not.
+
+        Every item is judged on this packet alone. What an earlier round met is
+        withdrawn if its evidence is no longer cited.
+        """
+
+        def unmet(item_id: UUID, gap: str) -> None:
+            self.coverage.apply_event(
+                run_id,
+                "item_status_changed",
+                item_id=item_id,
+                new_status="acquired",
+                payload={"confidence": 0.0, "remaining_gap": gap},
+                idempotency_key=f"unanswered:{run_id}:{item_id}:{coverage_revision}",
+            )
 
         gaps = dict(gaps)
         bindings: dict[UUID, list[Any]] = {}
@@ -1365,14 +1379,7 @@ class EvidencePreparationService:
             )
 
         for unresolved_id, gap in gaps.items():
-            self.coverage.apply_event(
-                run_id,
-                "item_status_changed",
-                item_id=UUID(unresolved_id),
-                new_status="acquired",
-                payload={"confidence": 0.0, "remaining_gap": gap},
-                idempotency_key=f"unanswered:{run_id}:{unresolved_id}:{coverage_revision}",
-            )
+            unmet(UUID(unresolved_id), gap)
 
         for item in coverage_items:
             if item.get("item_type") != "source_requirement":
@@ -1397,6 +1404,12 @@ class EvidencePreparationService:
                 required_class not in authority_classes
                 or len(supported_sources) < minimum_count
             ):
+                unmet(
+                    item_id,
+                    f"the answer cites no {required_class}"
+                    if required_class not in authority_classes
+                    else f"the answer cites fewer than {minimum_count} sources",
+                )
                 continue
             self.coverage.apply_event(
                 run_id,
@@ -1445,6 +1458,7 @@ class EvidencePreparationService:
                 and passage.candidate_id in candidate_ids
             ]
             if not selected:
+                unmet(item_id, "the required source is not cited")
                 continue
             self.coverage.apply_event(
                 run_id,
@@ -1527,6 +1541,7 @@ class EvidencePreparationService:
                 ),
             )
             if not qualifying:
+                unmet(item_id, f"no cited page is shown to be under {max_age} days old")
                 continue
             snapshots = {
                 passages[passage_id].snapshot_id

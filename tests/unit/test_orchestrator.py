@@ -501,11 +501,6 @@ class TestCoverageDecision(unittest.TestCase):
         self.assertEqual(action, STRATEGY_DECISION_PARTIAL)
         self.assertEqual(reason, "budget_exhausted_insufficient")
 
-    def test_no_progress_yields_failed(self):
-        action, reason = _coverage_decision("insufficient", no_progress=True)
-        self.assertEqual(action, STRATEGY_DECISION_FAIL)
-        self.assertEqual(reason, "no_progress")
-
     def test_unknown_status_yields_search(self):
         action, reason = _coverage_decision("unassessed")
         self.assertEqual(action, STRATEGY_DECISION_SEARCH)
@@ -1285,17 +1280,13 @@ class TestOrchestratorBudgetExhaustion(unittest.TestCase):
 
     def test_coverage_decision_budget_exhausted_insufficient(self):
         """Test that _coverage_decision returns PARTIAL when budget exhausted + insufficient."""
-        action, reason = _coverage_decision(
-            "insufficient", budget_exhausted=True, no_progress=False
-        )
+        action, reason = _coverage_decision("insufficient", budget_exhausted=True)
         self.assertEqual(action, STRATEGY_DECISION_PARTIAL)
         self.assertEqual(reason, "budget_exhausted_insufficient")
 
     def test_coverage_decision_budget_exhausted_sufficient(self):
         """Test that _coverage_decision returns SYNTHESIZE when budget exhausted + sufficient."""
-        action, reason = _coverage_decision(
-            "sufficient", budget_exhausted=True, no_progress=False
-        )
+        action, reason = _coverage_decision("sufficient", budget_exhausted=True)
         self.assertEqual(action, STRATEGY_DECISION_SYNTHESIZE)
         self.assertEqual(reason, "budget_exhausted_sufficient")
 

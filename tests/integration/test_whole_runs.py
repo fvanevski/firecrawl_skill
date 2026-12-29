@@ -69,6 +69,7 @@ class World:
         self.pages = {url: text for found in rounds for url, text in found.items()}
         self.events: Counter[str] = Counter()
         self.bad_plans = 0
+        self.official_rounds = 99
         self.firecrawl_down = False
         self.unreadable: set[str] = set()
         self._lock = threading.Lock()
@@ -229,6 +230,8 @@ class World:
     def _claims(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
         classes = [need["source_class"] for need in payload["required_source_classes"]]
+        if self.events["planned round"] > self.official_rounds:
+            classes = []
         claims = []
         for item in payload["coverage_items"]:
             answer = self.answers.get(item.get("text", ""), "")
@@ -549,6 +552,7 @@ def test_a_killed_run_can_be_continued(lab: Any, event: str, count: int) -> None
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
     # Only a page that was being read when the run died may be read again.
     assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
+    assert world.events["search"] <= 2 + (event == "search"), world.events
 
 
 @pytest.mark.parametrize(
@@ -642,6 +646,27 @@ def test_a_run_that_finds_no_answer_does_not_claim_to_be_complete(lab: Any) -> N
     assert ANSWER not in _statements(result)
 
 
+def test_a_source_requirement_is_judged_on_the_final_evidence(lab: Any) -> None:
+    world = World(
+        {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER},
+        [_pages("docs", ANSWER), _pages("late", SECOND_ANSWER)],
+    )
+    # The first page counts as an official source, but not in the later rounds.
+    world.official_rounds = 1
+    run = lab(world)
+    result = run.run("run", BOTH)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
+    assert world.events["claims"] > 1
+    statuses = run.sql(
+        "SELECT new_status FROM coverage_events WHERE new_status IS NOT NULL AND "
+        "item_id IN (SELECT item_id FROM coverage_events WHERE event_type = "
+        "'item_created' AND item_type = 'source_requirement') ORDER BY coverage_revision"
+    )
+    assert ("satisfied",) in statuses
+    assert statuses[-1] == ("acquired",)
+
+
 @pytest.mark.parametrize("state", ["extracting", "indexing"])
 def test_a_killed_run_with_an_unreadable_page_can_be_continued(
     lab: Any, state: str
@@ -703,17 +728,37 @@ def _drop_hold(run: Lab) -> None:
         "SELECT pg_terminate_backend(pid) FROM pg_locks JOIN pg_database d "
         "ON d.oid = database WHERE locktype = 'advisory' AND granted "
         "AND datname = current_database() AND pid IN (SELECT pid FROM "
-        "pg_stat_activity WHERE query LIKE '%research-run:%' AND state = 'idle')"
+        "pg_stat_activity WHERE state = 'idle')"
     )
     assert dropped == [(True,)]
 
 
-@pytest.mark.parametrize("second_is_at", ["finished", "claims"])
+@pytest.mark.parametrize("event", ["search", "claims", "bindings"])
+def test_a_process_that_lost_its_hold_cannot_finish_the_run(
+    lab: Any, event: str
+) -> None:
+    world = _two_questions()
+    run = lab(world)
+    world.stop_at(event)
+    process = run.start("run", BOTH)
+    assert world.wait_until_stopped()
+    state = run.sql("SELECT state, lifecycle_revision FROM research_runs")
+    _drop_hold(run)
+    world.release()
+    _assert_told_to_wait(run.finish(process))
+    assert run.sql("SELECT state, lifecycle_revision FROM research_runs") == state
+    _assert_completed(run.run("continue", run.run_id()), world, ANSWER, SECOND_ANSWER)
+
+
+@pytest.mark.parametrize(
+    ("first_is_at", "second_is_at"),
+    [("search", "finished"), ("search", "claims"), ("claims", "finished")],
+)
 def test_a_process_that_lost_its_hold_cannot_harm_the_run(
-    lab: Any, second_is_at: str
+    lab: Any, first_is_at: str, second_is_at: str
 ) -> None:
     world, run, run_id = _killed_in_search(lab)
-    world.stop_at("search")
+    world.stop_at(first_is_at)
     first = run.start("continue", run_id)
     assert world.wait_until_stopped()
     _drop_hold(run)
@@ -748,9 +793,10 @@ def test_an_outside_change_does_not_fail_the_run(lab: Any) -> None:
     assert run.sql("SELECT state FROM research_runs") != [("failed",)]
 
 
-def test_a_run_ended_by_someone_else_stays_ended(lab: Any) -> None:
+@pytest.mark.parametrize("event", ["search", "claims", "bindings"])
+def test_a_run_ended_by_someone_else_stays_ended(lab: Any, event: str) -> None:
     world, run, run_id = _killed_in_search(lab)
-    world.stop_at("search")
+    world.stop_at(event)
     process = run.start("continue", run_id)
     assert world.wait_until_stopped()
     ended = subprocess.run(

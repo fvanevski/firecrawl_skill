@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -92,6 +93,8 @@ from .smart_orchestrator import (
     load_planning_bundle,
 )
 from .smart_search_application import initialize_planning_bundle
+
+logger = logging.getLogger(__name__)
 
 _CONTROLLER_POLICY_EVENT = "controller.policy_recorded"
 _PLANNING_OPERATION = "fresearch_planning"
@@ -449,6 +452,13 @@ class ResearchWorkflowController:
                 action_kind="inspect_blocker",
                 diagnostics=[str(exc)],
             )
+        except Exception as exc:
+            # The database refuses to add to a run that someone else has ended.
+            latest = self.run_service.status(external_id=external_id)
+            if latest.state not in TERMINAL_STATES:
+                raise
+            logger.warning("the run ended while this process worked on it: %s", exc)
+            return self.result(external_id)
 
     def status(self, external_id: str) -> WorkflowDirective:
         external_id = validate_public_run_id(external_id)
