@@ -41,7 +41,7 @@ orchestrator subclass -> build(...) production factory
 | `fscrape` production construction | `research_store.composition.build_fscrape_service` |
 | policy-complete `fsearch` construction | `research_store.composition.build_fsearch_service` / `build_policy_fsearch_service` |
 | inspection production construction | `research_store.composition.build_inspection_service` |
-| fresh/resumable production orchestration | `research_store.composition` |
+| the orchestrator every run uses, new or interrupted | `research_store.composition.build_production_resumable_orchestrator` |
 | generic orchestrator assembly | `research_store.composition.build_orchestrator_instance` |
 | bounded extraction adapter leaf | `research_store.production_topology` |
 | direct-scrape application/persistence policy | `research_store.acquisition.direct_scrape_application` |
@@ -56,11 +56,11 @@ root.
 
 ### Orchestration
 
-`ResearchOrchestrator` and
-`ProvenanceResumableResearchOrchestrator` do **not** expose config-driven
-`build(...)` classmethods. The root constructs run/coverage/strategy/acquisition,
-corpus/extraction/evidence, terminal, and stage dependencies and passes them to
-the application object.
+`ResearchOrchestrator` holds the stages and `ResumableResearchOrchestrator` drives
+them; there is no separate path for new runs. Neither exposes a config-driven
+`build(...)` classmethod. The root constructs run/coverage/strategy/acquisition,
+corpus/extraction/evidence and stage dependencies and passes them to the
+application object.
 
 This supersedes the earlier Phase-5 compromise where historical orchestrator
 builders imported `production_topology` themselves. The leaf remains valid, but
@@ -132,7 +132,7 @@ persistence/workflow calls and require the canonical eight-field
 - enumerated application/service modules have no static or function-local import
   of `composition`;
 - root-owned production builder names occur only in `composition.py`;
-- the three orchestrator application classes expose no `build` factory;
+- the orchestrator application classes expose no `build` factory;
 - `production_topology.py` remains a narrow leaf;
 - the root remains wiring-only.
 

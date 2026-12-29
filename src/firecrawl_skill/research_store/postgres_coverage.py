@@ -8,6 +8,27 @@ from typing import Any
 from .postgres_research import _lock_workflow_run
 
 
+_EVENT_KEYS = (
+    "id",
+    "run_id",
+    "coverage_revision",
+    "prior_coverage_revision",
+    "event_type",
+    "item_id",
+    "item_type",
+    "subject_id",
+    "new_status",
+    "previous_status",
+    "new_freshness_status",
+    "previous_freshness_status",
+    "source_event_id",
+    "source_invocation_id",
+    "payload",
+    "idempotency_key",
+    "created_at",
+)
+
+
 class PostgresCoverageRepository:
     """Coverage event/snapshot persistence on the exact containing UoW connection."""
 
@@ -91,7 +112,7 @@ class PostgresCoverageRepository:
         with self.__connection.cursor() as cur:
             _lock_workflow_run(cur, run_id)
             cur.execute(
-                """SELECT id, coverage_revision, prior_coverage_revision,
+                """SELECT id, run_id, coverage_revision, prior_coverage_revision,
                     event_type, item_id, item_type, subject_id,
                     new_status, previous_status,
                     new_freshness_status, previous_freshness_status,
@@ -103,25 +124,7 @@ class PostgresCoverageRepository:
             )
             existing = cur.fetchone()
             if existing:
-                keys = (
-                    "id",
-                    "coverage_revision",
-                    "prior_coverage_revision",
-                    "event_type",
-                    "item_id",
-                    "item_type",
-                    "subject_id",
-                    "new_status",
-                    "previous_status",
-                    "new_freshness_status",
-                    "previous_freshness_status",
-                    "source_event_id",
-                    "source_invocation_id",
-                    "payload",
-                    "idempotency_key",
-                    "created_at",
-                )
-                return dict(zip(keys, existing))
+                return dict(zip(_EVENT_KEYS, existing))
             cur.execute(
                 "SELECT current_coverage_revision FROM research_runs WHERE id=%s",
                 (run_id,),
@@ -180,26 +183,7 @@ class PostgresCoverageRepository:
                     idempotency_key,
                 ),
             )
-            keys = (
-                "id",
-                "run_id",
-                "coverage_revision",
-                "prior_coverage_revision",
-                "event_type",
-                "item_id",
-                "item_type",
-                "subject_id",
-                "new_status",
-                "previous_status",
-                "new_freshness_status",
-                "previous_freshness_status",
-                "source_event_id",
-                "source_invocation_id",
-                "payload",
-                "idempotency_key",
-                "created_at",
-            )
-            result = dict(zip(keys, cur.fetchone()))
+            result = dict(zip(_EVENT_KEYS, cur.fetchone()))
             cur.execute(
                 "UPDATE research_runs SET current_coverage_revision=%s WHERE id=%s",
                 (new_revision, run_id),

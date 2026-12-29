@@ -543,6 +543,19 @@ class PostgresSearchAcquisitionRepository:
             raise ValueError(f"search response {response_id} not found")
         return self._search_response_mapping(row)
 
+    def queries_before_this_round(self, run_id) -> list[str]:
+        """Return the searches made before the run last started searching."""
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT query_text FROM search_responses
+                    WHERE run_id=%s AND created_at < COALESCE((
+                      SELECT max(created_at) FROM research_run_transitions
+                       WHERE run_id=%s AND next_state='acquiring'),'infinity')
+                    ORDER BY created_at,id""",
+                (run_id, run_id),
+            )
+            return [row[0] for row in cur.fetchall()]
+
     def list_search_responses(
         self, run_id, *, plan_id=None, plan_query_id=None, status=None
     ):

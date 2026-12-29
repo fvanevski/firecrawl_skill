@@ -547,6 +547,8 @@ def test_orchestrator_propagates_supplier_to_semantic_stages():
         corpus_service=object(),
         evidence_service=object(),
         orchestrator_config=OrchestratorConfig(host_artifact_supplier=supplier),
+        acquisition_stage_cls=lambda *_args, **_kwargs: object(),
+        extraction_stage_cls=lambda *_args, **_kwargs: object(),
     )
 
     assert orchestrator._evidence_preparation.host_artifact_supplier is supplier

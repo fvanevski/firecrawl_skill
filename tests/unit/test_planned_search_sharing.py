@@ -33,13 +33,10 @@ from firecrawl_skill.research_store.stages import StageOutcome
 class _Uow:
     def __init__(self, service: _RunService) -> None:
         self.search_responses = SimpleNamespace(
-            list_search_responses=lambda _run: [
-                {"query_text": text} for text in service.executed
-            ]
+            queries_before_this_round=lambda _run: list(service.executed)
         )
         attempts = [
-            {"exit_status": "succeeded" if index < service.succeeded else "failed"}
-            for index in range(service.attempted)
+            {"candidate_id": page, "exit_status": "succeeded"} for page in service.read
         ]
         self.extraction_attempts = SimpleNamespace(
             count_for_run=lambda _run: len(attempts),
@@ -57,8 +54,7 @@ class _Uow:
 class _RunService:
     def __init__(self) -> None:
         self.executed: list[str] = []
-        self.attempted = 0
-        self.succeeded = 0
+        self.read: list[UUID] = []
 
     def uow_factory(self) -> _Uow:
         return _Uow(self)
@@ -108,14 +104,16 @@ class _Search(DeterministicPlannedTemporalAcquisitionService):
 class _Policy:
     def __init__(self) -> None:
         self.rankings: list[dict[str, Any]] = []
+        self.selected: list[UUID] = []
 
-    def accepted_pre_extraction_replay(self, *_: Any) -> None:
+    def settled_selection(self, *_: Any) -> None:
         return None
 
     def evaluate_pre_extraction(
-        self, _run: UUID, _inv: Any, rankings: Any, *_: Any, **__: Any
+        self, _run: UUID, _inv: Any, rankings: Any, selected: Any, *_: Any, **__: Any
     ) -> Any:
         self.rankings = rankings
+        self.selected = list(selected)
         return SimpleNamespace(
             check_id=uuid4(),
             content_sha256="f" * 64,
@@ -172,6 +170,9 @@ class _Run:
             ],
         }
         self.service = _RunService()
+        self.urls = {
+            uuid5(NAMESPACE_URL, url): url for found in urls.values() for url in found
+        }
         self.search = _Search(urls)
         self.policy = _Policy()
         self.stage = DeterministicPlannedAcquisitionStage(
@@ -184,6 +185,7 @@ class _Run:
         )
 
     def round(self) -> list[str]:
+        self.policy.selected = []
         result = self.stage.execute(
             uuid4(),
             run_revision=3,
@@ -192,12 +194,11 @@ class _Run:
             context=self.context,
         )
         assert result.outcome is StageOutcome.CONTINUE
-        return [item["requested_url"] for item in self.context["raw_ingest_requests"]]
+        return [self.urls[page] for page in self.policy.selected]
 
-    def finish_reading(self, count: int) -> None:
+    def finish_reading(self) -> None:
         self.service.executed = list(self.search.calls)
-        self.service.attempted += count
-        self.service.succeeded += count
+        self.service.read += self.policy.selected
 
     def follow_up(self, *queries: str) -> None:
         self.context["authorized_queries"] = [
@@ -230,8 +231,6 @@ def test_a_page_found_by_two_searches_is_read_once_for_both_questions() -> None:
 
     assert urls.count(shared) == 1
     assert len(urls) == 3
-    targets = run.context["candidate_coverage_items"][str(uuid5(NAMESPACE_URL, shared))]
-    assert set(targets) == set(run.items)
     row = next(
         row
         for row in run.policy.rankings
@@ -248,7 +247,7 @@ def test_a_follow_up_can_still_search_after_the_planned_pages_were_read() -> Non
     )
     read = run.round()
     assert len(read) == 7
-    run.finish_reading(len(read))
+    run.finish_reading()
     run.follow_up("missing")
 
     urls = run.round()
@@ -257,6 +256,20 @@ def test_a_follow_up_can_still_search_after_the_planned_pages_were_read() -> Non
     assert len(urls) == 3
     assert not set(urls) & set(read)
     assert run.context["extraction_attempt_count"] == 10
+
+
+def test_only_one_follow_up_runs_when_one_search_is_left() -> None:
+    run = _Run(
+        {name: _pages(name) for name in ("port", "databases", "first", "second")},
+        ["port", "databases"],
+    )
+    run.round()
+    run.finish_reading()
+    run.follow_up("first", "second")
+
+    run.round()
+
+    assert run.search.calls == ["port", "databases", "first"]
 
 
 def test_nothing_is_held_back_when_no_follow_up_search_is_left() -> None:
@@ -273,7 +286,7 @@ def test_follow_ups_never_read_past_the_successful_page_limit() -> None:
         max_successful_extractions=6,
     )
     read = run.round()
-    run.finish_reading(len(read))
+    run.finish_reading()
     run.follow_up("missing")
 
     more = run.round()

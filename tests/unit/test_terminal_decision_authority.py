@@ -50,11 +50,6 @@ from firecrawl_skill.research_domain.models import (
     TerminalDecision,
     TerminalDecisionOutcome,
 )
-from firecrawl_skill.research_store.config import StoreConfig
-from firecrawl_skill.research_store.orchestrator import (
-    OrchestratorConfig,
-    ResearchOrchestrator,
-)
 from firecrawl_skill.research_store.run_service import ResearchRunService
 from firecrawl_skill.research_store.terminal_decision_service import (
     DuplicateTerminalDecisionError,
@@ -262,83 +257,6 @@ def _make_service(
 # ===================================================================
 
 
-class TestPolicyEvaluation(unittest.TestCase):
-    """Verify that _evaluate_terminal_decision returns a TerminalDecision."""
-
-    def test_returns_terminal_decision(self):
-        """_evaluate_terminal_decision returns a TerminalDecision, not Outcome."""
-
-        run_svc = MockRunService(initial_state="created", revision=0)
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=MagicMock(),
-            strategy_service=MagicMock(),
-            acquisition_service=MagicMock(),
-            config=cast(StoreConfig, MockConfig()),
-            orchestrator_config=OrchestratorConfig(),
-        )
-
-        ctx = {
-            "overall_status": "insufficient",
-            "_budget_exhausted": True,
-            "_no_progress": False,
-            "_strategy_revision_count": 0,
-            "_repeated_extraction_failures": 0,
-            "_repeated_retrieval_count": 0,
-            "_unsatisfiable_source": False,
-        }
-
-        run_id = uuid4()
-        decision = orchestrator._evaluate_terminal_decision(
-            ctx, run_id, run_revision=1, coverage_revision=1
-        )
-
-        # Should return a TerminalDecision, not None or Outcome
-        self.assertIsNotNone(decision)
-        self.assertIsInstance(decision, TerminalDecision)
-        self.assertEqual(decision.outcome, TerminalDecisionOutcome.PARTIAL)
-
-    def test_returns_none_on_policy_error(self):
-        """Policy evaluation errors return None (fallback)."""
-
-        run_svc = MockRunService(initial_state="created", revision=0)
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=MagicMock(),
-            strategy_service=MagicMock(),
-            acquisition_service=MagicMock(),
-            config=cast(StoreConfig, MockConfig()),
-            orchestrator_config=OrchestratorConfig(),
-        )
-
-        # Patch policy.evaluate to raise a policy error
-        from firecrawl_skill.research_store.terminal_decision import (
-            TerminalDecisionPolicy,
-        )
-
-        original_evaluate = TerminalDecisionPolicy.evaluate
-
-        def broken_evaluate(self, *args, **kwargs):
-            from firecrawl_skill.research_store.terminal_decision import (
-                NegativeCountError,
-            )
-
-            raise NegativeCountError("new_candidate_count must be >= 0")
-
-        TerminalDecisionPolicy.evaluate = broken_evaluate
-        try:
-            ctx = {"overall_status": "insufficient"}
-            result = orchestrator._evaluate_terminal_decision(
-                ctx, uuid4(), run_revision=1, coverage_revision=1
-            )
-            # Should return None (fallback), not raise
-            self.assertIsNone(result)
-        finally:
-            TerminalDecisionPolicy.evaluate = original_evaluate
-
-
 # ===================================================================
 # Test: commit_terminal_decision raises on DB failure
 # ===================================================================
@@ -349,7 +267,6 @@ class TestCommitTerminalDecision(unittest.TestCase):
 
     def test_raises_on_db_failure(self):
         """A database failure during commit must raise — not return None."""
-        from firecrawl_skill.research_store.run_service import ResearchRunService
 
         call_count = [0]
 
@@ -385,7 +302,6 @@ class TestCommitTerminalDecision(unittest.TestCase):
 
     def test_raises_on_transition_failure(self):
         """A transition failure during commit must raise and rollback INSERT."""
-        from firecrawl_skill.research_store.run_service import ResearchRunService
 
         call_count = [0]
 
@@ -442,7 +358,6 @@ class TestSuccessfulCommit(unittest.TestCase):
 
     def test_commit_succeeds_and_updates_state(self):
         """A successful commit should update the run state."""
-        from firecrawl_skill.research_store.run_service import ResearchRunService
 
         def success_uow_factory():
             mock_uow = MagicMock()
@@ -497,7 +412,6 @@ class TestIdempotentCommit(unittest.TestCase):
 
     def test_duplicate_key_returns_existing(self):
         """A duplicate idempotency key should return existing results."""
-        from firecrawl_skill.research_store.run_service import ResearchRunService
 
         call_count = [0]
 
@@ -581,64 +495,6 @@ class TestIdempotentCommit(unittest.TestCase):
 # ===================================================================
 # Test: End-to-end orchestrator with commit_terminal_decision
 # ===================================================================
-
-
-class TestEndToEndOrchestrator(unittest.TestCase):
-    """Full orchestration path with commit_terminal_decision."""
-
-    def test_orchestrator_uses_commit_terminal_decision(self):
-        """The orchestrator should call commit_terminal_decision, not separate calls."""
-
-        run_svc = MockRunService(initial_state="acquiring", revision=5)
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=MagicMock(),
-            strategy_service=MagicMock(),
-            acquisition_service=MagicMock(),
-            config=cast(StoreConfig, MockConfig()),
-            orchestrator_config=OrchestratorConfig(),
-        )
-
-        ctx = {
-            "overall_status": "insufficient",
-            "_budget_exhausted": True,
-            "_no_progress": False,
-            "_strategy_revision_count": 0,
-            "_repeated_extraction_failures": 0,
-            "_repeated_retrieval_count": 0,
-            "_unsatisfiable_source": False,
-        }
-
-        run_id = uuid4()
-        decision = orchestrator._evaluate_terminal_decision(
-            ctx, run_id, run_revision=5, coverage_revision=3
-        )
-
-        # Should return a TerminalDecision
-        self.assertIsNotNone(decision)
-        self.assertIsInstance(decision, TerminalDecision)
-
-        # Simulate the orchestrator loop calling commit_terminal_decision
-        run_svc.commit_terminal_decision(
-            run_id,
-            decision_id=decision.decision_id,
-            run_revision=5,
-            coverage_revision=3,
-            outcome=decision.outcome.value,
-            no_progress_signals=tuple(s.value for s in decision.no_progress_signals),
-            unresolved_gap=decision.unresolved_gap,
-            policy_version=decision.policy_version,
-            idempotency_key=f"terminal:{run_id}:r5:c3",
-            created_at=decision.created_at,
-            next_state="partial",
-            expected_revision=5,
-            actor_type="orchestrator",
-        )
-
-        # State should be updated
-        self.assertEqual(run_svc._state, "partial")
-        self.assertEqual(len(run_svc.transitions), 1)
 
 
 # ===================================================================

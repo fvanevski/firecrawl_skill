@@ -1,7 +1,5 @@
-"""Bounded acquisition/extraction stages for issue #216.
+"""The stage that reads the pages a search round chose.
 
-These stages preserve the existing orchestrator lifecycle and PostgreSQL
-authority while separating search discovery from candidate provider extraction.
 Each candidate provider call is independently bounded and audited before any
 blob/corpus ingestion occurs.
 """
@@ -11,21 +9,21 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from firecrawl_skill.research_domain import load_model
-from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
 
 from .acquisition.ports import CandidateScrapeAdapter
+from .assessment.coverage import CoverageService
+from .config import StoreConfig
+from .run_service import ResearchRunService
 from .domain import IngestRequest, SearchAdapterResult, utcnow
 from .orchestrator import (
-    AcquisitionStage,
-    ExtractionStage,
     _extraction_failure_class,
-    _minimum_authoritative_source_target,
 )
+from .postgres import one_transaction
 from .read_models import ExtractedAssetRecord, extracted_asset_to_dict
 from .provider_preflight import (
     CandidatePreflightChecker,
@@ -34,7 +32,6 @@ from .provider_preflight import (
     extract_markdown,
     extract_response_metadata,
     redact_error_text,
-    validate_candidate_url,
 )
 from .stages import ContextKeys, StageResult
 
@@ -169,319 +166,38 @@ def _safe_str(value: Any) -> str | None:
     return str(value) if value is not None else None
 
 
-class BoundedAcquisitionStage(AcquisitionStage):
-    """Discover candidates without embedding unbounded candidate scrapes."""
+@dataclass
+class _ReadPage:
+    """One page after reading: either ``item["request"]`` or a ``failure``."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.preflight_checker = CandidatePreflightChecker()
-
-    def execute(
-        self,
-        run_id: UUID,
-        run_revision: int,
-        coverage_revision: int | None,
-        run_state: str,
-        context: dict[str, Any],
-    ) -> StageResult:
-        if run_state not in ("acquiring", "coverage_review"):
-            return StageResult.failed(
-                "acquisition",
-                f"acquisition stage requires acquiring/coverage_review state, got {run_state}",
-            )
-        search_plan = context.get("search_plan")
-        if search_plan is None:
-            return StageResult.failed(
-                "acquisition", "Search plan not available for acquisition"
-            )
-        queries = search_plan.get("queries", [])
-        try:
-            budget = DEFAULT_POLICY.evaluate(
-                load_model(context["spec"]),
-                spec_revision=int(context.get(ContextKeys.SPEC_REVISION, 1)),
-                run_revision=run_revision,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return StageResult.failed(
-                "acquisition", f"could not evaluate acquisition budget: {exc}"
-            )
-        caps = budget.effective_caps
-        context["effective_resource_caps"] = caps.to_dict()
-        source_target = min(
-            caps.max_successful_extractions,
-            _minimum_authoritative_source_target(context["spec"]),
-        )
-        attempt_target = min(caps.max_extraction_attempts, source_target + 3)
-
-        authorized_proposals = context.get(ContextKeys.AUTHORIZED_QUERIES, [])
-        if authorized_proposals:
-            existing_texts = {q.get("query", "") for q in queries}
-            for proposal in authorized_proposals:
-                for query in proposal.get("proposed_queries", []):
-                    query_text = query.get("query", "")
-                    if query_text and query_text not in existing_texts:
-                        queries.append(query)
-                        existing_texts.add(query_text)
-        if not queries:
-            return StageResult.failed(
-                "acquisition", "Search plan has no queries to execute"
-            )
-
-        response_ids: list[str] = []
-        candidate_count = 0
-        successful_urls = 0
-        candidate_ids: list[str] = []
-        raw_ingest_requests: list[dict[str, Any]] = []
-        candidate_targets: dict[str, list[str]] = context.setdefault(
-            "candidate_coverage_items", {}
-        )
-        scheduled_candidates: set[str] = context.setdefault(
-            "scheduled_candidate_ids", set()
-        )
-        executed_queries: set[str] = context.setdefault("executed_query_texts", set())
-        extraction_attempt_count = int(context.get("extraction_attempt_count", 0))
-        coverage_by_subject = {
-            str(item["subject_id"]): str(item["coverage_item_id"])
-            for item in context.get("coverage_items", [])
-        }
-
-        for query in queries:
-            query_text = query.get("query", "")
-            if not query_text or query_text in executed_queries:
-                continue
-            if len(executed_queries) >= caps.max_search_branches:
-                break
-            try:
-                backend = (
-                    "firecrawl_scrape"
-                    if query.get("facet") == "benchmark_source"
-                    else "firecrawl"
-                )
-                result = self.acquisition_service.execute_search(
-                    run_id,
-                    query_text,
-                    backend=backend,
-                    idempotency_key=f"acquire:{run_id}:{query_text}",
-                    limit=caps.results_per_branch,
-                )
-                executed_queries.add(query_text)
-                response_ids.append(str(result.search_response_id))
-                candidate_count += result.candidate_count
-                response_transport = result.search_response.get(
-                    "transport_metadata", {}
-                )
-                response_preflight = (
-                    response_transport.get("preflight")
-                    if isinstance(response_transport, Mapping)
-                    else None
-                )
-                query_targets = [
-                    coverage_by_subject[target]
-                    for target in (
-                        list(query.get("target_question_ids", []))
-                        + list(query.get("target_claim_ids", []))
-                    )
-                    if target in coverage_by_subject
-                ]
-                if query.get("intended_source_classes"):
-                    query_targets.extend(
-                        str(item["coverage_item_id"])
-                        for item in context.get("coverage_items", [])
-                        if item.get("item_type") == "source_requirement"
-                    )
-                if query.get("freshness_requirement"):
-                    query_targets.extend(
-                        str(item["coverage_item_id"])
-                        for item in context.get("coverage_items", [])
-                        if item.get("item_type") == "freshness_requirement"
-                    )
-                query_targets = list(dict.fromkeys(query_targets))
-
-                for cand in result.candidates:
-                    cid_str = str(cand.candidate_id)
-                    candidate_ids.append(cid_str)
-                    existing_targets = candidate_targets.setdefault(cid_str, [])
-                    for target in query_targets:
-                        if target not in existing_targets:
-                            existing_targets.append(target)
-                    if cid_str in scheduled_candidates:
-                        continue
-                    if extraction_attempt_count >= attempt_target:
-                        continue
-                    scheduled_candidates.add(cid_str)
-
-                    raw_item = cand.raw_item
-                    provider_metadata = raw_item.get("metadata") or {}
-                    url = (
-                        cand.canonical_url
-                        or cand.original_url
-                        or cand.source_url
-                        or cand.final_url
-                    )
-                    request_metadata: dict[str, Any] = {
-                        "candidate_id": cid_str,
-                        "candidate_occurrence_id": str(cand.occurrence_id),
-                        "search_response_id": str(result.search_response_id),
-                        "firecrawl": {
-                            "result_index": len(raw_ingest_requests),
-                            "scrape_id": provider_metadata.get("scrapeId"),
-                            "source_url": provider_metadata.get("sourceURL") or url,
-                            "status_code": provider_metadata.get("statusCode"),
-                        },
-                    }
-
-                    preflight: CandidatePreflightResult | None = None
-                    raw_preflight = provider_metadata.get("_preflight")
-                    if isinstance(raw_preflight, Mapping):
-                        preflight = CandidatePreflightResult.from_metadata(
-                            raw_preflight
-                        )
-                    elif (
-                        isinstance(response_preflight, Mapping)
-                        and backend == "firecrawl_scrape"
-                    ):
-                        preflight = CandidatePreflightResult.from_metadata(
-                            response_preflight
-                        )
-                    else:
-                        preflight = validate_candidate_url(str(url or ""))
-
-                    markdown = raw_item.get("markdown")
-                    if preflight is None and isinstance(markdown, str):
-                        synthetic = SearchAdapterResult(
-                            raw_payload=(
-                                b'{"markdown": ""}'
-                                if not markdown
-                                else (
-                                    b'{"markdown": '
-                                    + json.dumps(markdown).encode()
-                                    + b"}"
-                                )
-                            ),
-                            http_status=_safe_int(provider_metadata.get("statusCode")),
-                            transport_metadata={
-                                "content_type": provider_metadata.get("contentType")
-                                or provider_metadata.get("content_type")
-                            },
-                        )
-                        preflight = self.preflight_checker.check(synthetic)
-
-                    if preflight is not None:
-                        _apply_preflight_metadata(request_metadata, preflight)
-
-                    item: dict[str, Any] = {
-                        "requested_url": str(url or "unknown:"),
-                        "title": cand.title,
-                        "metadata": request_metadata,
-                    }
-                    if (
-                        isinstance(markdown, str)
-                        and markdown.strip()
-                        and preflight is not None
-                        and not preflight.terminal
-                    ):
-                        item["request"] = IngestRequest(
-                            requested_url=str(url),
-                            final_url=provider_metadata.get("url")
-                            or provider_metadata.get("sourceURL")
-                            or str(url),
-                            content=markdown.encode("utf-8"),
-                            normalized_content=markdown.encode("utf-8"),
-                            mime_type="text/markdown",
-                            title=cand.title,
-                            http_status=_safe_int(provider_metadata.get("statusCode")),
-                            firecrawl_version="cli-1.19.27",
-                            crawl_options={
-                                "operation": "bounded candidate scrape",
-                                "formats": ["markdown"],
-                            },
-                            metadata=request_metadata,
-                        )
-                        successful_urls += 1
-                    elif preflight is not None and preflight.terminal:
-                        item["error"] = _audit_message(preflight)
-
-                    raw_ingest_requests.append(item)
-                    extraction_attempt_count += 1
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("acquisition query failed: %s — %s", query_text, exc)
-
-        if coverage_revision is not None:
-            try:
-                wave_count = context.get(ContextKeys.WAVE_COUNT, 0)
-                for index, cand_id in enumerate(candidate_ids):
-                    for item_id in candidate_targets.get(cand_id, []):
-                        self.coverage_service.apply_candidate_identified(
-                            run_id,
-                            UUID(item_id),
-                            candidate_id=UUID(cand_id),
-                            idempotency_key=(
-                                f"acquire:cand:{run_id}:w{wave_count}:{index}:{item_id}"
-                            ),
-                        )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("coverage update after acquisition failed: %s", exc)
-
-        context[ContextKeys.SEARCH_RESPONSE_IDS] = response_ids
-        context[ContextKeys.CANDIDATE_COUNT] = candidate_count
-        context[ContextKeys.SUCCESSFUL_URLS] = successful_urls
-        context["raw_ingest_requests"] = raw_ingest_requests
-        context["extraction_attempt_count"] = extraction_attempt_count
-
-        if raw_ingest_requests:
-            self.run_service.transition(
-                run_id,
-                "extracting",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="BoundedAcquisitionStage",
-                triggering_event="run.extracting",
-                reason=(
-                    f"acquired {candidate_count} candidates for bounded extraction"
-                ),
-            )
-            return StageResult.ok(
-                "acquisition",
-                f"executed {len(queries)} queries, {candidate_count} candidates",
-                details={
-                    ContextKeys.SEARCH_RESPONSE_IDS: response_ids,
-                    ContextKeys.CANDIDATE_COUNT: candidate_count,
-                    ContextKeys.SUCCESSFUL_URLS: successful_urls,
-                },
-            )
-
-        self.run_service.transition(
-            run_id,
-            "coverage_review",
-            expected_revision=run_revision,
-            idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
-            actor_type="orchestrator",
-            actor_identifier="BoundedAcquisitionStage",
-            triggering_event="run.coverage_review",
-            reason="no candidates acquired, reviewing coverage",
-        )
-        return StageResult.ok(
-            "acquisition",
-            f"executed {len(queries)} queries, 0 candidates (empty)",
-            details={
-                ContextKeys.SEARCH_RESPONSE_IDS: response_ids,
-                ContextKeys.CANDIDATE_COUNT: 0,
-                ContextKeys.SUCCESSFUL_URLS: 0,
-            },
-        )
+    item: dict[str, Any]
+    candidate_id: UUID
+    requested_url: str
+    requested_format: str
+    started_at: datetime
+    ended_at: datetime | None = None
+    raw: bytes | None = None
+    failure: CandidatePreflightResult | None = None
 
 
-class BoundedExtractionStage(ExtractionStage):
-    """Run each candidate provider extraction under the issue #216 policy."""
+class BoundedExtractionStage:
+    """Read the chosen pages one at a time and save each as soon as it is read."""
 
     def __init__(
         self,
-        *args: Any,
+        run_service: ResearchRunService,
+        coverage_service: CoverageService,
+        config: StoreConfig,
+        corpus_service: Any | None = None,
+        extraction_service: Any | None = None,
+        *,
         scrape_adapter: CandidateScrapeAdapter | None = None,
-        **kwargs: Any,
     ) -> None:
-        super().__init__(*args, **kwargs)
+        self.run_service = run_service
+        self.coverage_service = coverage_service
+        self.config = config
+        self.corpus_service = corpus_service
+        self.extraction_service = extraction_service
         self.preflight_checker = CandidatePreflightChecker()
         self.scrape_adapter = scrape_adapter
 
@@ -498,412 +214,290 @@ class BoundedExtractionStage(ExtractionStage):
                 "extraction",
                 f"extraction stage requires extracting/coverage_review state, got {run_state}",
             )
-        raw_requests = list(context.get("raw_ingest_requests") or [])
+        requests = list(context.get("raw_ingest_requests") or [])
+        already_stored = int(context.get("pages_already_stored") or 0)
         if not self.corpus_service or not self.extraction_service:
             return StageResult.failed(
                 "extraction", "authoritative corpus/extraction services unavailable"
             )
-        if not raw_requests:
+        if not requests and "pages_already_stored" not in context:
             return StageResult.failed(
                 "extraction", "candidates contain no authoritative acquisition records"
             )
-
-        scrape_adapter = context.get("_candidate_scrape_adapter") or self.scrape_adapter
-        attempt_by_manifest_ordinal: dict[int, dict[str, Any]] = {}
-        active_requests: list[dict[str, Any]] = []
-        terminal_count = 0
-        cancelled_count = 0
-        wave_count = context.get(ContextKeys.WAVE_COUNT, 0)
-        targets = context.get("candidate_coverage_items", {})
-
-        for raw_ordinal, item in enumerate(raw_requests):
-            metadata = dict(item.get("metadata", {}))
-            candidate_raw = metadata.get("candidate_id")
-            if not candidate_raw:
-                return StageResult.failed(
-                    "extraction", "extraction request is missing candidate provenance"
-                )
-            candidate_id = UUID(str(candidate_raw))
-            requested_url = item.get("requested_url") or "unknown:"
-            request = item.get("request")
-            outcome = _metadata_preflight(metadata)
-            provider_result: SearchAdapterResult | None = None
-            attempt_started_at = utcnow()
-            attempt_id = self.extraction_service.create_attempt(
-                candidate_id=candidate_id,
-                run_id=run_id,
-                method="firecrawl_main_content",
-                method_version="cli-1.19.27",
-                requested_format=(
-                    "markdown,rawHtml" if request is None else "markdown"
-                ),
-                start_time=attempt_started_at,
+        if any(not item.get("metadata", {}).get("candidate_id") for item in requests):
+            return StageResult.failed(
+                "extraction", "extraction request is missing candidate provenance"
             )
-
-            if request is None and (outcome is None or not outcome.terminal):
-                if scrape_adapter is None:
-                    return StageResult.failed(
-                        "extraction",
-                        "bounded candidate extraction requires an explicit "
-                        "CandidateScrapeAdapter",
-                    )
-                provider_result = scrape_adapter.scrape_url(
-                    str(requested_url),
-                    include_temporal_sidecar=True,
-                )
-                raw_preflight = provider_result.transport_metadata.get("preflight")
-                if isinstance(raw_preflight, Mapping):
-                    outcome = CandidatePreflightResult.from_metadata(raw_preflight)
-                else:
-                    outcome = self.preflight_checker.check(provider_result)
-                _apply_preflight_metadata(metadata, outcome)
-                item["metadata"] = metadata
-
-                if not outcome.terminal:
-                    provider_data = provider_result.raw_payload
-                    parsed_provider_data = json.loads(provider_data)
-                    markdown = extract_markdown(parsed_provider_data)
-                    html = extract_html(parsed_provider_data)
-                    if not isinstance(markdown, str) or not markdown.strip():
-                        outcome = CandidatePreflightResult(
-                            classification="empty_content",
-                            reason_code="missing_usable_content",
-                            reason="bounded provider result had no usable markdown",
-                            failure_stage="content_suitability",
-                            http_status=provider_result.http_status,
-                            elapsed_seconds=_safe_float(
-                                provider_result.transport_metadata.get(
-                                    "elapsed_seconds"
-                                )
-                            ),
-                            cancelled=True,
-                            terminal=True,
-                        )
-                        _apply_preflight_metadata(metadata, outcome)
-                    else:
-                        provider_metadata = extract_response_metadata(
-                            parsed_provider_data
-                        )
-                        if isinstance(html, str) and html.strip():
-                            metadata["_temporal_provenance_sidecar"] = {
-                                "content": html,
-                                "mime_type": "text/html",
-                                "source": "firecrawl_raw_html",
-                            }
-                        request = IngestRequest(
-                            requested_url=str(requested_url),
-                            final_url=provider_metadata.get("url")
-                            or provider_metadata.get("sourceURL")
-                            or str(requested_url),
-                            content=markdown.encode("utf-8"),
-                            normalized_content=markdown.encode("utf-8"),
-                            mime_type="text/markdown",
-                            title=item.get("title") or provider_metadata.get("title"),
-                            http_status=provider_result.http_status,
-                            firecrawl_version="cli-1.19.27",
-                            crawl_options={
-                                "operation": "bounded candidate scrape",
-                                "formats": ["markdown", "rawHtml"],
-                            },
-                            metadata=metadata,
-                        )
-                        item["request"] = request
-
-            if outcome is None and request is not None:
-                synthetic = SearchAdapterResult(
-                    raw_payload=(
-                        b'{"markdown": '
-                        + json.dumps(
-                            request.content.decode("utf-8", errors="replace")
-                        ).encode()
-                        + b"}"
-                    ),
-                    http_status=request.http_status,
-                )
-                outcome = self.preflight_checker.check(synthetic)
-                _apply_preflight_metadata(metadata, outcome)
-                item["metadata"] = metadata
-
-            if outcome is not None and outcome.terminal:
-                failure_class = _failure_class(outcome.classification)
-                self.extraction_service.complete_attempt(
-                    attempt_id=attempt_id,
-                    exit_status="cancelled" if outcome.cancelled else "failed",
-                    failure_class=failure_class,
-                    http_status=outcome.http_status,
-                    backend_status=(
-                        f"preflight:{outcome.failure_stage}:{outcome.reason_code}"
-                    )[:500],
-                    error_message=_audit_message(outcome),
-                    end_time=(
-                        provider_result.responded_at
-                        if provider_result is not None
-                        else None
-                    ),
-                )
-                terminal_count += 1
-                cancelled_count += int(outcome.cancelled)
-                self._record_coverage_failure(
-                    run_id,
-                    candidate_id,
-                    str(requested_url),
-                    targets,
-                    wave_count,
-                )
-                continue
-
-            if request is None:
-                fallback = CandidatePreflightResult(
-                    classification="malformed",
-                    reason_code="missing_ingest_request",
-                    reason="candidate passed no authoritative content to ingestion",
-                    failure_stage="candidate_preflight",
-                    cancelled=False,
-                    terminal=True,
-                )
-                self.extraction_service.complete_attempt(
-                    attempt_id=attempt_id,
-                    exit_status="failed",
-                    failure_class="malformed",
-                    backend_status=(
-                        "preflight:candidate_preflight:missing_ingest_request"
-                    ),
-                    error_message=_audit_message(fallback),
-                )
-                terminal_count += 1
-                self._record_coverage_failure(
-                    run_id,
-                    candidate_id,
-                    str(requested_url),
-                    targets,
-                    wave_count,
-                )
-                continue
-
-            raw_blob = self.extraction_service.store_raw_blob(
-                provider_result.raw_payload
-                if provider_result is not None
-                else request.content
-            )
-            normalized = request.normalized_content or request.content
-            normalized_blob = self.extraction_service.store_normalized_blob(normalized)
-            item["_extraction_raw_blob"] = raw_blob
-            item["_extraction_normalized_blob"] = normalized_blob
-            item["request"] = replace(request, extraction_attempt_id=attempt_id)
-            manifest_ordinal = (
-                metadata.get("firecrawl", {}).get("result_index")
-                if isinstance(metadata.get("firecrawl"), Mapping)
-                else None
-            )
-            manifest_ordinal = (
-                int(manifest_ordinal)
-                if isinstance(manifest_ordinal, int) and manifest_ordinal >= 0
-                else raw_ordinal
-            )
-            attempt_by_manifest_ordinal[manifest_ordinal] = {
-                "attempt_id": attempt_id,
-                "candidate_id": candidate_id,
-                "raw_blob": raw_blob,
-                "normalized_blob": normalized_blob,
-                "metadata": metadata,
-            }
-            active_requests.append(item)
-
-        invocation_id = f"extract:{run_id}:w{wave_count}"
-        run_status = self.run_service.status(run_id=run_id)
-        if not run_status.external_id:
+        external_id = self.run_service.status(run_id=run_id).external_id
+        if not external_id:
             return StageResult.failed(
                 "extraction", "research run has no external ID for asset linkage"
             )
 
-        if active_requests:
+        adapter = context.get("_candidate_scrape_adapter") or self.scrape_adapter
+        targets = context.get("candidate_coverage_items", {})
+        pages: list[_ReadPage] = []
+        stored: list[ExtractedAssetRecord] = []
+        for item in requests:
+            page = self._read_page(item, adapter)
+            pages.append(page)
             try:
-                manifest = self.corpus_service.bounded_ingest_batch(
-                    invocation_id=invocation_id,
-                    operation="orchestration_extract",
-                    requests=active_requests,
-                    research_run_external_id=run_status.external_id,
-                    metadata={
-                        "run_id": str(run_id),
-                        "authority": "firecrawl-cli-1.19.27",
-                        "bounded_preflight": True,
-                    },
-                )
+                # Everything about one page is saved together. A run killed here
+                # has either the whole page or no trace of it, and reads it again.
+                with one_transaction(self.run_service.uow_factory):
+                    asset = self._save_page(run_id, external_id, page, targets)
             except Exception as exc:  # noqa: BLE001
-                safe_error = redact_error_text(exc)
-                for attempt in attempt_by_manifest_ordinal.values():
-                    self.extraction_service.complete_attempt(
-                        attempt_id=attempt["attempt_id"],
-                        exit_status="failed",
-                        raw_blob=attempt["raw_blob"],
-                        normalized_blob=attempt["normalized_blob"],
-                        failure_class="internal",
-                        backend_status="corpus_ingestion_failed",
-                        error_message=safe_error,
-                    )
-                return StageResult.failed(
-                    "extraction", f"authoritative corpus ingestion failed: {safe_error}"
-                )
-        else:
-            manifest = {"assets": [], "failure_count": 0}
-
-        completed_assets: list[ExtractedAssetRecord] = []
-        for asset in manifest.get("assets", []):
-            ordinal = int(asset["ordinal"])
-            attempt = attempt_by_manifest_ordinal.get(ordinal)
-            if attempt is None:
                 return StageResult.failed(
                     "extraction",
-                    f"corpus manifest ordinal {ordinal} has no extraction attempt",
+                    f"authoritative corpus ingestion failed: {redact_error_text(exc)}",
                 )
-            succeeded = asset.get("status") == "complete"
-            self.extraction_service.complete_attempt(
-                attempt_id=attempt["attempt_id"],
-                exit_status="succeeded" if succeeded else "failed",
-                raw_blob=attempt["raw_blob"],
-                normalized_blob=attempt["normalized_blob"],
-                parser_used=self.config.parser_version if succeeded else None,
-                failure_class=(
-                    "none"
-                    if succeeded
-                    else _extraction_failure_class(asset.get("error"))
-                ),
-                http_status=attempt["metadata"].get("firecrawl", {}).get("status_code"),
-                backend_status=asset.get("status"),
-                error_message=(
-                    redact_error_text(asset.get("error"))
-                    if asset.get("error")
-                    else None
-                ),
-            )
-            candidate_id = attempt["candidate_id"]
-            source_url = asset.get("requested_url")
-            for item_id in targets.get(str(candidate_id), []):
-                self.coverage_service.apply_extraction_attempted(
-                    run_id,
-                    UUID(item_id),
-                    source_url=source_url,
-                    extraction_status="success" if succeeded else "failed",
-                    idempotency_key=(
-                        f"extract:{run_id}:w{wave_count}:{candidate_id}:{item_id}"
-                    ),
-                )
-            if not succeeded:
-                continue
-            if not asset.get("snapshot_id") or not asset.get("chunk_ids"):
-                return StageResult.failed(
-                    "extraction", "complete corpus asset lacks snapshot/chunk identity"
-                )
-            self.extraction_service.select_final_attempt(
-                candidate_id=candidate_id,
-                attempt_id=attempt["attempt_id"],
-                selection_reason="bounded authoritative Firecrawl markdown persisted",
-            )
-            authoritative_asset = ExtractedAssetRecord.from_manifest_mapping(
-                asset,
-                candidate_id=candidate_id,
-                extraction_attempt_id=attempt["attempt_id"],
-            )
-            completed_assets.append(authoritative_asset)
-            for item_id in targets.get(str(candidate_id), []):
-                self.coverage_service.apply_asset_acquired(
-                    run_id,
-                    UUID(item_id),
-                    source_url=source_url,
-                    idempotency_key=(
-                        f"acquired:{run_id}:w{wave_count}:{candidate_id}:{item_id}"
-                    ),
-                )
+            if asset is not None:
+                stored.append(replace(asset, ordinal=len(stored)))
 
-        # Finalize the ingestion batch only after every constituent has a
-        # persisted terminal outcome so batch timing and summaries are
-        # derived from authoritative evidence rather than wall-clock guesses.
-        # Skip when no active requests produced a batch (all preflighted away).
-        if "batch_id" in manifest:
-            success_count = sum(
-                1 for a in manifest.get("assets", []) if a.get("status") == "complete"
-            )
-            failure_count = len(manifest.get("assets", [])) - success_count
-            batch_status = (
-                "complete"
-                if failure_count == 0
-                else ("failed" if success_count == 0 else "partial")
-            )
-            try:
-                self.corpus_service.finalize_ingestion_batch(
-                    manifest["batch_id"], batch_status
-                )
-            except Exception as exc:  # noqa: BLE001
-                return StageResult.failed(
-                    "extraction", f"authoritative batch finalization failed: {exc}"
-                )
+        cancelled = sum(bool(page.failure and page.failure.cancelled) for page in pages)
+        terminal = sum(page.failure is not None for page in pages)
+        context.setdefault("extracted_assets", []).extend(stored)
+        context[ContextKeys.EXTRACTION_SUCCESS_COUNT] = len(stored)
+        context[ContextKeys.EXTRACTION_ATTEMPTS] = len(requests)
+        context["cancelled_extraction_count"] = cancelled
+        context["preflight_terminal_count"] = terminal
+        context["successful_extraction_count"] = int(
+            context.get("successful_extraction_count", 0)
+        ) + len(stored)
 
-        extraction_success_count = len(completed_assets)
-        context.setdefault("extracted_assets", []).extend(completed_assets)
-        context[ContextKeys.EXTRACTION_SUCCESS_COUNT] = extraction_success_count
-        context[ContextKeys.EXTRACTION_ATTEMPTS] = len(raw_requests)
-        context["cancelled_extraction_count"] = cancelled_count
-        context["preflight_terminal_count"] = terminal_count
-        context["successful_extraction_count"] = (
-            int(context.get("successful_extraction_count", 0))
-            + extraction_success_count
+        found_any = bool(stored or already_stored)
+        next_state = "indexing" if found_any else "coverage_review"
+        self.run_service.transition(
+            run_id,
+            next_state,
+            expected_revision=run_revision,
+            idempotency_key=f"stage:extraction:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="BoundedExtractionStage",
+            triggering_event=f"run.{next_state}",
+            reason=(
+                f"extraction succeeded for {len(stored) + already_stored} sources"
+                if found_any
+                else "no successful bounded extractions, reviewing coverage"
+            ),
         )
-
-        if extraction_success_count > 0:
-            self.run_service.transition(
-                run_id,
-                "indexing",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="BoundedExtractionStage",
-                triggering_event="run.indexing",
-                reason=(f"extraction succeeded for {extraction_success_count} sources"),
-            )
-        else:
-            self.run_service.transition(
-                run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="BoundedExtractionStage",
-                triggering_event="run.coverage_review",
-                reason="no successful bounded extractions, reviewing coverage",
-            )
-
         return StageResult.ok(
             "extraction",
-            f"{extraction_success_count} successful extractions",
+            f"{len(stored)} successful extractions",
             details={
-                ContextKeys.EXTRACTION_SUCCESS_COUNT: extraction_success_count,
-                ContextKeys.EXTRACTION_ATTEMPTS: len(raw_requests),
-                "cancelled_extraction_count": cancelled_count,
-                "preflight_terminal_count": terminal_count,
+                ContextKeys.EXTRACTION_SUCCESS_COUNT: len(stored),
+                ContextKeys.EXTRACTION_ATTEMPTS: len(requests),
+                "cancelled_extraction_count": cancelled,
+                "preflight_terminal_count": terminal,
                 "extracted_assets": [
-                    extracted_asset_to_dict(asset) for asset in completed_assets
+                    extracted_asset_to_dict(asset) for asset in stored
                 ],
             },
         )
 
-    def _record_coverage_failure(
+    def _read_page(
+        self, original: Mapping[str, Any], adapter: CandidateScrapeAdapter | None
+    ) -> _ReadPage:
+        """Fetch one page and judge it, without touching the database."""
+        item = dict(original)
+        metadata = dict(item.get("metadata", {}))
+        item["metadata"] = metadata
+        request: IngestRequest | None = item.get("request")
+        requested_url = str(
+            request.requested_url
+            if request is not None
+            else item.get("requested_url") or "unknown:"
+        )
+        page = _ReadPage(
+            item=item,
+            candidate_id=UUID(str(metadata["candidate_id"])),
+            requested_url=requested_url,
+            requested_format="markdown,rawHtml" if request is None else "markdown",
+            started_at=utcnow(),
+        )
+        outcome = _metadata_preflight(metadata)
+        if request is None and (outcome is None or not outcome.terminal):
+            if adapter is None:
+                raise ValueError(
+                    "bounded candidate extraction requires an explicit "
+                    "CandidateScrapeAdapter"
+                )
+            result = adapter.scrape_url(requested_url, include_temporal_sidecar=True)
+            page.ended_at = result.responded_at
+            page.raw = result.raw_payload
+            raw_preflight = result.transport_metadata.get("preflight")
+            outcome = (
+                CandidatePreflightResult.from_metadata(raw_preflight)
+                if isinstance(raw_preflight, Mapping)
+                else self.preflight_checker.check(result)
+            )
+            if not outcome.terminal:
+                provider_data = json.loads(result.raw_payload)
+                markdown = extract_markdown(provider_data)
+                html = extract_html(provider_data)
+                if not isinstance(markdown, str) or not markdown.strip():
+                    outcome = CandidatePreflightResult(
+                        classification="empty_content",
+                        reason_code="missing_usable_content",
+                        reason="bounded provider result had no usable markdown",
+                        failure_stage="content_suitability",
+                        http_status=result.http_status,
+                        elapsed_seconds=_safe_float(
+                            result.transport_metadata.get("elapsed_seconds")
+                        ),
+                        cancelled=True,
+                        terminal=True,
+                    )
+                else:
+                    provider_metadata = extract_response_metadata(provider_data)
+                    if isinstance(html, str) and html.strip():
+                        metadata["_temporal_provenance_sidecar"] = {
+                            "content": html,
+                            "mime_type": "text/html",
+                            "source": "firecrawl_raw_html",
+                        }
+                    request = IngestRequest(
+                        requested_url=requested_url,
+                        final_url=provider_metadata.get("url")
+                        or provider_metadata.get("sourceURL")
+                        or requested_url,
+                        content=markdown.encode("utf-8"),
+                        normalized_content=markdown.encode("utf-8"),
+                        mime_type="text/markdown",
+                        title=item.get("title") or provider_metadata.get("title"),
+                        http_status=result.http_status,
+                        firecrawl_version="cli-1.19.27",
+                        crawl_options={
+                            "operation": "bounded candidate scrape",
+                            "formats": ["markdown", "rawHtml"],
+                        },
+                        metadata=metadata,
+                    )
+        elif outcome is None and request is not None:
+            text = request.content.decode("utf-8", errors="replace")
+            outcome = self.preflight_checker.check(
+                SearchAdapterResult(
+                    raw_payload=json.dumps({"markdown": text}).encode(),
+                    http_status=request.http_status,
+                )
+            )
+        if outcome is not None:
+            _apply_preflight_metadata(metadata, outcome)
+            if outcome.terminal:
+                page.failure = outcome
+                item.pop("request", None)
+                item["error"] = _audit_message(outcome)
+                return page
+        item["request"] = request
+        return page
+
+    def _save_page(
         self,
         run_id: UUID,
-        candidate_id: UUID,
-        source_url: str,
+        external_id: str,
+        page: _ReadPage,
         targets: Mapping[str, list[str]],
-        wave_count: int,
-    ) -> None:
-        for item_id in targets.get(str(candidate_id), []):
+    ) -> ExtractedAssetRecord | None:
+        """Record one page read and what it gave. Runs in one transaction."""
+        attempts, corpus = self.extraction_service, self.corpus_service
+        if attempts is None or corpus is None:
+            raise RuntimeError("corpus and extraction services are required")
+        failure = page.failure
+        attempt_id = attempts.create_attempt(
+            candidate_id=page.candidate_id,
+            run_id=run_id,
+            method="firecrawl_main_content",
+            method_version="cli-1.19.27",
+            requested_format=page.requested_format,
+            start_time=page.started_at,
+        )
+        item = page.item
+        item["extraction_attempt_id"] = attempt_id
+        item["requested_url"] = page.requested_url
+        raw_blob = normalized_blob = None
+        if failure is not None:
+            attempts.complete_attempt(
+                attempt_id=attempt_id,
+                exit_status="cancelled" if failure.cancelled else "failed",
+                failure_class=_failure_class(failure.classification),
+                http_status=failure.http_status,
+                backend_status=(
+                    f"preflight:{failure.failure_stage}:{failure.reason_code}"
+                )[:500],
+                error_message=_audit_message(failure),
+                end_time=page.ended_at,
+            )
+        else:
+            request = item["request"]
+            raw_blob = attempts.store_raw_blob(
+                page.raw if page.raw is not None else request.content
+            )
+            normalized_blob = attempts.store_normalized_blob(
+                request.normalized_content or request.content
+            )
+            item["_extraction_raw_blob"] = raw_blob
+            item["_extraction_normalized_blob"] = normalized_blob
+            item["request"] = replace(request, extraction_attempt_id=attempt_id)
+
+        manifest = corpus.bounded_ingest_batch(
+            invocation_id=f"extract:{run_id}:{attempt_id}",
+            operation="orchestration_extract",
+            requests=[item],
+            research_run_external_id=external_id,
+            metadata={
+                "run_id": str(run_id),
+                "authority": "firecrawl-cli-1.19.27",
+                "bounded_preflight": True,
+            },
+        )
+        (asset,) = manifest["assets"]
+        succeeded = asset.get("status") == "complete"
+        if succeeded and not (asset.get("snapshot_id") and asset.get("chunk_ids")):
+            raise RuntimeError("complete corpus asset lacks snapshot/chunk identity")
+        if failure is None:
+            error = asset.get("error")
+            attempts.complete_attempt(
+                attempt_id=attempt_id,
+                exit_status="succeeded" if succeeded else "failed",
+                raw_blob=raw_blob,
+                normalized_blob=normalized_blob,
+                parser_used=self.config.parser_version if succeeded else None,
+                failure_class=(
+                    "none" if succeeded else _extraction_failure_class(error)
+                ),
+                http_status=item["metadata"].get("firecrawl", {}).get("status_code"),
+                backend_status=asset.get("status"),
+                error_message=redact_error_text(error) if error else None,
+            )
+        for item_id in targets.get(str(page.candidate_id), []):
             self.coverage_service.apply_extraction_attempted(
                 run_id,
                 UUID(item_id),
-                source_url=source_url,
-                extraction_status="failed",
-                idempotency_key=(
-                    f"extract:{run_id}:w{wave_count}:{candidate_id}:{item_id}"
-                ),
+                source_url=page.requested_url,
+                extraction_status="success" if succeeded else "failed",
+                idempotency_key=f"extract:{run_id}:{page.candidate_id}:{item_id}",
             )
+            if succeeded:
+                self.coverage_service.apply_asset_acquired(
+                    run_id,
+                    UUID(item_id),
+                    source_url=page.requested_url,
+                    idempotency_key=f"acquired:{run_id}:{page.candidate_id}:{item_id}",
+                )
+        if succeeded:
+            attempts.select_final_attempt(
+                candidate_id=page.candidate_id,
+                attempt_id=attempt_id,
+                selection_reason="bounded authoritative Firecrawl markdown persisted",
+            )
+        corpus.finalize_ingestion_batch(
+            manifest["batch_id"], "complete" if succeeded else "failed"
+        )
+        if not succeeded:
+            return None
+        return ExtractedAssetRecord.from_manifest_mapping(
+            asset, candidate_id=page.candidate_id, extraction_attempt_id=attempt_id
+        )
 
 
-__all__ = ["BoundedAcquisitionStage", "BoundedExtractionStage"]
+__all__ = ["BoundedExtractionStage"]

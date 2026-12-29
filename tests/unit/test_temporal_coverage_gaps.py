@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 import pytest
+from firecrawl_skill.research_store.selected_pages import PagesToRead
 from firecrawl_skill.research_store.smart_result import (
     SMART_RESUMABLE_EXIT,
     OperatorActionOrchestratorResult,
@@ -255,8 +256,11 @@ class _State:
     def authorized_queries(self, run_id: UUID) -> list[dict[str, Any]]:
         return []
 
-    def completed_candidates(self, run_id: UUID) -> set[str]:
-        return set()
+    def pages_to_read(self, run_id: UUID) -> PagesToRead:
+        return PagesToRead(requests=[], coverage_items={}, already_stored=1)
+
+    def evidence_is_due(self, run_id: UUID) -> bool:
+        return False
 
     def assets(self, run_id: UUID) -> list[ExtractedAssetRecord]:
         return []
@@ -405,8 +409,11 @@ class _AssetState:
     def authorized_queries(self, run_id: UUID) -> list[dict[str, Any]]:
         return []
 
-    def completed_candidates(self, run_id: UUID) -> set[str]:
-        return set()
+    def pages_to_read(self, run_id: UUID) -> PagesToRead:
+        return PagesToRead(requests=[], coverage_items={}, already_stored=1)
+
+    def evidence_is_due(self, run_id: UUID) -> bool:
+        return False
 
     def packet_revision(self, run_id: UUID) -> int:
         return 1
@@ -477,8 +484,9 @@ def test_malformed_persisted_chunk_id_fails_closed_before_classification() -> No
 
 
 class _State_typed_resume_dispatch:
-    def __init__(self, *, waves: int) -> None:
+    def __init__(self, *, waves: int, evidence_due: bool = False) -> None:
         self.waves = waves
+        self.evidence_due = evidence_due
         self.chunk_id = uuid4()
 
     def counts(self, run_id: UUID) -> ResumeCounts:
@@ -487,8 +495,11 @@ class _State_typed_resume_dispatch:
     def authorized_queries(self, run_id: UUID) -> list[dict[str, Any]]:
         return []
 
-    def completed_candidates(self, run_id: UUID) -> set[str]:
-        return set()
+    def pages_to_read(self, run_id: UUID) -> PagesToRead:
+        return PagesToRead(requests=[], coverage_items={}, already_stored=1)
+
+    def evidence_is_due(self, run_id: UUID) -> bool:
+        return self.evidence_due
 
     def assets(self, run_id: UUID) -> list[ExtractedAssetRecord]:
         return [
@@ -573,7 +584,7 @@ def test_typed_temporal_exception_dispatches_recoverable_gap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_id = uuid4()
-    state = _State_typed_resume_dispatch(waves=2)
+    state = _State_typed_resume_dispatch(waves=2, evidence_due=True)
     orchestrator: Any = _Orchestrator("typed")
     persisted: list[dict[str, Any]] = []
     monkeypatch.setattr(
@@ -662,7 +673,7 @@ def test_generic_evidence_error_is_never_reclassified_as_temporal_gap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_id = uuid4()
-    state = _State_typed_resume_dispatch(waves=2)
+    state = _State_typed_resume_dispatch(waves=2, evidence_due=True)
     orchestrator: Any = _Orchestrator("generic")
     monkeypatch.setattr(
         resume_module,

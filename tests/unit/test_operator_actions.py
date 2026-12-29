@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 import pytest
 from firecrawl_skill.research_store import orchestrator as orchestrator_module
+from firecrawl_skill.research_store.selected_pages import PagesToRead
 from firecrawl_skill.research_store.coverage_gap_authority import (
     CoverageGapAuthorityError,
     active_coverage_gap,
@@ -269,8 +270,11 @@ class _ResumeState:
     def authorized_queries(self, _run_id: UUID) -> list[dict[str, Any]]:
         return []
 
-    def completed_candidates(self, _run_id: UUID) -> set[str]:
-        return set()
+    def pages_to_read(self, _run_id: UUID) -> PagesToRead:
+        return PagesToRead(requests=[], coverage_items={}, already_stored=1)
+
+    def evidence_is_due(self, _run_id: UUID) -> bool:
+        return False
 
     def assets(self, _run_id: UUID) -> list[dict[str, Any]]:
         return [{"chunk_ids": [str(uuid4())]}]

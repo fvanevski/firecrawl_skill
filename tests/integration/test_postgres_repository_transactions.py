@@ -7,14 +7,19 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from firecrawl_skill.research_store.postgres import PostgresUnitOfWork, connect, migrate
+from firecrawl_skill.research_store.postgres import (
+    PostgresUnitOfWork,
+    connect,
+    migrate,
+    one_transaction,
+)
 from firecrawl_skill.research_store.postgres_audit import PostgresAuditRepository
 from firecrawl_skill.research_store.postgres_evidence import (
     PostgresClaimEvidenceRepository,
@@ -224,3 +229,47 @@ def test_final_repositories_share_uow_savepoint_behavior():
         assert row1 is not None
         assert row1[0] == 0
         cursor.execute("DELETE FROM research_runs WHERE id=%s", (run_id,))
+
+
+def _saved_events(run_id: UUID) -> list[str]:
+    with connect(TEST_DSN) as connection:
+        rows = connection.execute(
+            "SELECT event_type FROM research_events WHERE run_id=%s "
+            "AND event_type LIKE 'test.%%' ORDER BY event_type",
+            (run_id,),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+@INTEGRATION
+def test_one_transaction_saves_every_services_work_together_or_not_at_all():
+    migrate(TEST_DSN)
+
+    def factory() -> PostgresUnitOfWork:
+        return PostgresUnitOfWork(TEST_DSN, "test-index")
+
+    with factory() as uow:
+        run_id = uow.runs.start_run(
+            "one transaction", {"external_run_id": f"one-transaction-{uuid4()}"}
+        )
+        uow.commit()
+
+    def save(name: str, fail: bool = False) -> None:
+        with factory() as uow:
+            uow.runs.append_event(run_id, name, "test", f"{name}:{run_id}")
+            if fail:
+                raise ValueError(name)
+            uow.commit()
+
+    with pytest.raises(ValueError, match="later step"), one_transaction(factory):
+        save("test.first")
+        raise ValueError("later step")
+    assert _saved_events(run_id) == []
+
+    with one_transaction(factory):
+        save("test.first")
+        with pytest.raises(ValueError, match=r"test\.handled"):
+            save("test.handled", fail=True)
+        assert _saved_events(run_id) == []
+        save("test.second")
+    assert _saved_events(run_id) == ["test.first", "test.second"]

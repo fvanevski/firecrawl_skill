@@ -130,6 +130,10 @@ class PostgresSemanticCallRepository:
                         "synthesis stage retry authority changed before semantic call"
                     )
             digest = _json_sha256(request)
+            if status == "running":
+                idempotency_key = self._key_for_new_call(
+                    cur, run_id, idempotency_key, digest
+                )
             cur.execute(
                 """INSERT INTO semantic_calls(
                 run_id,invocation_id,stage,provider,model,model_revision,prompt_version,
@@ -169,6 +173,34 @@ class PostgresSemanticCallRepository:
             if row[1:] != expected:
                 raise ValueError("idempotency key was used for another semantic call")
             return row[0]
+
+    @staticmethod
+    def _key_for_new_call(cur, run_id, key, digest):
+        """Return the key for a call that may repeat one cut off by a crash.
+
+        The same request still marked running is taken over. Otherwise the earlier
+        call stays as it is and the new one gets the next number.
+        """
+        cur.execute(
+            """SELECT id,idempotency_key,status,input_sha256 FROM semantic_calls
+               WHERE run_id=%s AND (idempotency_key=%s
+                 OR starts_with(idempotency_key,%s))
+               ORDER BY created_at,id""",
+            (run_id, key, f"{key}#"),
+        )
+        earlier = cur.fetchall()
+        if not earlier:
+            return key
+        call_id, last_key, last_status, last_digest = earlier[-1]
+        if last_status == "running":
+            if last_digest == digest:
+                return last_key
+            cur.execute(
+                """UPDATE semantic_calls SET status='cancelled',completed_at=now(),
+                   error='interrupted before it finished' WHERE id=%s""",
+                (call_id,),
+            )
+        return f"{key}#{len(earlier) + 1}"
 
     def finalize_semantic_call(
         self, run_id, call_id, status, response_metadata, error=None

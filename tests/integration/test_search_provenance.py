@@ -8,8 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
@@ -39,13 +38,6 @@ from firecrawl_skill.research_store.postgres import (
     connect,
     migrate,
     require_disposable_database_reset,
-)
-from firecrawl_skill.research_store.search_provenance import (
-    PlannedAcquisitionService,
-    ProvenanceResumableResearchOrchestrator,
-)
-from firecrawl_skill.research_store.smart_orchestrator import (
-    ResumableResearchOrchestrator,
 )
 
 TEST_DSN = os.environ.get("RESEARCH_STORE_TEST_DATABASE_URL") or ""
@@ -300,16 +292,11 @@ def test_planned_query_running_and_terminal_states_are_transactional(
         cancelled=cancelled,
         on_search=assert_running,
     )
-    delegate = build_acquisition_service(config, search_adapter=adapter)
-    service = PlannedAcquisitionService(
-        delegate,
-        uow_factory=run_service.uow_factory,
-        run_id=status.id,
-        plan_id=plan_id,
-        planned_query_texts=frozenset({query_text}),
-    )
+    service = build_acquisition_service(config, search_adapter=adapter)
 
-    result = service.execute_search(status.id, query_text)
+    result = service.execute_search(
+        status.id, query_text, plan_id=plan_id, plan_query_id=query_id
+    )
 
     stored = _response_provenance(run_service, result.search_response_id)
     assert stored["status"] == expected_response
@@ -320,73 +307,6 @@ def test_planned_query_running_and_terminal_states_are_transactional(
     with run_service.uow_factory() as uow, uow.connection.cursor() as cur:
         cur.execute("SELECT status FROM search_plan_queries WHERE id=%s", (query_id,))
         assert cur.fetchone()[0] == expected_query
-
-
-@pytest.mark.skipif(
-    not TEST_DSN, reason="requires explicit disposable PostgreSQL test DSN"
-)
-def test_production_provenance_orchestrator_links_three_smart_plan_queries(
-    tmp_path, prepared_database, monkeypatch
-):
-    config = replace(
-        StoreConfig.from_env(), database_url=TEST_DSN, blob_root=tmp_path / "blobs"
-    )
-    run_service, status = _prepared_run(config, "three-smart-production-seam")
-    query_texts = [f"smart production query {index}" for index in range(3)]
-    plan_id, query_ids = _plan(run_service, status.id, query_texts)
-    adapter = _Adapter({"success": True, "data": []})
-    delegate = build_acquisition_service(config, search_adapter=adapter)
-
-    orchestrator = object.__new__(ProvenanceResumableResearchOrchestrator)
-    orchestrator.run_service = run_service
-    cast(Any, orchestrator)._acquisition = SimpleNamespace(acquisition_service=delegate)
-    orchestrator.acquisition_service = delegate
-
-    def execute_parent_seam(
-        self,
-        run_id,
-        _spec,
-        search_plan,
-        *,
-        max_adaptive_cycles=None,
-        context=None,
-    ):
-        assert max_adaptive_cycles == 1
-        assert context is not None
-        assert context["search_plan_id"] == str(plan_id)
-        return [
-            self.acquisition_service.execute_search(run_id, item["query"])
-            for item in search_plan["queries"]
-        ]
-
-    monkeypatch.setattr(ResumableResearchOrchestrator, "run", execute_parent_seam)
-    _results = orchestrator.run(
-        status.id,
-        {"schema_version": "research-spec-v1"},
-        {"queries": [{"query": text} for text in query_texts]},
-        max_adaptive_cycles=1,
-        context={"search_plan_id": str(plan_id)},
-    )
-    results = cast(list[Any], _results)
-
-    response_ids = [result.search_response_id for result in results]
-    with run_service.uow_factory() as uow, uow.connection.cursor() as cur:
-        cur.execute(
-            """SELECT sr.plan_id,sr.plan_query_id,pq.status,
-                      sr.invocation_id,sr.attempt_ordinal,sr.provenance_status
-               FROM search_responses sr
-               JOIN search_plan_queries pq
-                 ON pq.id=sr.plan_query_id AND pq.run_id=sr.run_id
-               WHERE sr.id = ANY(%s)
-               ORDER BY pq.query_index""",
-            (response_ids,),
-        )
-        rows = cur.fetchall()
-    assert [UUID(str(row[0])) for row in rows] == [plan_id] * 3
-    assert [UUID(str(row[1])) for row in rows] == query_ids
-    assert [row[2] for row in rows] == ["empty", "empty", "empty"]
-    assert all(row[3] is not None and row[4] == 1 for row in rows)
-    assert [row[5] for row in rows] == ["resolved", "resolved", "resolved"]
 
 
 @pytest.mark.skipif(

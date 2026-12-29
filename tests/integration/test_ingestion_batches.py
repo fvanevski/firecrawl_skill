@@ -766,26 +766,38 @@ def test_bounded_wave_persists_success_failed_and_cancelled_preflight_members(
     )
     assert result.error is None
     assert result.details is not None
-    summary = result.details["outcome_summary"]
-    assert summary["member_count"] == 3
-    assert summary["succeeded"] == 1
-    assert summary["failed"] == 1
-    assert summary["cancelled"] == 1
-    assert len(summary["succeeded_extraction_attempt_ids"]) == 1
-    assert len(summary["failed_extraction_attempt_ids"]) == 1
-    assert len(summary["cancelled_extraction_attempt_ids"]) == 1
-    assert summary["failure_classes"]["http_error"]["count"] == 1
-    assert summary["failure_classes"]["timeout"]["count"] == 1
     assert len(context["extracted_assets"]) == 1
     assert isinstance(context["extracted_assets"][0], ExtractedAssetRecord)
     assert context["extracted_assets"][0].candidate_id == candidates[0]
     assert isinstance(result.details["extracted_assets"][0], dict)
 
     with runs.uow_factory() as uow:
-        manifest = uow.export_invocation_by_batch(result.details["batch_id"])
-    assert len(manifest["assets"]) == 3
-    assert {item["ordinal"] for item in manifest["assets"]} == {0, 1, 2}
-    assert all(item["extraction_attempt_id"] is not None for item in manifest["assets"])
+        with uow.connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM ingestion_batches WHERE research_run_id=%s "
+                "ORDER BY started_at,id",
+                (status.id,),
+            )
+            batches = [row[0] for row in cursor.fetchall()]
+        manifests = [uow.export_invocation_by_batch(batch) for batch in batches]
+    summaries = {}
+    for manifest in manifests:
+        (page,) = manifest["assets"]
+        assert page["extraction_attempt_id"] is not None
+        summaries[page["requested_url"]] = manifest["outcome_summary"]
+    assert set(summaries) == {success_url, failed_url, cancelled_url}
+    for url, outcome in (
+        (success_url, "succeeded"),
+        (failed_url, "failed"),
+        (cancelled_url, "cancelled"),
+    ):
+        summary = summaries[url]
+        assert summary["member_count"] == 1
+        assert summary[outcome] == 1
+        assert len(summary[f"{outcome}_extraction_attempt_ids"]) == 1
+    failures = summaries[failed_url]["failure_classes"]
+    assert failures["http_error"]["count"] == 1
+    assert summaries[cancelled_url]["failure_classes"]["timeout"]["count"] == 1
 
 
 @requires_db

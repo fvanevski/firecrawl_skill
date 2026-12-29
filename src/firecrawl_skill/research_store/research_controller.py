@@ -34,6 +34,7 @@ from .exact_source_authority import (
 )
 from .handoff import HandoffBuilder
 from .invocation_service import InvocationError, InvocationRecord, InvocationService
+from .postgres import one_transaction
 from .operator_action_service import (
     ACTION_BUDGET,
     ACTION_CURATION,
@@ -169,21 +170,22 @@ class ResearchWorkflowController:
             delivery_mode=validate_delivery_mode(delivery_mode),
         )
         external_id = f"fr_{uuid4().hex}"
-        status = self.run_service.create(
-            objective,
-            external_id,
-            execution_mode=execution_mode,
-            actor_type="controller",
-            actor_identifier="ResearchWorkflowController",
-            metadata={
-                "controller": "research-controller-v1",
-                "retained_only": bool(retained_only),
-                "curated": bool(curated),
-                "run_mode": "curated" if curated else "autonomous",
-                "delivery_mode": policy.delivery_mode,
-            },
-        )
-        self._record_policy(status, policy)
+        with one_transaction(self.run_service.uow_factory):
+            status = self.run_service.create(
+                objective,
+                external_id,
+                execution_mode=execution_mode,
+                actor_type="controller",
+                actor_identifier="ResearchWorkflowController",
+                metadata={
+                    "controller": "research-controller-v1",
+                    "retained_only": bool(retained_only),
+                    "curated": bool(curated),
+                    "run_mode": "curated" if curated else "autonomous",
+                    "delivery_mode": policy.delivery_mode,
+                },
+            )
+            self._record_policy(status, policy)
         return self.continue_run(external_id)
 
     def continue_run(self, external_id: str) -> WorkflowDirective | ResearchResult:
@@ -1306,9 +1308,6 @@ class ResearchWorkflowController:
             raise ControllerBlockedError(
                 "authoritative budget has no adaptive-cycle allowance"
             )
-        external_id = status.external_id
-        if external_id is None:
-            raise ControllerBlockedError("run is missing public external identity")
         orchestrator = self.orchestrator_factory(
             OrchestratorConfig(
                 execution_mode=status.execution_mode,
@@ -1317,8 +1316,8 @@ class ResearchWorkflowController:
             )
         )
         orchestrator.run_service.hold = self.run_service.hold
-        return orchestrator.run_from_external_id(
-            external_id,
+        return orchestrator.run(
+            status.id,
             spec=serialize_model(bundle.spec),
             search_plan=bundle.plan,
             max_adaptive_cycles=cycles,

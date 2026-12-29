@@ -189,16 +189,14 @@ class CandidatePolicyService:
         except (TypeError, ValueError) as exc:
             raise CandidatePolicyError(str(exc)) from exc
 
-    def accepted_pre_extraction_replay(
-        self,
-        run_id: UUID,
-        lifecycle_revision: int,
+    def settled_selection(
+        self, run_id: UUID, lifecycle_revision: int | None = None
     ) -> dict[str, Any] | None:
-        """Return one exact soft-authorized pre-extraction scope for replay.
+        """Return the accepted page selection made at one run revision.
 
-        Hard-rejected, unresolved-soft, and violation-free checks are not replay
-        authority. More than one authorized scope at one lifecycle revision is
-        ambiguous and therefore fails closed.
+        Without a revision this is the latest round's. A check with an
+        undecided or rejected limit is not accepted. Two accepted selections at
+        one revision are ambiguous, so that fails.
         """
 
         max_rows = 100
@@ -211,48 +209,32 @@ class CandidatePolicyService:
                     """SELECT id,scope,hard_violations,soft_violations,content_sha256
                          FROM corpus_budget_checks
                         WHERE run_id=%s AND phase='pre_extraction'
-                          AND lifecycle_revision=%s
+                          AND lifecycle_revision=COALESCE(%s,(
+                            SELECT max(lifecycle_revision) FROM corpus_budget_checks
+                             WHERE run_id=%s AND phase='pre_extraction'))
                         ORDER BY created_at,id LIMIT %s""",
-                    (run_id, lifecycle_revision, max_rows + 1),
+                    (run_id, lifecycle_revision, run_id, max_rows + 1),
                 )
                 rows = cursor.fetchall()
                 if len(rows) > max_rows:
-                    raise CandidatePolicyError(
-                        "pre-extraction replay authority exceeds bounded check history"
-                    )
-                authorized: list[dict[str, Any]] = []
-                for check_id, scope, hard_rows, soft_rows, digest in rows:
-                    hard = {
-                        str(item.get("limit_name"))
-                        for item in (hard_rows or [])
-                        if isinstance(item, Mapping) and item.get("limit_name")
-                    }
-                    soft = {
-                        str(item.get("limit_name"))
-                        for item in (soft_rows or [])
-                        if isinstance(item, Mapping) and item.get("limit_name")
-                    }
-                    if hard or not soft:
+                    raise CandidatePolicyError("too many page-selection checks")
+                settled: list[dict[str, Any]] = []
+                for check_id, scope, hard, soft, digest in rows:
+                    limits = {str(item["limit_name"]) for item in soft or ()}
+                    if hard or not limits <= self._overrides(
+                        cursor, UUID(str(check_id))
+                    ):
                         continue
-                    overridden = self._overrides(cursor, UUID(str(check_id)))
-                    if not soft <= overridden:
-                        continue
-                    if not isinstance(scope, Mapping):
-                        raise CandidatePolicyError(
-                            "authorized pre-extraction replay scope is malformed"
-                        )
-                    authorized.append(
+                    settled.append(
                         {
                             "check_id": UUID(str(check_id)),
                             "scope": dict(scope),
                             "content_sha256": str(digest),
                         }
                     )
-                if len(authorized) > 1:
-                    raise CandidatePolicyError(
-                        "multiple authorized pre-extraction replay scopes exist for one revision"
-                    )
-                return authorized[0] if authorized else None
+        if len(settled) > 1:
+            raise CandidatePolicyError("more than one page selection was accepted")
+        return settled[0] if settled else None
 
     def record_rankings(
         self,
@@ -1259,12 +1241,6 @@ def decision_error_message(decision: BudgetDecision) -> str:
         )
         kind = "override required"
     return f"candidate budget {kind} phase={decision.phase} check={decision.check_id} limits={limits}"
-
-
-def _jsonable(value):
-    if isinstance(value, UUID):
-        return str(value)
-    return value
 
 
 def _sha256(value: Mapping[str, Any]) -> str:

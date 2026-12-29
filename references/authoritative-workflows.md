@@ -79,6 +79,25 @@ A `semantic_resolution_required` action is emitted only when the semantic artifa
 
 Then continue the public run returned by the controller. Hard budget violations are not approvable. Material scope change creates a child run; there is no canonical in-place mutation of the parent ResearchSpec meaning.
 
+## Continuing after an interruption
+
+A new run and an interrupted one take the same path. `fresearch continue` looks at
+the run's saved state and does what is left:
+
+| Stopped while | What happens on continue |
+|---|---|
+| Searching | Searches already answered in this round are read back, not repeated. The pages are chosen once, from all of them. |
+| Reading pages | The saved page selection is the list of work. Pages with a finished attempt are skipped, whether they were stored or unreadable. |
+| Preparing evidence | It is prepared again from the start, until an `evidence.prepared` event says it is done for this lock. |
+| Waiting for the model | The interrupted call is closed as `cancelled` and asked again under a new key. |
+
+Everything about one page (its attempt, its text, its index jobs and its coverage
+events) is saved in one transaction, so a page is stored whole or not at all. Only
+the page being read or saved when the run stopped can be fetched twice.
+
+A run and its settings are also created together, so every run that exists can be
+continued.
+
 ## Retained-only and curated research
 
 Use high-level policy at run creation rather than outer-agent lifecycle choreography:

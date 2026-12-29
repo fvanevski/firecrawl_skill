@@ -1,6 +1,5 @@
 """Persistent research asset store for the Firecrawl skill."""
 
-from . import bounded_orchestrator as _bounded_orchestrator
 from . import corpus_service as _corpus_service
 from . import postgres as _postgres
 from . import run_service as _run_service
@@ -112,7 +111,7 @@ _postgres.PostgresUnitOfWork.persist_ingest = _persist_ingest_compatibility_faca
 # class methods remain directly callable for the published #217 behavioral API;
 # they are not generic repository-routing delegates and no entered-UoW instance
 # aliases are installed for unrelated domain operations.
-install_issue_217_contract(_postgres, _corpus_service, _bounded_orchestrator)
+install_issue_217_contract(_postgres, _corpus_service)
 _postgres.PostgresUnitOfWork._has_sealed_at_column = staticmethod(_has_sealed_at_column)
 _postgres.PostgresUnitOfWork._has_extraction_attempt_id_column = staticmethod(
     _has_extraction_attempt_id_column

@@ -6,7 +6,6 @@ import ast
 import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -37,10 +36,12 @@ class TestProductionSmartComposition:
     def test_production_builders_are_bounded(self, monkeypatch):
         import firecrawl_skill.research_store.composition as container
         from firecrawl_skill.research_store.bounded_orchestrator import (
-            BoundedAcquisitionStage,
             BoundedExtractionStage,
         )
         from firecrawl_skill.research_store.orchestrator import OrchestratorConfig
+        from firecrawl_skill.research_store.planned_acquisition import (
+            DeterministicPlannedAcquisitionStage,
+        )
 
         run_service = MagicMock()
         run_service.uow_factory = MagicMock()
@@ -69,17 +70,14 @@ class TestProductionSmartComposition:
         config = MagicMock()
         config.require_database.return_value = None
 
-        for build in (
-            container.build_production_orchestrator,
-            container.build_production_resumable_orchestrator,
-        ):
-            orchestrator = build(
-                config,
-                orchestrator_config=OrchestratorConfig(),
-            )
+        orchestrator = container.build_production_resumable_orchestrator(
+            config, orchestrator_config=OrchestratorConfig()
+        )
 
-            assert isinstance(orchestrator._acquisition, BoundedAcquisitionStage)
-            assert isinstance(orchestrator._extraction, BoundedExtractionStage)
+        assert isinstance(
+            orchestrator._acquisition, DeterministicPlannedAcquisitionStage
+        )
+        assert isinstance(orchestrator._extraction, BoundedExtractionStage)
 
 
 class TestResumeDependencyDirection:
@@ -102,17 +100,9 @@ class TestResumeDependencyDirection:
 @pytest.mark.skipif(
     not TEST_DSN, reason="requires explicit disposable PostgreSQL test DSN"
 )
-def test_resume_strategy_order_packet_revision_and_branch_cap():
-    """Persisted strategy order must survive resume and determine the capped subset."""
-    from firecrawl_skill.research_domain import load_model, serialize_model
+def test_resume_strategy_order_and_packet_revision():
+    """Follow-up searches come back oldest first; rejected ones do not."""
     from firecrawl_skill.research_store import postgres as pg
-    from firecrawl_skill.research_store.bounded_orchestrator import (
-        BoundedAcquisitionStage,
-    )
-    from firecrawl_skill.research_store.budget_policy import (
-        DEFAULT_POLICY,
-        conservative_research_spec,
-    )
     from firecrawl_skill.research_store.postgres import migrate
     from firecrawl_skill.research_store.resume_state_repository import (
         PostgresResumeStateReader,
@@ -211,58 +201,6 @@ def test_resume_strategy_order_packet_revision_and_branch_cap():
         "adaptive-newest",
     ]
     assert reader.packet_revision(run_id) == 7
-
-    spec = serialize_model(conservative_research_spec("resume order", "general"))
-    budget = DEFAULT_POLICY.evaluate(
-        load_model(spec),
-        spec_revision=1,
-        run_revision=0,
-    )
-    cap = budget.effective_caps.max_search_branches
-    assert cap >= 2
-
-    original_query = "original-already-executed"
-    executed = {original_query}
-    executed.update(f"already-{index}" for index in range(max(0, cap - 2)))
-    assert len(executed) == cap - 1
-
-    calls: list[str] = []
-
-    class Acquisition:
-        def execute_search(self, _run_id, query_text, **_kwargs):
-            calls.append(query_text)
-            return SimpleNamespace(
-                search_response_id=uuid4(),
-                candidate_count=0,
-                candidates=[],
-                search_response={},
-            )
-
-    run_service = MagicMock()
-    stage = BoundedAcquisitionStage(
-        run_service=run_service,
-        acquisition_service=Acquisition(),
-        coverage_service=MagicMock(),
-        strategy_service=MagicMock(),
-        config=MagicMock(),
-    )
-    context = {
-        "spec": spec,
-        "search_plan": {"queries": [{"query": original_query}]},
-        "authorized_queries": authorized,
-        "executed_query_texts": executed,
-    }
-    result = stage.execute(
-        run_id,
-        0,
-        None,
-        "acquiring",
-        context,
-    )
-
-    assert result.error is None
-    assert calls == ["adaptive-oldest"]
-    run_service.transition.assert_called_once()
 
 
 def test_resume_reader_uses_single_canonical_strategy_projection():

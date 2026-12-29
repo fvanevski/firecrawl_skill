@@ -97,23 +97,12 @@ def _wrapped_result(
 
 
 class TestCanonicalRouting:
-    def test_canonical_adapter_and_composition_are_bounded(self):
-        from firecrawl_skill.research_store.composition import (
-            build_production_orchestrator,
-        )
-
+    def test_canonical_adapter_is_bounded(self):
         assert (
             BoundedFirecrawlSearchAdapter.__module__
             == "firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl"
         )
         assert not hasattr(research_store, "FirecrawlSearchAdapter")
-        # Composition root explicitly injects bounded stages
-        # Verify the composition root passes bounded classes
-        import inspect
-
-        source = inspect.getsource(build_production_orchestrator)
-        assert "BoundedAcquisitionStage" in source
-        assert "BoundedExtractionStage" in source
 
 
 class TestSuitabilityPolicy:
@@ -527,12 +516,11 @@ class TestProductionExtractionSeam:
         )
         result = stage.execute(uuid4(), 4, 1, "extracting", context)
         assert result.error is None
-        assert len(corpus.calls) == 1
-        assert len(corpus.calls[0]["requests"]) == 2
-        assert corpus.calls[0]["requests"][0]["requested_url"] == good
-        assert corpus.calls[0]["requests"][1]["requested_url"] == empty
-        assert "request" not in corpus.calls[0]["requests"][1]
-        assert corpus.calls[0]["requests"][1].get("extraction_attempt_id") is not None
+        (good_page,), (empty_page,) = [call["requests"] for call in corpus.calls]
+        assert good_page["requested_url"] == good
+        assert empty_page["requested_url"] == empty
+        assert "request" not in empty_page
+        assert empty_page.get("extraction_attempt_id") is not None
         assert any(item["exit_status"] == "succeeded" for item in extraction.completed)
         rejected = [
             item

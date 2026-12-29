@@ -22,6 +22,9 @@ the pages and writes the lock.
   over the larger set. Old locks and their members are kept.
 - **Repeating after an interruption** is safe. A lock made at the run's current
   revision is reused; one from an earlier revision is replaced.
+- **Evidence is prepared from the newest lock** in `coverage_review`. An
+  `evidence.prepared` event, written last, marks it done; until then a continued run
+  prepares it again.
 - **A page-limit question** still pauses the run in `indexing` for a person.
 
 ## The index is not part of a run

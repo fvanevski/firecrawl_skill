@@ -26,14 +26,13 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, replace
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Any
 from uuid import UUID, uuid4
 
 from firecrawl_skill.research_domain import load_model, serialize_model
-from firecrawl_skill.research_domain.models import ResearchSpec
+from firecrawl_skill.research_domain.models import ResearchSpec, TerminalDecisionOutcome
 from firecrawl_skill.research_store.acquisition.ports import AcquisitionExecutor
-from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
 
 from .assessment.coverage import CoverageService
 from .asset_promotion_service import AssetPromotionError, AssetPromotionService
@@ -46,7 +45,6 @@ from .query_policy import (
     parse_query_structure,
     semantic_query_proposals,
 )
-from .read_models import ExtractedAssetRecord, extracted_asset_to_dict
 from .run_service import (
     ResearchRunService,
 )
@@ -64,14 +62,6 @@ from .stages import (
     decision_to_state,
 )
 from .strategy_service import StrategyRevisionService
-from .terminal_decision import (
-    TerminalDecision,
-    TerminalDecisionConfig,
-    TerminalDecisionOutcome,
-    TerminalDecisionPolicy,
-    TerminalDecisionPolicyError,
-)
-from .terminal_decision_service import TerminalDecisionService
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +104,6 @@ class OrchestratorConfig:
     execution_mode: str = "autonomous_local"
     budget_policy_version: str = "budget-policy-v1"
     max_adaptive_cycles: int = 10
-    resume_on_conflict: bool = True
     resource_governor: Any = None
     host_artifact_supplier: Any = None
 
@@ -333,472 +322,6 @@ class CorpusReviewStage:
             details={
                 ContextKeys.COVERAGE_STATUS: "unassessed",
                 ContextKeys.OVERALL_STATUS: "unassessed",
-            },
-        )
-
-
-class AcquisitionStage:
-    """Execute search queries and persist candidates."""
-
-    def __init__(
-        self,
-        run_service: ResearchRunService,
-        acquisition_service: AcquisitionExecutor,
-        coverage_service: CoverageService,
-        strategy_service: StrategyRevisionService,
-        config: StoreConfig,
-    ) -> None:
-        self.run_service = run_service
-        self.acquisition_service = acquisition_service
-        self.coverage_service = coverage_service
-        self.strategy_service = strategy_service
-        self.config = config
-
-    def execute(
-        self,
-        run_id: UUID,
-        run_revision: int,
-        coverage_revision: int | None,
-        run_state: str,
-        context: dict[str, Any],
-    ) -> StageResult:
-        if run_state not in ("acquiring", "coverage_review"):
-            return StageResult.failed(
-                "acquisition",
-                f"acquisition stage requires acquiring/coverage_review state, got {run_state}",
-            )
-        search_plan = context.get("search_plan")
-        if search_plan is None:
-            return StageResult.failed(
-                "acquisition", "Search plan not available for acquisition"
-            )
-        queries = search_plan.get("queries", [])
-        try:
-            budget = DEFAULT_POLICY.evaluate(
-                load_model(context["spec"]),
-                spec_revision=int(context.get(ContextKeys.SPEC_REVISION, 1)),
-                run_revision=run_revision,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return StageResult.failed(
-                "acquisition", f"could not evaluate acquisition budget: {exc}"
-            )
-        caps = budget.effective_caps
-        context["effective_resource_caps"] = caps.to_dict()
-        source_target = min(
-            caps.max_successful_extractions,
-            _minimum_authoritative_source_target(context["spec"]),
-        )
-        attempt_target = min(caps.max_extraction_attempts, source_target + 3)
-        authorized_proposals = context.get(ContextKeys.AUTHORIZED_QUERIES, [])
-        if authorized_proposals:
-            existing_texts = {q.get("query", "") for q in queries}
-            for proposal in authorized_proposals:
-                for q in proposal.get("proposed_queries", []):
-                    query_text = q.get("query", "")
-                    if query_text and query_text not in existing_texts:
-                        queries.append(q)
-                        existing_texts.add(query_text)
-        if not queries:
-            return StageResult.failed(
-                "acquisition", "Search plan has no queries to execute"
-            )
-        response_ids = []
-        candidate_count = 0
-        successful_urls = 0
-        candidate_ids = []
-        raw_ingest_requests: list[dict[str, Any]] = []
-        candidate_targets: dict[str, list[str]] = context.setdefault(
-            "candidate_coverage_items", {}
-        )
-        scheduled_candidates: set[str] = context.setdefault(
-            "scheduled_candidate_ids", set()
-        )
-        executed_queries: set[str] = context.setdefault("executed_query_texts", set())
-        extraction_attempt_count = int(context.get("extraction_attempt_count", 0))
-        successful_extraction_count = int(context.get("successful_extraction_count", 0))
-        coverage_by_subject = {
-            str(item["subject_id"]): str(item["coverage_item_id"])
-            for item in context.get("coverage_items", [])
-        }
-        for query in queries:
-            query_text = query.get("query", "")
-            if not query_text or query_text in executed_queries:
-                continue
-            if len(executed_queries) >= caps.max_search_branches:
-                break
-            try:
-                result = self.acquisition_service.execute_search(
-                    run_id,
-                    query_text,
-                    backend=(
-                        "firecrawl_scrape"
-                        if query.get("facet") == "benchmark_source"
-                        else "firecrawl"
-                    ),
-                    idempotency_key=f"acquire:{run_id}:{query_text}",
-                    limit=caps.results_per_branch,
-                )
-                executed_queries.add(query_text)
-                response_ids.append(str(result.search_response_id))
-                candidate_count += result.candidate_count
-                query_targets = [
-                    coverage_by_subject[target]
-                    for target in (
-                        list(query.get("target_question_ids", []))
-                        + list(query.get("target_claim_ids", []))
-                    )
-                    if target in coverage_by_subject
-                ]
-                if query.get("intended_source_classes"):
-                    query_targets.extend(
-                        str(item["coverage_item_id"])
-                        for item in context.get("coverage_items", [])
-                        if item.get("item_type") == "source_requirement"
-                    )
-                if query.get("freshness_requirement"):
-                    query_targets.extend(
-                        str(item["coverage_item_id"])
-                        for item in context.get("coverage_items", [])
-                        if item.get("item_type") == "freshness_requirement"
-                    )
-                query_targets = list(dict.fromkeys(query_targets))
-                for cand in result.candidates:
-                    cid = cand.candidate_id
-                    cid_str = str(cid)
-                    candidate_ids.append(cid_str)
-                    existing_targets = candidate_targets.setdefault(cid_str, [])
-                    for target in query_targets:
-                        if target not in existing_targets:
-                            existing_targets.append(target)
-                    if cid_str in scheduled_candidates:
-                        continue
-                    if extraction_attempt_count >= attempt_target:
-                        continue
-                    scheduled_candidates.add(cid_str)
-                    raw_item = cand.raw_item
-                    markdown = raw_item.get("markdown")
-                    metadata = raw_item.get("metadata") or {}
-                    request_metadata = {
-                        "candidate_id": str(cid),
-                        "candidate_occurrence_id": str(cand.occurrence_id),
-                        "search_response_id": str(result.search_response_id),
-                        "firecrawl": {
-                            "result_index": len(raw_ingest_requests),
-                            "scrape_id": metadata.get("scrapeId"),
-                            "source_url": metadata.get("sourceURL")
-                            or cand.canonical_url,
-                            "status_code": metadata.get("statusCode"),
-                        },
-                    }
-                    if isinstance(markdown, str) and markdown.strip():
-                        if successful_extraction_count >= source_target:
-                            continue
-                        from .domain import IngestRequest
-
-                        raw_ingest_requests.append(
-                            {
-                                "request": IngestRequest(
-                                    requested_url=cand.canonical_url
-                                    or cand.original_url,
-                                    final_url=metadata.get("url")
-                                    or metadata.get("sourceURL")
-                                    or cand.canonical_url,
-                                    content=markdown.encode("utf-8"),
-                                    normalized_content=markdown.encode("utf-8"),
-                                    mime_type="text/markdown",
-                                    title=cand.title,
-                                    http_status=metadata.get("statusCode"),
-                                    firecrawl_version="cli-1.19.27",
-                                    crawl_options={
-                                        "operation": "search --scrape",
-                                        "formats": ["markdown"],
-                                    },
-                                    metadata=request_metadata,
-                                ),
-                                "metadata": request_metadata,
-                            }
-                        )
-                        successful_urls += 1
-                        successful_extraction_count += 1
-                    else:
-                        raw_ingest_requests.append(
-                            {
-                                "requested_url": cand.canonical_url
-                                or cand.original_url
-                                or "unknown:",
-                                "error": "Firecrawl candidate has no scraped markdown",
-                                "metadata": request_metadata,
-                            }
-                        )
-                    extraction_attempt_count += 1
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("acquisition query failed: %s — %s", query_text, exc)
-        if coverage_revision is not None:
-            try:
-                wave_count = context.get(ContextKeys.WAVE_COUNT, 0)
-                for i, cand_id in enumerate(candidate_ids):
-                    for item_id in candidate_targets.get(cand_id, []):
-                        self.coverage_service.apply_candidate_identified(
-                            run_id,
-                            UUID(item_id),
-                            candidate_id=UUID(cand_id),
-                            idempotency_key=(
-                                f"acquire:cand:{run_id}:w{wave_count}:{i}:{item_id}"
-                            ),
-                        )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("coverage update after acquisition failed: %s", exc)
-        context[ContextKeys.SEARCH_RESPONSE_IDS] = response_ids
-        context[ContextKeys.CANDIDATE_COUNT] = candidate_count
-        context[ContextKeys.SUCCESSFUL_URLS] = successful_urls
-        context["raw_ingest_requests"] = raw_ingest_requests
-        context["extraction_attempt_count"] = extraction_attempt_count
-        context["successful_extraction_count"] = successful_extraction_count
-        if raw_ingest_requests:
-            self.run_service.transition(
-                run_id,
-                "extracting",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="AcquisitionStage",
-                triggering_event="run.extracting",
-                reason=f"acquired {candidate_count} candidates",
-            )
-            return StageResult.ok(
-                "acquisition",
-                f"executed {len(queries)} queries, {candidate_count} candidates",
-                details={
-                    ContextKeys.SEARCH_RESPONSE_IDS: response_ids,
-                    ContextKeys.CANDIDATE_COUNT: candidate_count,
-                    ContextKeys.SUCCESSFUL_URLS: successful_urls,
-                },
-            )
-        self.run_service.transition(
-            run_id,
-            "coverage_review",
-            expected_revision=run_revision,
-            idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
-            actor_type="orchestrator",
-            actor_identifier="AcquisitionStage",
-            triggering_event="run.coverage_review",
-            reason="no candidates acquired, reviewing coverage",
-        )
-        return StageResult.ok(
-            "acquisition",
-            f"executed {len(queries)} queries, 0 candidates (empty)",
-            details={
-                ContextKeys.SEARCH_RESPONSE_IDS: response_ids,
-                ContextKeys.CANDIDATE_COUNT: 0,
-                ContextKeys.SUCCESSFUL_URLS: 0,
-            },
-        )
-
-
-class ExtractionStage:
-    """Extract content from acquired candidates."""
-
-    def __init__(
-        self,
-        run_service: ResearchRunService,
-        coverage_service: CoverageService,
-        config: StoreConfig,
-        corpus_service: Any | None = None,
-        extraction_service: Any | None = None,
-    ) -> None:
-        self.run_service = run_service
-        self.coverage_service = coverage_service
-        self.config = config
-        self.corpus_service = corpus_service
-        self.extraction_service = extraction_service
-
-    def execute(
-        self,
-        run_id: UUID,
-        run_revision: int,
-        coverage_revision: int | None,
-        run_state: str,
-        context: dict[str, Any],
-    ) -> StageResult:
-        if run_state not in ("extracting", "coverage_review"):
-            return StageResult.failed(
-                "extraction",
-                f"extraction stage requires extracting/coverage_review state, got {run_state}",
-            )
-        raw_requests = list(context.get("raw_ingest_requests") or [])
-        if not self.corpus_service or not self.extraction_service:
-            return StageResult.failed(
-                "extraction", "authoritative corpus/extraction services unavailable"
-            )
-        if not raw_requests:
-            return StageResult.failed(
-                "extraction", "candidates contain no authoritative scraped content"
-            )
-
-        attempt_by_ordinal: dict[int, dict[str, Any]] = {}
-        for ordinal, item in enumerate(raw_requests):
-            metadata = item.get("metadata", {})
-            candidate_raw = metadata.get("candidate_id")
-            if not candidate_raw:
-                return StageResult.failed(
-                    "extraction", "extraction request is missing candidate provenance"
-                )
-            candidate_id = UUID(str(candidate_raw))
-            attempt_id = self.extraction_service.create_attempt(
-                candidate_id=candidate_id,
-                run_id=run_id,
-                method="firecrawl_main_content",
-                method_version="cli-1.19.27",
-                requested_format="markdown",
-            )
-            request = item.get("request")
-            raw_blob = normalized_blob = None
-            if request is not None:
-                raw_blob = self.extraction_service.store_raw_blob(request.content)
-                normalized = request.normalized_content or request.content
-                normalized_blob = self.extraction_service.store_normalized_blob(
-                    normalized
-                )
-                item["request"] = replace(request, extraction_attempt_id=attempt_id)
-            attempt_by_ordinal[ordinal] = {
-                "attempt_id": attempt_id,
-                "candidate_id": candidate_id,
-                "raw_blob": raw_blob,
-                "normalized_blob": normalized_blob,
-                "metadata": metadata,
-            }
-        invocation_id = f"extract:{run_id}:w{context.get(ContextKeys.WAVE_COUNT, 0)}"
-        run_status = self.run_service.status(run_id=run_id)
-        if not run_status.external_id:
-            return StageResult.failed(
-                "extraction", "research run has no external ID for asset linkage"
-            )
-        try:
-            manifest = self.corpus_service.ingest_batch(
-                invocation_id=invocation_id,
-                operation="orchestration_extract",
-                requests=raw_requests,
-                research_run_external_id=run_status.external_id,
-                metadata={"run_id": str(run_id), "authority": "firecrawl-cli-1.19.27"},
-            )
-        except Exception as exc:  # noqa: BLE001
-            return StageResult.failed(
-                "extraction", f"authoritative corpus ingestion failed: {exc}"
-            )
-        completed_assets: list[ExtractedAssetRecord] = []
-        wave_count = context.get(ContextKeys.WAVE_COUNT, 0)
-        targets = context.get("candidate_coverage_items", {})
-        for asset in manifest.get("assets", []):
-            ordinal = int(asset["ordinal"])
-            attempt = attempt_by_ordinal[ordinal]
-            succeeded = asset.get("status") == "complete"
-            self.extraction_service.complete_attempt(
-                attempt_id=attempt["attempt_id"],
-                exit_status="succeeded" if succeeded else "failed",
-                raw_blob=attempt["raw_blob"],
-                normalized_blob=attempt["normalized_blob"],
-                parser_used=self.config.parser_version if succeeded else None,
-                failure_class=(
-                    "none"
-                    if succeeded
-                    else _extraction_failure_class(asset.get("error"))
-                ),
-                http_status=attempt["metadata"].get("firecrawl", {}).get("status_code"),
-                backend_status=asset.get("status"),
-                error_message=asset.get("error"),
-            )
-            candidate_id = attempt["candidate_id"]
-            source_url = asset.get("requested_url")
-            for item_id in targets.get(str(candidate_id), []):
-                self.coverage_service.apply_extraction_attempted(
-                    run_id,
-                    UUID(item_id),
-                    source_url=source_url,
-                    extraction_status="success" if succeeded else "failed",
-                    idempotency_key=(
-                        f"extract:{run_id}:w{wave_count}:{candidate_id}:{item_id}"
-                    ),
-                )
-            if not succeeded:
-                continue
-            if not asset.get("snapshot_id") or not asset.get("chunk_ids"):
-                return StageResult.failed(
-                    "extraction", "complete corpus asset lacks snapshot/chunk identity"
-                )
-            self.extraction_service.select_final_attempt(
-                candidate_id=candidate_id,
-                attempt_id=attempt["attempt_id"],
-                selection_reason="authoritative Firecrawl markdown persisted",
-            )
-            authoritative_asset = ExtractedAssetRecord.from_manifest_mapping(
-                asset,
-                candidate_id=candidate_id,
-                extraction_attempt_id=attempt["attempt_id"],
-            )
-            completed_assets.append(authoritative_asset)
-            for item_id in targets.get(str(candidate_id), []):
-                self.coverage_service.apply_asset_acquired(
-                    run_id,
-                    UUID(item_id),
-                    source_url=source_url,
-                    idempotency_key=(
-                        f"acquired:{run_id}:w{wave_count}:{candidate_id}:{item_id}"
-                    ),
-                )
-        if "batch_id" in manifest:
-            success_count = sum(
-                1 for a in manifest.get("assets", []) if a.get("status") == "complete"
-            )
-            failure_count = len(manifest.get("assets", [])) - success_count
-            batch_status = (
-                "complete"
-                if failure_count == 0
-                else ("failed" if success_count == 0 else "partial")
-            )
-            try:
-                self.corpus_service.finalize_ingestion_batch(
-                    manifest["batch_id"], batch_status
-                )
-            except Exception as exc:  # noqa: BLE001
-                return StageResult.failed(
-                    "extraction", f"authoritative batch finalization failed: {exc}"
-                )
-        extraction_success_count = len(completed_assets)
-        context.setdefault("extracted_assets", []).extend(completed_assets)
-        context[ContextKeys.EXTRACTION_SUCCESS_COUNT] = extraction_success_count
-        context[ContextKeys.EXTRACTION_ATTEMPTS] = len(raw_requests)
-        if extraction_success_count > 0:
-            self.run_service.transition(
-                run_id,
-                "indexing",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="ExtractionStage",
-                triggering_event="run.indexing",
-                reason=f"extraction succeeded for {extraction_success_count} sources",
-            )
-        else:
-            self.run_service.transition(
-                run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="ExtractionStage",
-                triggering_event="run.coverage_review",
-                reason="no successful extractions, reviewing coverage",
-            )
-        return StageResult.ok(
-            "extraction",
-            f"{extraction_success_count} successful extractions",
-            details={
-                ContextKeys.EXTRACTION_SUCCESS_COUNT: extraction_success_count,
-                ContextKeys.EXTRACTION_ATTEMPTS: len(raw_requests),
-                "extracted_assets": [
-                    extracted_asset_to_dict(asset) for asset in completed_assets
-                ],
             },
         )
 
@@ -1201,10 +724,14 @@ class CoverageReviewStage:
                     coverage_revision=coverage_revision,
                     spec=context.get("spec"),
                     unresolved_items=unresolved[:10],
-                    executed_queries=context.get("executed_query_texts", ()),
-                    max_search_branches=context.get("effective_resource_caps", {}).get(
-                        "max_search_branches"
-                    ),
+                    executed_queries={
+                        text
+                        for row in self.run_service.list_search_responses(run_id)
+                        if (text := str(row.get("query_text") or "").strip())
+                    },
+                    max_search_branches=(context.get("authoritative_budget") or {})
+                    .get("effective_caps", {})
+                    .get("max_search_branches"),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning("local semantic adaptive planning failed: %s", exc)
@@ -1402,48 +929,6 @@ class CoverageReviewStage:
         return fresh or queries
 
 
-class NextActionStage:
-    """Execute the authorized next action."""
-
-    def __init__(
-        self,
-        run_service: ResearchRunService,
-        strategy_service: StrategyRevisionService,
-    ) -> None:
-        self.run_service = run_service
-        self.strategy_service = strategy_service
-
-    def execute(
-        self,
-        run_id: UUID,
-        run_revision: int,
-        coverage_revision: int | None,
-        run_state: str,
-        context: dict[str, Any],
-    ) -> StageResult:
-        if run_state not in ("acquiring", "extracting", "retrieving", "synthesizing"):
-            return StageResult.failed(
-                "next_action",
-                f"next_action stage requires acquiring/extracting/retrieving/synthesizing state, got {run_state}",
-            )
-        decision_id = context.get(ContextKeys.STRATEGY_DECISION_ID)
-        if decision_id:
-            try:
-                decision = self.strategy_service.get_decision(run_id, decision_id)
-                if decision.outcome != "accepted":
-                    return StageResult.failed(
-                        "next_action",
-                        f"strategy decision {decision_id} was rejected: {decision.rejection_reasons}",
-                    )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("strategy decision validation failed: %s", exc)
-        return StageResult.ok(
-            "next_action",
-            f"executing {run_state} action",
-            details={ContextKeys.NEXT_ACTION: run_state},
-        )
-
-
 class SynthesisStage:
     """Execute bounded autonomous-local synthesis via ReportService."""
 
@@ -1636,7 +1121,10 @@ class TerminalStage:
 
 
 class ResearchOrchestrator:
-    """Coverage-led research orchestrator over injected collaborators.
+    """The stages of a run and what they share.
+
+    ``ResumableResearchOrchestrator`` drives them; there is one path for new and
+    interrupted runs.
 
     Production callers must construct this class through
     ``firecrawl_skill.research_store.composition``. The application object has
@@ -1652,13 +1140,12 @@ class ResearchOrchestrator:
         acquisition_service: AcquisitionExecutor,
         config: StoreConfig,
         corpus_service: Any | None = None,
-        terminal_config: TerminalDecisionConfig | None = None,
-        terminal_service: TerminalDecisionService | None = None,
         orchestrator_config: OrchestratorConfig | None = None,
         extraction_service: Any | None = None,
         evidence_service: Any | None = None,
-        acquisition_stage_cls: type[AcquisitionStage] | None = None,
-        extraction_stage_cls: type[ExtractionStage] | None = None,
+        *,
+        acquisition_stage_cls: Callable[..., StageHandler],
+        extraction_stage_cls: Callable[..., StageHandler],
     ) -> None:
         self.run_service = run_service
         self.coverage_service = coverage_service
@@ -1667,16 +1154,12 @@ class ResearchOrchestrator:
         self.config = config
         self.orchestrator_config = orchestrator_config or OrchestratorConfig()
         self.corpus_service = corpus_service
-        self._terminal_config = terminal_config or TerminalDecisionConfig()
-        self._terminal_decision_service = terminal_service
         self._planning = PlanningStage(run_service, config)
         self._corpus_review = CorpusReviewStage(run_service, coverage_service)
-        _acq_cls = acquisition_stage_cls or AcquisitionStage
-        self._acquisition = _acq_cls(
+        self._acquisition = acquisition_stage_cls(
             run_service, acquisition_service, coverage_service, strategy_service, config
         )
-        _ext_cls = extraction_stage_cls or ExtractionStage
-        self._extraction = _ext_cls(
+        self._extraction = extraction_stage_cls(
             run_service,
             coverage_service,
             config,
@@ -1699,7 +1182,6 @@ class ResearchOrchestrator:
             config,
             host_artifact_supplier=self.orchestrator_config.host_artifact_supplier,
         )
-        self._next_action = NextActionStage(run_service, strategy_service)
         self._synthesis = SynthesisStage(
             run_service,
             config,
@@ -1716,59 +1198,9 @@ class ResearchOrchestrator:
             "indexing": self._indexing,
             "evidence_preparation": self._evidence_preparation,
             "coverage_review": self._coverage_review,
-            "next_action": self._next_action,
             "synthesis": self._synthesis,
             "terminal": self._terminal,
         }
-
-    def run(
-        self,
-        run_id: UUID,
-        spec: dict[str, Any],
-        search_plan: dict[str, Any],
-        *,
-        max_adaptive_cycles: int | None = None,
-        context: dict[str, Any] | None = None,
-    ) -> OrchestratorResult:
-        from .orchestration.commands import RunResearchCommand
-        from .orchestration.lifecycle import run_research
-
-        command = RunResearchCommand(
-            run_id=run_id,
-            spec=spec,
-            search_plan=search_plan,
-            max_adaptive_cycles=max_adaptive_cycles,
-            context=dict(context or {}),
-        )
-        return run_research(self, command)
-
-    def run_from_external_id(
-        self,
-        external_id: str,
-        spec: dict[str, Any],
-        search_plan: dict[str, Any],
-        *,
-        create_if_missing: bool = True,
-        **kwargs: Any,
-    ) -> OrchestratorResult:
-        try:
-            run_status = self.run_service.status(external_id=external_id)
-            run_id = run_status.id
-        except KeyError:
-            if not create_if_missing:
-                return OrchestratorResult(
-                    run_id=UUID(int=0),
-                    final_state="not_found",
-                    outcome="not_found",
-                    error=f"run {external_id} not found and create_if_missing=False",
-                )
-            run_status = self.run_service.create(
-                objective=spec.get("objective", external_id),
-                external_id=external_id,
-                execution_mode=self.orchestrator_config.execution_mode,
-            )
-            run_id = run_status.id
-        return self.run(run_id, spec, search_plan, **kwargs)
 
     def _execute_stage(
         self,
@@ -1806,62 +1238,6 @@ class ResearchOrchestrator:
             error=result.error,
         )
 
-    def _check_budget(self, context: dict[str, Any], run_id: UUID) -> bool:
-        wave_count = context.get(ContextKeys.WAVE_COUNT, 0)
-        max_cycles = context.get(
-            "_max_adaptive_cycles", self.orchestrator_config.max_adaptive_cycles
-        )
-        return wave_count >= max_cycles
-
-    def _check_no_progress(self, context: dict[str, Any], run_id: UUID) -> bool:
-        previous_status = context.get("_previous_coverage_status")
-        current_status = context.get(ContextKeys.OVERALL_STATUS)
-        if previous_status and current_status == previous_status:
-            return True
-        if current_status:
-            context["_previous_coverage_status"] = current_status
-        return False
-
-    def _evaluate_terminal_decision(
-        self,
-        context: dict[str, Any],
-        run_id: UUID,
-        run_revision: int,
-        coverage_revision: int,
-    ) -> TerminalDecision | None:
-        try:
-            policy = TerminalDecisionPolicy(self._terminal_config)
-            return policy.evaluate(
-                run_id=run_id,
-                run_revision=run_revision,
-                coverage_revision=coverage_revision,
-                overall_status=context.get(ContextKeys.OVERALL_STATUS, "unassessed"),
-                budget_exhausted=context.get("_budget_exhausted", False),
-                no_progress=context.get("_no_progress", False),
-                strategy_revision_count=context.get("_strategy_revision_count", 0),
-                wall_clock_seconds=(
-                    time.monotonic()
-                    - context.get(ContextKeys.WALL_CLOCK_START, time.monotonic())
-                ),
-                wall_clock_limit_seconds=self._terminal_config.max_wall_clock_seconds,
-                new_candidate_count=context.get("_new_candidate_count", 0),
-                new_asset_count=context.get("_new_asset_count", 0),
-                changed_coverage_count=context.get("_changed_coverage_count", 0),
-                equivalent_proposal_count=context.get("_equivalent_proposal_count", 0),
-                repeated_extraction_failures=context.get(
-                    "_repeated_extraction_failures", 0
-                ),
-                repeated_retrieval_count=context.get("_repeated_retrieval_count", 0),
-                unresolved_gap=context.get("_unresolved_gap", ""),
-                unsatisfiable_source=context.get("_unsatisfiable_source", False),
-            )
-        except TerminalDecisionPolicyError as exc:
-            logger.warning(
-                "terminal decision policy evaluation failed, falling back to budget check: %s",
-                exc,
-            )
-            return None
-
     def _failed_result(self, run_id: UUID, error: str) -> OrchestratorResult:
         try:
             status = self.run_service.status(run_id=run_id)
@@ -1892,13 +1268,10 @@ __all__ = [
     "STRATEGY_DECISION_PARTIAL",
     "STRATEGY_DECISION_SEARCH",
     "STRATEGY_DECISION_SYNTHESIZE",
-    "AcquisitionStage",
     "ContextKeys",
     "CorpusReviewStage",
     "CoverageReviewStage",
-    "ExtractionStage",
     "IndexingStage",
-    "NextActionStage",
     "OrchestratorConfig",
     "OrchestratorResult",
     "PlanningStage",
@@ -1907,10 +1280,6 @@ __all__ = [
     "StageOutcome",
     "StageResult",
     "SynthesisStage",
-    "TerminalDecisionConfig",
-    "TerminalDecisionOutcome",
-    "TerminalDecisionPolicy",
-    "TerminalDecisionService",
     "TerminalStage",
     "_coverage_decision",
     "decision_to_state",

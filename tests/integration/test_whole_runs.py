@@ -412,7 +412,11 @@ class Lab:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
         self.world.release()
-        return self.sql("SELECT external_run_id FROM research_runs")[0][0]
+        return self.run_id()
+
+    def run_id(self) -> str:
+        rows = self.sql("SELECT external_run_id FROM research_runs")
+        return rows[0][0] if rows else ""
 
     def kill_before_write(
         self, process_args: list[str], table: str, when: str = "true"
@@ -441,7 +445,7 @@ class Lab:
             for (pid,) in held:
                 control.execute("SELECT pg_terminate_backend(%s)", (pid,))
             control.execute(f"DROP TRIGGER hold ON {table}")
-        return self.sql("SELECT external_run_id FROM research_runs")[0][0]
+        return self.run_id()
 
     def sql(self, query: str) -> list[tuple[Any, ...]]:
         with connect(self.dsn) as connection:
@@ -578,7 +582,63 @@ def test_a_run_killed_while_saving_can_be_continued(lab: Any, table: str) -> Non
     run = lab(world)
     run_id = run.kill_before_write(["run", BOTH], table)
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
+    # Killed at "documents", the run was still saving the page it had just read.
+    # That page was not stored, so it alone is read again.
+    assert world.events["scrape"] == len(world.pages) + (table == "documents")
+
+
+@pytest.mark.parametrize(
+    ("event", "count"), [("search", 2), ("scrape", 3), ("scrape", 4), ("claims", 2)]
+)
+def test_a_run_killed_in_its_second_round_can_be_continued(
+    lab: Any, event: str, count: int
+) -> None:
+    first = _pages("first", f"{OTHER} Note 1.", f"{OTHER} Note 2.")
+    world = World({QUESTION: ANSWER}, [first, _pages("docs", ANSWER, OTHER)])
+    run = lab(world)
+    world.stop_at(event, count)
+    run_id = run.kill(run.start("run", QUESTION))
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
+    assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
+
+
+def test_a_run_killed_again_while_being_continued_can_still_finish(lab: Any) -> None:
+    world = _two_questions()
+    run = lab(world)
+    moved_to = "NEW.next_state = '{}'".format
+    transitions = "research_run_transitions"
+    run_id = run.kill_before_write(["run", BOTH], transitions, moved_to("extracting"))
+    again = ["continue", run_id]
+    run.kill_before_write(again, transitions, moved_to("indexing"))
+    run.kill_before_write(again, "evidence_packets")
+    _assert_completed(run.run(*again), world, ANSWER, SECOND_ANSWER)
     assert world.events["scrape"] == len(world.pages)
+
+
+def test_a_run_is_never_created_without_its_settings(lab: Any) -> None:
+    world = _two_questions()
+    run = lab(world)
+    settings = "NEW.event_type = 'controller.policy_recorded'"
+    assert run.kill_before_write(["run", BOTH], "research_events", settings) == ""
+    _assert_completed(run.run("run", BOTH), world, ANSWER, SECOND_ANSWER)
+
+
+def test_each_planned_search_is_linked_to_what_it_found(lab: Any) -> None:
+    run = lab(_two_questions())
+    _assert_completed(run.run("run", BOTH), run.world, ANSWER, SECOND_ANSWER)
+    linked = run.sql(
+        "SELECT q.status,count(r.id) FROM search_plan_queries q "
+        "LEFT JOIN search_responses r ON r.plan_query_id=q.id "
+        "AND r.plan_id=q.plan_id AND r.run_id=q.run_id GROUP BY q.id,q.status"
+    )
+    assert linked == [("succeeded", 1), ("succeeded", 1)]
+
+
+def test_a_run_that_finds_no_answer_does_not_claim_to_be_complete(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("other", OTHER)]))
+    result = run.run("run", QUESTION)
+    assert result["lifecycle_state"] != "completed"
+    assert ANSWER not in _statements(result)
 
 
 @pytest.mark.parametrize("state", ["extracting", "indexing"])
