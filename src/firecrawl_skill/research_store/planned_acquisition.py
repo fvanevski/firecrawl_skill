@@ -59,6 +59,8 @@ from .stages import ContextKeys, StageResult
 logger = logging.getLogger(__name__)
 
 _MAX_PERSISTED_EXTRACTION_ATTEMPTS = 1000
+# Share of a run's pages the planned searches leave for follow-up searches.
+_FOLLOW_UP_PAGE_PERCENT = 30
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,89 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
             candidate_count=len(candidates),
             search_response=response,
         )
+
+
+@dataclass(frozen=True)
+class _PlannedSearch:
+    """What one search found, before the run's pages are shared out."""
+
+    response_id: str
+    candidates: tuple[CandidateOccurrenceRecord, ...]
+    coverage_item_ids: list[str]
+    exact_requirements: dict[str, set[str]]
+
+
+def _query_coverage_items(
+    query: Mapping[str, Any],
+    context: Mapping[str, Any],
+    coverage_by_subject: Mapping[str, str],
+) -> list[str]:
+    """Return the coverage items one search query is meant to help with."""
+
+    targets = [
+        coverage_by_subject[target]
+        for target in (
+            list(query.get("target_question_ids", []))
+            + list(query.get("target_claim_ids", []))
+        )
+        if target in coverage_by_subject
+    ]
+    for field, item_type in (
+        ("intended_source_classes", "source_requirement"),
+        ("freshness_requirement", "freshness_requirement"),
+    ):
+        if query.get(field):
+            targets.extend(
+                str(item["coverage_item_id"])
+                for item in context.get("coverage_items", [])
+                if isinstance(item, Mapping) and item.get("item_type") == item_type
+            )
+    return list(dict.fromkeys(targets))
+
+
+def _share_pages(
+    searches: list[_PlannedSearch],
+    *,
+    already_scheduled: set[str],
+    outstanding_requirement_ids: set[str],
+    page_room: int,
+    held_back: int,
+) -> list[tuple[_PlannedSearch, CandidateOccurrenceRecord]]:
+    """Choose which pages to read, taking turns between the searches.
+
+    Pages the objective names come first and may use the places held back for
+    follow-ups. Places also stay free for named pages no search has found yet.
+    """
+
+    taken = set(already_scheduled)
+    outstanding = set(outstanding_requirement_ids)
+    chosen: list[tuple[_PlannedSearch, CandidateOccurrenceRecord]] = []
+    for search in searches:
+        for cand in search.candidates:
+            cid = str(cand.candidate_id)
+            matched = search.exact_requirements.get(cid, set())
+            if len(chosen) < page_room and matched and cid not in taken:
+                chosen.append((search, cand))
+                taken.add(cid)
+                outstanding -= matched
+    limit = page_room - max(held_back, len(outstanding))
+    waiting = [(search, iter(search.candidates)) for search in searches]
+    while waiting and len(chosen) < limit:
+        still_waiting = []
+        for search, candidates in waiting:
+            if len(chosen) >= limit:
+                break
+            cand = next(
+                (item for item in candidates if str(item.candidate_id) not in taken),
+                None,
+            )
+            if cand is None:
+                continue
+            chosen.append((search, cand))
+            taken.add(str(cand.candidate_id))
+            still_waiting.append((search, candidates))
+        waiting = still_waiting
+    return chosen
 
 
 class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
@@ -519,27 +604,54 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                     f"could not restore authorized pre-extraction scope: {exc}",
                 )
 
+        follow_up_pending = any(
+            str(query.get("query_id") or "") not in plan_query_ids
+            and str(query.get("query") or "").strip() not in executed_queries
+            for query in queries
+        )
+        page_room = max(
+            0,
+            min(
+                authority.effective_max_extraction_attempts - extraction_attempt_count,
+                caps.max_successful_extractions - successful_extraction_count,
+            ),
+        )
+        searches: list[_PlannedSearch] = []
         for query in queries if replay is None else ():
             query_text = str(query.get("query") or "").strip()
             if not query_text or query_text in executed_queries:
                 continue
-            if len(executed_queries) >= caps.max_search_branches:
+            if len(executed_queries) >= caps.max_search_branches or page_room == 0:
                 break
-            remaining_attempts = max(
-                0,
-                authority.effective_max_extraction_attempts - extraction_attempt_count,
-            )
-            remaining_successes = max(0, source_target - successful_extraction_count)
-            if remaining_attempts == 0 or (
-                remaining_successes == 0 and not outstanding_exact_requirement_ids
+            query_id = str(query.get("query_id") or "")
+            # Enough pages were read for the plan. A follow-up was authorized
+            # because those pages left a gap, so it still searches.
+            if (
+                query_id in plan_query_ids
+                and successful_extraction_count >= source_target
+                and not outstanding_exact_requirement_ids
             ):
-                break
+                continue
+            found_requirement_ids = {
+                requirement_id
+                for search in searches
+                for matched in search.exact_requirements.values()
+                for requirement_id in matched
+            }
+            # Pages already chosen in an earlier round may fill the top results.
             selection_limit = (
                 caps.results_per_branch
-                if outstanding_exact_requirement_ids
-                else min(caps.results_per_branch, remaining_attempts)
+                if outstanding_exact_requirement_ids - found_requirement_ids
+                else min(caps.results_per_branch, page_room + len(scheduled_candidates))
             )
-            query_id = str(query.get("query_id") or "")
+            if policy_rankings_by_candidate:
+                selection_limit = min(
+                    selection_limit,
+                    authority.candidate_budget.max_candidates
+                    - len(policy_rankings_by_candidate),
+                )
+                if selection_limit <= 0:
+                    break
             plan_query_id = (
                 UUID(query_id)
                 if plan_id is not None and query_id in plan_query_ids
@@ -561,133 +673,117 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                     limit=caps.results_per_branch,
                     selection_limit=selection_limit,
                 )
-                executed_queries.add(query_text)
-                response_ids.append(str(result.search_response_id))
-                candidate_count += result.candidate_count
-                result_exact_groups = requirement_candidate_groups(
-                    exact_requirements,
-                    candidate_identity_map(result.candidates),
-                )
-                exact_requirement_ids_by_candidate: dict[str, set[str]] = {}
-                for requirement_id, exact_candidate_ids in result_exact_groups.items():
-                    if requirement_id not in outstanding_exact_requirement_ids:
-                        continue
-                    for exact_candidate_id in exact_candidate_ids:
-                        exact_requirement_ids_by_candidate.setdefault(
-                            str(exact_candidate_id), set()
-                        ).add(requirement_id)
-                ordered_result_candidates = sorted(
-                    enumerate(result.candidates),
-                    key=lambda pair: (
-                        not bool(
-                            exact_requirement_ids_by_candidate.get(
-                                str(pair[1].candidate_id)
-                            )
-                        ),
-                        pair[0],
-                    ),
-                )
-                for policy_candidate in result.candidates:
-                    policy_candidate_id_str = str(policy_candidate.candidate_id)
-                    policy_url = (
-                        policy_candidate.canonical_url
-                        or policy_candidate.original_url
-                        or policy_candidate.source_url
-                        or policy_candidate.final_url
-                    )
-                    policy_rankings_by_candidate.setdefault(
-                        policy_candidate_id_str,
-                        {
-                            "candidate_id": policy_candidate_id_str,
-                            "url_type": classify_url(
-                                str(policy_url or ""),
-                                str(policy_candidate.title or ""),
-                                str(policy_candidate.snippet or ""),
-                            ).value,
-                            "decision": "rejected",
-                            "selected_ordinal": None,
-                        },
-                    )
-                query_targets = [
-                    coverage_by_subject[target]
-                    for target in (
-                        list(query.get("target_question_ids", []))
-                        + list(query.get("target_claim_ids", []))
-                    )
-                    if target in coverage_by_subject
-                ]
-                if query.get("intended_source_classes"):
-                    query_targets.extend(
-                        str(item["coverage_item_id"])
-                        for item in context.get("coverage_items", [])
-                        if isinstance(item, Mapping)
-                        and item.get("item_type") == "source_requirement"
-                    )
-                if query.get("freshness_requirement"):
-                    query_targets.extend(
-                        str(item["coverage_item_id"])
-                        for item in context.get("coverage_items", [])
-                        if isinstance(item, Mapping)
-                        and item.get("item_type") == "freshness_requirement"
-                    )
-                query_targets = list(dict.fromkeys(query_targets))
-
-                for _, cand in ordered_result_candidates:
-                    cid_str = str(cand.candidate_id)
-                    candidate_exact_requirement_ids = set(
-                        exact_requirement_ids_by_candidate.get(cid_str, ())
-                    )
-                    reservation_ids = candidate_exact_requirement_ids
-                    remaining_attempt_slots = max(
-                        0,
-                        authority.effective_max_extraction_attempts
-                        - extraction_attempt_count,
-                    )
-                    if (
-                        not reservation_ids
-                        and outstanding_exact_requirement_ids
-                        and remaining_attempt_slots
-                        <= len(outstanding_exact_requirement_ids)
-                    ):
-                        continue
-                    candidate_ids.append(cid_str)
-                    candidate_query_targets = list(query_targets)
-                    for requirement_id in candidate_exact_requirement_ids:
-                        exact_target = coverage_by_subject.get(requirement_id)
-                        if exact_target and exact_target not in candidate_query_targets:
-                            candidate_query_targets.append(exact_target)
-                    existing_targets = candidate_targets.setdefault(cid_str, [])
-                    for target in candidate_query_targets:
-                        if target not in existing_targets:
-                            existing_targets.append(target)
-                    if cid_str in scheduled_candidates:
-                        continue
-                    if (
-                        extraction_attempt_count
-                        >= authority.effective_max_extraction_attempts
-                    ):
-                        break
-                    scheduled_candidates.add(cid_str)
-                    selected_candidate_id = UUID(cid_str)
-                    planned_selected_candidate_ids.append(selected_candidate_id)
-                    if candidate_exact_requirement_ids:
-                        exact_source_candidate_ids.add(selected_candidate_id)
-                    policy_row = policy_rankings_by_candidate.get(cid_str)
-                    if policy_row is not None:
-                        policy_row["decision"] = "selected"
-                        policy_row["selected_ordinal"] = (
-                            len(planned_selected_candidate_ids) - 1
-                        )
-                        policy_row["search_response_id"] = str(
-                            result.search_response_id
-                        )
-                        policy_row["candidate_occurrence_id"] = str(cand.occurrence_id)
-                        policy_row["coverage_item_ids"] = list(candidate_query_targets)
-                    scheduled_occurrences.append((cand, str(result.search_response_id)))
-                    extraction_attempt_count += 1
-                    outstanding_exact_requirement_ids.difference_update(reservation_ids)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("acquisition query failed: %s — %s", query_text, exc)
+                continue
+            executed_queries.add(query_text)
+            response_ids.append(str(result.search_response_id))
+            candidate_count += result.candidate_count
+            exact_requirement_ids_by_candidate: dict[str, set[str]] = {}
+            for requirement_id, exact_candidate_ids in requirement_candidate_groups(
+                exact_requirements,
+                candidate_identity_map(result.candidates),
+            ).items():
+                if requirement_id not in outstanding_exact_requirement_ids:
+                    continue
+                for exact_candidate_id in exact_candidate_ids:
+                    exact_requirement_ids_by_candidate.setdefault(
+                        str(exact_candidate_id), set()
+                    ).add(requirement_id)
+            for policy_candidate in result.candidates:
+                policy_candidate_id_str = str(policy_candidate.candidate_id)
+                policy_url = (
+                    policy_candidate.canonical_url
+                    or policy_candidate.original_url
+                    or policy_candidate.source_url
+                    or policy_candidate.final_url
+                )
+                policy_rankings_by_candidate.setdefault(
+                    policy_candidate_id_str,
+                    {
+                        "candidate_id": policy_candidate_id_str,
+                        "url_type": classify_url(
+                            str(policy_url or ""),
+                            str(policy_candidate.title or ""),
+                            str(policy_candidate.snippet or ""),
+                        ).value,
+                        "decision": "rejected",
+                        "selected_ordinal": None,
+                    },
+                )
+            searches.append(
+                _PlannedSearch(
+                    response_id=str(result.search_response_id),
+                    candidates=tuple(result.candidates),
+                    coverage_item_ids=_query_coverage_items(
+                        query, context, coverage_by_subject
+                    ),
+                    exact_requirements=exact_requirement_ids_by_candidate,
+                )
+            )
+
+        follow_up_possible = (
+            not follow_up_pending and len(executed_queries) < caps.max_search_branches
+        )
+        chosen = _share_pages(
+            searches,
+            already_scheduled=scheduled_candidates,
+            outstanding_requirement_ids=outstanding_exact_requirement_ids,
+            page_room=page_room,
+            held_back=(
+                min(
+                    authority.effective_max_extraction_attempts
+                    * _FOLLOW_UP_PAGE_PERCENT
+                    // 100,
+                    max(0, page_room - source_target),
+                )
+                if follow_up_possible
+                else 0
+            ),
+        )
+        for search, cand in chosen:
+            cid_str = str(cand.candidate_id)
+            scheduled_candidates.add(cid_str)
+            planned_selected_candidate_ids.append(cand.candidate_id)
+            matched_requirements = search.exact_requirements.get(cid_str, set())
+            if matched_requirements:
+                exact_source_candidate_ids.add(cand.candidate_id)
+                outstanding_exact_requirement_ids.difference_update(
+                    matched_requirements
+                )
+            policy_rankings_by_candidate[cid_str].update(
+                {
+                    "decision": "selected",
+                    "selected_ordinal": len(planned_selected_candidate_ids) - 1,
+                    "search_response_id": search.response_id,
+                    "candidate_occurrence_id": str(cand.occurrence_id),
+                }
+            )
+            scheduled_occurrences.append((cand, search.response_id))
+            extraction_attempt_count += 1
+        # A page found by several searches counts towards all of their questions.
+        for search in searches:
+            for cand in search.candidates:
+                cid_str = str(cand.candidate_id)
+                if cid_str not in scheduled_candidates:
+                    continue
+                if cid_str not in candidate_ids:
+                    candidate_ids.append(cid_str)
+                targets = candidate_targets.setdefault(cid_str, [])
+                exact_targets = [
+                    coverage_by_subject[requirement_id]
+                    for requirement_id in sorted(
+                        search.exact_requirements.get(cid_str, ())
+                    )
+                    if requirement_id in coverage_by_subject
+                ]
+                for target in (*search.coverage_item_ids, *exact_targets):
+                    if target not in targets:
+                        targets.append(target)
+        for selected_id in planned_selected_candidate_ids if searches else ():
+            policy_rankings_by_candidate[str(selected_id)]["coverage_item_ids"] = list(
+                candidate_targets[str(selected_id)]
+            )
 
         if replay is None and planned_selected_candidate_ids:
             kept = limit_generic_pages(

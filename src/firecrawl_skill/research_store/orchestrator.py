@@ -25,7 +25,8 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from collections.abc import Collection
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -37,7 +38,11 @@ from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
 from .assessment.coverage import CoverageService
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
-from .query_policy import semantic_query_proposals
+from .query_policy import (
+    deterministic_unscoped_proposal,
+    parse_query_structure,
+    semantic_query_proposals,
+)
 from .read_models import ExtractedAssetRecord, extracted_asset_to_dict
 from .run_service import (
     ResearchRunService,
@@ -644,7 +649,6 @@ class ExtractionStage:
             return StageResult.failed(
                 "extraction", "candidates contain no authoritative scraped content"
             )
-        from dataclasses import replace
 
         attempt_by_ordinal: dict[int, dict[str, Any]] = {}
         for ordinal, item in enumerate(raw_requests):
@@ -1121,6 +1125,10 @@ class EvidencePreparationStage:
         )
 
 
+def _query_key(text: str) -> str:
+    return str(parse_query_structure(text)["query"]).casefold()
+
+
 class CoverageReviewStage:
     """Evaluate coverage and propose next action."""
 
@@ -1341,6 +1349,10 @@ class CoverageReviewStage:
                     coverage_revision=coverage_revision,
                     spec=context.get("spec"),
                     unresolved_items=unresolved[:10],
+                    executed_queries=context.get("executed_query_texts", ()),
+                    max_search_branches=context.get("effective_resource_caps", {}).get(
+                        "max_search_branches"
+                    ),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning("local semantic adaptive planning failed: %s", exc)
@@ -1427,6 +1439,8 @@ class CoverageReviewStage:
         coverage_revision: int,
         spec: object,
         unresolved_items: list[Any],
+        executed_queries: Collection[str] = (),
+        max_search_branches: int | None = None,
     ) -> list[dict[str, Any]]:
         if not unresolved_items:
             return []
@@ -1449,13 +1463,40 @@ class CoverageReviewStage:
             if str(item_type) in {"question", "claim"}:
                 unresolved_semantic_ids.add(subject_id)
 
-        topic = (
-            f"Objective: {spec_model.objective}\n"
-            "Unresolved authoritative coverage targets:\n- " + "\n- ".join(targets)
+        # The planner sees only the unanswered questions and claims. Given the
+        # whole ResearchSpec it searches for everything again.
+        open_questions = tuple(
+            item
+            for item in spec_model.questions
+            if str(item.question_id) in unresolved_semantic_ids
         )
+        if unresolved_semantic_ids:
+            spec_model = replace(
+                spec_model,
+                questions=open_questions or spec_model.questions,
+                claims_to_validate=tuple(
+                    item
+                    for item in spec_model.claims_to_validate
+                    if str(item.claim_id) in unresolved_semantic_ids
+                ),
+            )
+        topic = (
+            f"{spec_model.objective}\n"
+            "Earlier searches already answered part of this objective. Search only "
+            "for these unresolved coverage targets:\n- " + "\n- ".join(targets)
+        )
+        if executed_queries:
+            topic += (
+                "\nThese searches were already run. Do not repeat them:\n- "
+                + "\n- ".join(sorted(executed_queries))
+            )
+        max_queries = min(5, len(unresolved_items))
+        if max_search_branches is not None:
+            # Extra proposals would be dropped unsearched.
+            max_queries = min(max_queries, max_search_branches - len(executed_queries))
         queries, provenance = semantic_query_proposals(
             topic=topic,
-            max_queries=min(5, max(1, len(unresolved_items))),
+            max_queries=max(1, max_queries),
             semantic_service=self.semantic_service,
             semantic_context={
                 "run_id": str(run_id),
@@ -1490,7 +1531,23 @@ class CoverageReviewStage:
                     raise ValueError(
                         "adaptive semantic query does not target an unresolved semantic item"
                     )
-        return queries
+        already_run = {_query_key(text) for text in executed_queries}
+        fresh = [
+            query for query in queries if _query_key(query["query"]) not in already_run
+        ]
+        if not fresh:
+            # Every proposal repeats an earlier search, so ask the open questions
+            # as they are written.
+            fallbacks = [
+                deterministic_unscoped_proposal(replace(spec_model, questions=(item,)))
+                for item in open_questions
+            ]
+            fresh = [
+                query
+                for query in fallbacks
+                if _query_key(query["query"]) not in already_run
+            ]
+        return fresh or queries
 
 
 class NextActionStage:
