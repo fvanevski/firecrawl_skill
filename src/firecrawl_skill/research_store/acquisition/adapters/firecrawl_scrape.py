@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from ...domain import utcnow
+from ...provider_preflight import page_fetch_url
 from ..models import DIRECT_SCRAPE_SUPPORTED_FORMATS, ScrapeTransportResult
 
 _FIRECRAWL_ADAPTER_VERSION = "direct-v2"
@@ -46,7 +47,8 @@ class FirecrawlDirectScrapeAdapter:
         effective_format = (
             "json" if schema is not None else ("summary" if summary else format)
         )
-        command = [self.executable, "scrape", url, "--format", effective_format]
+        fetch_url = page_fetch_url(url) if effective_format == "markdown" else url
+        command = [self.executable, "scrape", fetch_url, "--format", effective_format]
         if schema is not None:
             command.extend(
                 [

@@ -24,6 +24,7 @@ from ...provider_preflight import (
     extract_html,
     extract_markdown,
     extract_response_metadata,
+    page_fetch_url,
     redact_diagnostic_value,
     redact_error_text,
     validate_candidate_url,
@@ -178,10 +179,11 @@ class BoundedFirecrawlSearchAdapter:
         requested_formats = (
             "markdown,rawHtml" if include_temporal_sidecar else "markdown"
         )
+        fetch_url = page_fetch_url(url)
         cmd = [
             "firecrawl",
             "scrape",
-            url,
+            fetch_url,
             "--format",
             requested_formats,
             "--only-main-content",
@@ -276,6 +278,14 @@ class BoundedFirecrawlSearchAdapter:
                     )
 
                 metadata = extract_response_metadata(provider_data)
+                if fetch_url != url:
+                    # Cite the page the reader can open, not the raw link.
+                    metadata = {
+                        **metadata,
+                        "url": url,
+                        "sourceURL": url,
+                        "fetchedURL": metadata.get("url") or fetch_url,
+                    }
                 status = self._status_code(metadata)
                 content_type = self._content_type(metadata)
                 wrapped = self._wrapped_scrape_payload(url, provider_data, metadata)

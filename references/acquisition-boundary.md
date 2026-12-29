@@ -36,6 +36,18 @@ The acquisition package initializer is intentionally inert. Application modules
 consume ports and do not import concrete adapters. Concrete provider selection
 occurs at `composition` or the narrowly constrained `production_topology` leaf.
 
+### Which pages count as evidence
+
+GitHub and GitLab file pages (`/blob/`) are fetched through their raw link,
+because the file itself is often missing from the page. The page URL stays the
+recorded source, and the link that was fetched is kept as `fetchedURL`.
+
+A page can load with status 200 and still hold no evidence. When its visible text
+is at most 1,500 characters, wording that asks for cookies, a security check or
+another browser is refused as `anti_bot`, and a page that opens with "404" or
+"page not found" is refused as `http_error` with the reason `not_found_page`.
+Longer pages are kept, so an article about CAPTCHAs is not mistaken for one.
+
 ## Removed compatibility identities
 
 Final topology contains no flat `acquisition_authority.py`,

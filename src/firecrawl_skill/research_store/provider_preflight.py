@@ -43,7 +43,27 @@ _ANTI_BOT_PATTERNS = tuple(
         r"(?:challenge|verification|security\s+check|blocked|ray\s+id).{0,100}(?:cloudflare|hcaptcha|recaptcha|turnstile)",
         r"ddos\s+protection.{0,100}(?:checking|challenge|verification)",
         r"access\s+denied.{0,100}(?:bot|automated|security\s+check)",
+        r"cookies\s+must\s+be\s+enabled",
+        r"enable\s+(?:javascript\s+and\s+)?cookies.{0,100}(?:reload|continue)",
+        r"blocked\s+by\s+network\s+security",
+        r"detected\s+unusual\s+activity\s+from\s+your",
+        r"required\s+part\s+of\s+this\s+site\s+could\s*n.t\s+load",
+        r"performing\s+security\s+verification",
+        r"your\s+browser\s+is\s+(?:outdated|not\s+supported)",
+        r"\A\s*(?:just\s+a\s+moment|client\s+challenge|attention\s+required!)",
     )
+)
+# A page that only says it could not be shown is short. Longer pages are real
+# documents, even when they discuss CAPTCHAs or "not found" errors.
+_MAX_INTERSTITIAL_CHARS = 1500
+_NOT_FOUND_RE = re.compile(
+    r"\A[\W_]*(?:(?:error\s+)?404\b|page\s+not\s+found\b|not\s+found\s*(?:\n|\Z))",
+    re.IGNORECASE,
+)
+_MARKDOWN_LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")
+_CODE_HOST_FILE_PATHS = (
+    ("github.com", re.compile(r"(/[^/]+/[^/]+)/blob(/[^/]+/.+)"), "/raw"),
+    ("gitlab.com", re.compile(r"(/.+/-)/blob(/[^/]+/.+)"), "/raw"),
 )
 
 
@@ -594,7 +614,27 @@ class CandidatePreflightChecker:
                 terminal=True,
             )
 
-        if self._detect_anti_bot(stripped):
+        title = str(extract_response_metadata(data).get("title") or "").strip()
+        visible = _MARKDOWN_LINK_TARGET_RE.sub("]", stripped)
+        short_page = len(visible) <= _MAX_INTERSTITIAL_CHARS
+        if short_page and (_NOT_FOUND_RE.match(visible) or _NOT_FOUND_RE.match(title)):
+            return CandidatePreflightResult(
+                classification="http_error",
+                reason_code="not_found_page",
+                reason="the page only says that its content was not found",
+                failure_stage="content_suitability",
+                http_status=status,
+                content_type=content_type,
+                elapsed_seconds=elapsed,
+                first_byte_seconds=first_byte,
+                provider_operation_seconds=operation,
+                cancelled=True,
+                terminal=True,
+            )
+
+        if short_page and (
+            self._detect_anti_bot(visible) or self._detect_anti_bot(title)
+        ):
             return CandidatePreflightResult(
                 classification="anti_bot",
                 reason_code="anti_bot_interstitial",
@@ -640,6 +680,21 @@ def validate_candidate_url(url: str) -> CandidatePreflightResult | None:
             terminal=True,
         )
     return None
+
+
+def page_fetch_url(url: str) -> str:
+    """Return the address that holds a page's full text.
+
+    GitHub and GitLab load large files into the page with scripts, so a file
+    page can arrive without the file. Their raw links always return it.
+    """
+
+    parsed = urlsplit(url)
+    for host, path_pattern, raw_segment in _CODE_HOST_FILE_PATHS:
+        match = path_pattern.fullmatch(parsed.path)
+        if parsed.scheme == "https" and parsed.netloc == host and match:
+            return f"https://{host}{match[1]}{raw_segment}{match[2]}"
+    return url
 
 
 def iter_search_items(payload: bytes) -> list[dict[str, Any]]:
