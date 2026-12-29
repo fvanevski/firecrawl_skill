@@ -507,30 +507,4 @@ def parser():
     audit_staleness.add_argument("external_id")
     audit_staleness.add_argument("--target-hash", required=True)
 
-    synthesis_run = sub.add_parser("synthesis-run")
-    synthesis_run.add_argument("external_id")
-    synthesis_run.add_argument("--packet-revision", type=int, default=None)
-    synthesis_run.add_argument("--model")
-    synthesis_run.add_argument("--prompt-version", default="synthesis-v1")
-    synthesis_run.add_argument(
-        "--commercial-fallback",
-        choices=("openai", "gemini"),
-        default=None,
-        help="Allow commercial LLM fallback (not recommended for production).",
-    )
-    synthesis_status = sub.add_parser("synthesis-status")
-    synthesis_status.add_argument("external_id")
-    synthesis_status.add_argument("--stage", default=None, help="Filter by stage name")
-    synthesis_resume = sub.add_parser("synthesis-resume")
-    synthesis_resume.add_argument("external_id")
-    synthesis_resume.add_argument("--packet-revision", type=int, default=None)
-    synthesis_resume.add_argument("--model")
-    synthesis_resume.add_argument("--prompt-version", default="synthesis-v1")
-    synthesis_resume.add_argument(
-        "--commercial-fallback",
-        choices=("openai", "gemini"),
-        default=None,
-        help="Allow commercial LLM fallback (not recommended for production).",
-    )
-
     return root

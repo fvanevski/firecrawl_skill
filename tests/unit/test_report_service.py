@@ -707,55 +707,6 @@ def test_run_synthesis_resume_retries_failed():
     assert summary["overall_status"] == "completed"
 
 
-def test_get_stage_status_returns_records():
-    """get_stage_status should return stage records."""
-    service, _, _, _mock_uow = _make_service()
-    run_id = UUID(_VALID_PACKET["run_id"])
-
-    # Pre-populate one stage using the same mock UOW the service uses.
-    record = {
-        "id": str(uuid4()),
-        "run_id": str(run_id),
-        "stage_name": "outline",
-        "stage_status": "completed",
-        "semantic_call_id": None,
-        "semantic_artifact_id": None,
-        "evidence_packet_revision": 1,
-        "model_name": "test-model",
-        "prompt_version": "v1",
-        "schema_version": 1,
-        "artifact": {"status": "completed"},
-        "error": None,
-        "attempts": 1,
-        "created_at": "2026-01-01T00:00:00Z",
-        "updated_at": "2026-01-01T00:00:00Z",
-    }
-    # Use the service's UOW factory to ensure we're updating the right records dict.
-    with service.semantic.uow_factory() as uow:
-        uow.synthesis_stages.update_synthesis_stage(record)
-
-    statuses = service.get_stage_status(
-        uow_factory=service.semantic.uow_factory,
-        run_id=run_id,
-    )
-    assert len(statuses) == 1
-    assert statuses[0]["stage_name"] == "outline"
-    assert statuses[0]["stage_status"] == "completed"
-
-
-def test_get_stage_status_filtered():
-    """get_stage_status with stage_name filter should return only that stage."""
-    service, _, _, _ = _make_service()
-    run_id = UUID(_VALID_PACKET["run_id"])
-
-    statuses = service.get_stage_status(
-        uow_factory=service.semantic.uow_factory,
-        run_id=run_id,
-        stage_name="outline",
-    )
-    assert len(statuses) == 0  # No outline stage pre-populated
-
-
 # ---------------------------------------------------------------------------
 # Orchestrator integration
 # ---------------------------------------------------------------------------

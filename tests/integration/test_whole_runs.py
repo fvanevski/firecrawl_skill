@@ -70,6 +70,7 @@ class World:
         self.events: Counter[str] = Counter()
         self.bad_plans = 0
         self.official_rounds = 99
+        self.rejected_drafts = 0
         self.firecrawl_down = False
         self.unreadable: set[str] = set()
         self._lock = threading.Lock()
@@ -86,14 +87,19 @@ class World:
     def wait_until_stopped(self) -> bool:
         return self._reached.wait(REACH_SECONDS)
 
-    def pause_next(self, event: str) -> None:
-        """Let the held request go once another process is held at ``event``."""
+    def pause_next(self, event: str, first: Callable[[], Any] = lambda: None) -> Any:
+        """Let the held request go once another process is held at ``event``.
+
+        ``first`` is called in between, and its result is returned.
+        """
         released = self._release
         with self._lock:
             self._reached, self._release = threading.Event(), threading.Event()
             self._stop_at = (event, self.events[event] + 1)
         assert self.wait_until_stopped()
+        result = first()
         released.set()
+        return result
 
     def release(self) -> None:
         self._stop_at = None
@@ -310,10 +316,15 @@ class World:
         )
         return {**report, "limitations": []}
 
-    @staticmethod
-    def _citations(_prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+    def _citations(self, _prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
         count = schema["validation_results"]["minItems"]
-        return {"validation_results": [{"status": "valid", "issue": ""}] * count}
+        rejected = self.events["citations"] <= self.rejected_drafts
+        verdict = (
+            {"status": "unsupported", "issue": "The page does not say this."}
+            if rejected
+            else {"status": "valid", "issue": ""}
+        )
+        return {"validation_results": [verdict] * count}
 
     def _bindings(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
@@ -543,6 +554,11 @@ def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
     for item in made:
         item.world.release()
         item.server.shutdown()
+        assert not item.sql(
+            "SELECT c.stage, r.state FROM semantic_calls c JOIN research_runs r "
+            "ON r.id = c.run_id WHERE c.status = 'running' "
+            "AND r.state IN ('completed', 'partial', 'failed', 'cancelled')"
+        ), "a finished run still has a model call open"
 
 
 QUESTION = "What is the default port of Zeddb?"
@@ -766,6 +782,105 @@ def test_a_process_that_lost_its_hold_cannot_harm_the_report(
     run.world.release()
     _assert_reported(run, run.finish(second))
     _assert_told_to_wait(late)
+
+
+@pytest.mark.parametrize(
+    ("step", "later"),
+    [
+        ("search", "claims"),
+        ("scrape", "bindings"),
+        ("claims", "draft"),
+        ("bindings", "outline"),
+        ("bindings", "citations"),
+        ("draft", "citations"),
+    ],
+)
+def test_a_process_that_lost_its_hold_changes_nothing(
+    lab: Any, step: str, later: str
+) -> None:
+    run = lab(_two_questions())
+    run.world.stop_at(step)
+    first = run.start(*WITH_REPORT)
+    assert run.world.wait_until_stopped()
+    _drop_hold(run)
+    second = run.start("continue", run.run_id())
+
+    def contents() -> list[tuple[Any, ...]]:
+        tables = run.sql(
+            "SELECT table_name FROM information_schema.columns "
+            "WHERE column_name = 'run_id' AND table_schema = 'public' ORDER BY 1"
+        )
+        return [
+            (
+                name,
+                *run.sql(
+                    f"SELECT md5(string_agg(t::text, '' ORDER BY t::text)) "
+                    f"FROM {name} t"
+                )[0],
+            )
+            for (name,) in tables
+        ]
+
+    before = run.world.pause_next(later, contents)
+    late = run.finish(first)
+    assert contents() == before
+    _assert_told_to_wait(late)
+    run.world.release()
+    _assert_reported(run, run.finish(second))
+
+
+def test_a_curated_report_stops_when_its_hold_is_lost(lab: Any) -> None:
+    run = lab(_two_questions())
+    run_id = run.run("run", "--curated", BOTH)["run_id"]
+    sealed = run.start("seal-acquisition", run_id, script="frun")
+    sealed.communicate(timeout=RUN_SECONDS)
+    assert sealed.returncode == 0
+    run.world.stop_at("draft")
+    process = run.start("synthesize", run_id, script="frun")
+    assert run.world.wait_until_stopped()
+    _drop_hold(run)
+    run.world.release()
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    assert process.returncode != 0
+    assert "no longer holds the research run" in out + err
+    assert "Traceback" not in out + err
+    assert run.sql("SELECT status FROM semantic_calls WHERE stage = 'draft'") == [
+        ("running",)
+    ]
+
+
+@pytest.mark.parametrize("rejected", [1, 5])
+def test_a_rejected_draft_stays_rejected_after_a_kill(lab: Any, rejected: int) -> None:
+    run = lab(_two_questions())
+    run.world.rejected_drafts = rejected
+    run_id = run.kill_before_write(
+        WITH_REPORT,
+        "synthesis_stages",
+        f"NEW.stage_name = 'citation_pass' AND NEW.attempts = {rejected + 1}",
+        "UPDATE",
+    )
+    result = run.run("continue", run_id)
+    if rejected == 1:
+        _assert_reported(run, result)
+        assert run.world.events["draft"] == 2
+    else:
+        assert result["disposition"] == "blocked", result
+        assert "rejected 5 drafts" in result["diagnostics"][0]
+        assert run.world.events["citations"] == 5
+
+
+@pytest.mark.parametrize("step", ["plan", "claims", "draft"])
+def test_cancelling_a_killed_run_closes_its_model_call(lab: Any, step: str) -> None:
+    run = lab(_two_questions())
+    run.world.stop_at(step)
+    run_id = run.kill(run.start(*WITH_REPORT))
+    process = run.start("cancel", run_id, script="frun")
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    assert process.returncode == 0, out + err
+    assert run.sql("SELECT state FROM research_runs") == [("cancelled",)]
+    assert run.sql("SELECT status FROM semantic_calls ORDER BY created_at DESC")[0] == (
+        "cancelled",
+    )
 
 
 @pytest.mark.parametrize("step", ["outline", "draft", "citations"])

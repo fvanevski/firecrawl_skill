@@ -198,11 +198,17 @@ class ResearchWorkflowController:
         status = self.run_service.status(external_id=external_id)
         if status.state in TERMINAL_STATES:
             return self.result(external_id)
-        with hold_run(self.run_service, self.config.database_url, status.id) as hold:
+        with hold_run(self.config.database_url, status.id) as hold:
             if hold is not None:
-                response = self._advance(external_id)
-                if hold.alive():
-                    return response
+                try:
+                    response = self._advance(external_id)
+                except Exception:
+                    if hold.alive():
+                        raise
+                    logger.warning("lost the hold on %s", external_id, exc_info=True)
+                else:
+                    if hold.alive():
+                        return response
         status = self.run_service.status(external_id=external_id)
         if status.state in TERMINAL_STATES:
             return self.result(external_id)
@@ -1336,7 +1342,6 @@ class ResearchWorkflowController:
                 max_adaptive_cycles=cycles,
             )
         )
-        orchestrator.run_service.hold = self.run_service.hold
         return orchestrator.run(
             status.id,
             spec=serialize_model(bundle.spec),
@@ -1369,7 +1374,7 @@ class ResearchWorkflowController:
             for record in records:
                 if (
                     record.get("stage_name") == "citation_pass"
-                    and record.get("stage_status") == "failed"
+                    and record.get("stage_status") != "completed"
                 ):
                     rejected = synthesis_stages.list_rejected_citation_checks(
                         status.id, int(record.get("evidence_packet_revision") or 0)

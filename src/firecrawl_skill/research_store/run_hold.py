@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
-from .postgres import connect
+from .postgres import check_before_commit, connect
 from .run_service import StaleRunRevisionError
 
 # Long enough for PostgreSQL to notice that a killed holder is gone.
@@ -42,12 +42,10 @@ class RunHold:
 
 
 @contextmanager
-def hold_run(
-    run_service: Any, database_url: str, run_id: UUID
-) -> Iterator[RunHold | None]:
+def hold_run(database_url: str, run_id: UUID) -> Iterator[RunHold | None]:
     """Hold the run for this process, or yield ``None`` if another one has it.
 
-    Until the hold ends, ``run_service`` changes the run's state only while it lasts.
+    If the hold is lost, nothing more can be saved inside the block.
     """
     from psycopg.errors import LockNotAvailable
 
@@ -66,11 +64,9 @@ def hold_run(
         except LockNotAvailable:
             yield None
         else:
-            run_service.hold = RunHold(connection)
-            try:
-                yield run_service.hold
-            finally:
-                run_service.hold = None
+            hold = RunHold(connection)
+            with check_before_commit(hold.check):
+                yield hold
     finally:
         connection.close()
 

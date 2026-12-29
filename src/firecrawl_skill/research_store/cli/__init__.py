@@ -66,7 +66,6 @@ from . import (
     indexing,
     retrieval,
     runs,
-    synthesis,
 )
 from .parser import parser
 
@@ -162,7 +161,6 @@ _PARSED_FAMILIES = (
     retrieval,
     evidence,
     audit,
-    synthesis,
 )
 _RAW_ARGV_FAMILIES = (compatibility,)
 _FAMILIES = _PARSED_FAMILIES + _RAW_ARGV_FAMILIES

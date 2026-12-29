@@ -24,6 +24,16 @@ def _json_sha256(value: Any) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
+def close_open_calls(connection: Any, run_id: Any) -> None:
+    """Close the model calls of a run that no process is waiting for any more."""
+    connection.execute(
+        """UPDATE semantic_calls SET status='cancelled',completed_at=now(),
+           error='interrupted before it finished'
+           WHERE run_id=%s AND status='running'""",
+        (run_id,),
+    )
+
+
 class PostgresSemanticCallRepository:
     """Canonical semantic-call/artifact provenance persistence."""
 
@@ -131,9 +141,7 @@ class PostgresSemanticCallRepository:
                     )
             digest = _json_sha256(request)
             if status == "running":
-                idempotency_key = self._key_for_new_call(
-                    cur, run_id, idempotency_key, digest
-                )
+                idempotency_key = self._key_for_new_call(cur, run_id, idempotency_key)
             cur.execute(
                 """INSERT INTO semantic_calls(
                 run_id,invocation_id,stage,provider,model,model_revision,prompt_version,
@@ -175,32 +183,15 @@ class PostgresSemanticCallRepository:
             return row[0]
 
     @staticmethod
-    def _key_for_new_call(cur, run_id, key, digest):
-        """Return the key for a call that may repeat one cut off by a crash.
-
-        The same request still marked running is taken over. Otherwise the earlier
-        call stays as it is and the new one gets the next number.
-        """
+    def _key_for_new_call(cur, run_id, key):
+        """Return ``key``, numbered if an earlier call already has it."""
         cur.execute(
-            """SELECT id,idempotency_key,status,input_sha256 FROM semantic_calls
-               WHERE run_id=%s AND (idempotency_key=%s
-                 OR starts_with(idempotency_key,%s))
-               ORDER BY created_at,id""",
+            """SELECT count(*) FROM semantic_calls WHERE run_id=%s
+               AND (idempotency_key=%s OR starts_with(idempotency_key,%s))""",
             (run_id, key, f"{key}#"),
         )
-        earlier = cur.fetchall()
-        if not earlier:
-            return key
-        call_id, last_key, last_status, last_digest = earlier[-1]
-        if last_status == "running":
-            if last_digest == digest:
-                return last_key
-            cur.execute(
-                """UPDATE semantic_calls SET status='cancelled',completed_at=now(),
-                   error='interrupted before it finished' WHERE id=%s""",
-                (call_id,),
-            )
-        return f"{key}#{len(earlier) + 1}"
+        earlier = cur.fetchone()[0]
+        return f"{key}#{earlier + 1}" if earlier else key
 
     def finalize_semantic_call(
         self, run_id, call_id, status, response_metadata, error=None

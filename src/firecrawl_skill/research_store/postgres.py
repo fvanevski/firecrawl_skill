@@ -82,6 +82,22 @@ def migrate(database_url: str, revision: str = "head") -> int:
     return int(applied_revision[:4])
 
 
+# Called before every commit; it raises if this process may no longer write.
+_COMMIT_CHECK: ContextVar[Callable[[], None] | None] = ContextVar(
+    "commit_check", default=None
+)
+
+
+@contextmanager
+def check_before_commit(check: Callable[[], None]) -> Iterator[None]:
+    """Save nothing inside this block unless ``check`` passes first."""
+    token = _COMMIT_CHECK.set(check)
+    try:
+        yield
+    finally:
+        _COMMIT_CHECK.reset(token)
+
+
 _SHARED_CONNECTION: ContextVar[tuple[str, Any] | None] = ContextVar(
     "shared_uow_connection", default=None
 )
@@ -207,6 +223,8 @@ class PostgresUnitOfWork:
             self.connection.execute("RELEASE SAVEPOINT joined_uow")
             self.connection.execute("SAVEPOINT joined_uow")
         else:
+            if (check := _COMMIT_CHECK.get()) is not None:
+                check()
             self.connection.commit()
 
     def rollback(self):

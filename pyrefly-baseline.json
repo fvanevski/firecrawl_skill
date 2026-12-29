@@ -694,13 +694,6 @@
       "severity": "error"
     },
     {
-      "column": 9,
-      "path": "src/firecrawl_skill/research_store/synthesis_admin.py",
-      "name": "bad-argument-type",
-      "concise_description": "Unpacked keyword argument `Unknown | None` is not assignable to parameter `cache_ttl_seconds` with type `int` in function `firecrawl_skill.research_store.report_service.LocalSynthesisService.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 29,
       "path": "src/firecrawl_skill/research_store/token_accounting.py",
       "name": "missing-attribute",

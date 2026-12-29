@@ -481,8 +481,7 @@ class LocalSynthesisService:
     def _close_interrupted_attempts(self, uow_factory: Any, run_id: UUID) -> None:
         """Give each unfinished stage a fresh attempt if its last one was cut off.
 
-        The caller holds the run, so a call that is still open belongs to a process
-        that is gone. A saved reply whose stage was not marked is asked for again.
+        A saved reply whose stage was not marked is asked for again.
         """
         with uow_factory() as uow:
             for record in uow.synthesis_stages.get_synthesis_stages(run_id):
@@ -496,16 +495,11 @@ class LocalSynthesisService:
                     )
                 except KeyError:
                     continue
-                interrupted = "interrupted before it finished"
-                if call["status"] == "running":
-                    uow.semantic_calls.finalize_semantic_call(
-                        run_id, call["id"], "cancelled", {}, interrupted
-                    )
                 uow.synthesis_stages.close_attempt(
                     run_id,
                     stage_name,
                     expected_attempt=attempt,
-                    error=str(call.get("error") or interrupted),
+                    error=str(call.get("error") or "the reply was not used"),
                 )
 
     def _stage_semantic_idempotency_key(
@@ -1801,6 +1795,14 @@ class LocalSynthesisService:
             draft_artifact = draft_record.get("artifact") or {}
             draft_sections = draft_artifact.get("report_sections", [])
             draft_revision = int(draft_record.get("attempts") or 1)
+            rejected = uow.synthesis_stages.list_rejected_citation_checks(
+                run_id, packet_revision
+            )
+        if any(int(item["draft_revision"]) == draft_revision for item in rejected):
+            message = "the citation check already rejected this draft"
+            self._reject_draft(
+                uow_factory, run_id, packet_revision, draft_revision, message, message
+            )
         schema["properties"]["draft_revision"]["enum"] = [draft_revision]
 
         packet_passage_ids = {
@@ -2278,36 +2280,3 @@ class LocalSynthesisService:
             "validation_status": "valid",
             "claim_count": len(validation_result.claim_manifest),
         }
-
-    # ------------------------------------------------------------------
-    # Resume and status
-    # ------------------------------------------------------------------
-
-    def get_stage_status(
-        self,
-        uow_factory: Any,
-        run_id: UUID,
-        stage_name: str | None = None,
-    ) -> list[dict[str, Any]]:
-        """Get synthesis stage status for a run.
-
-        Args:
-            uow_factory: Callable returning a UOW context.
-            run_id: The research run ID.
-            stage_name: Optional stage name filter.
-
-        Returns:
-            List of stage status dicts.
-        """
-        with uow_factory() as uow:
-            if stage_name:
-                try:
-                    record = uow.synthesis_stages.get_synthesis_stage(
-                        run_id, stage_name
-                    )
-                    return [record]
-                except KeyError:
-                    return []
-            else:
-                records = uow.synthesis_stages.get_synthesis_stages(run_id)
-                return records
