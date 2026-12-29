@@ -15,6 +15,8 @@ The helper refuses both known persistent ports, binds test services to `127.0.0.
 
 Startup is deliberately split into `docker create` followed by `docker start`. The helper records a container as cleanup-owned immediately after successful labelled creation, before attempting the start. If the start, readiness probe, or PostgreSQL database initialization then fails, the active error trap removes only containers created by that invocation. This covers host-port bind failures that can occur during `docker start` after a container object already exists.
 
+Normal teardown, Qdrant replacement, and partial-startup cleanup remove associated anonymous volumes as well as the owned containers (`docker rm -f -v`). Named volumes are not removed. Lifecycle verification must check both the recorded container identities and their anonymous volume identities; container absence alone does not prove storage cleanup.
+
 The service images are pinned to the same versions used by the integration workflows:
 
 - PostgreSQL: `postgres:16-alpine@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685`

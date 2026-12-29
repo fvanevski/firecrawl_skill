@@ -218,7 +218,7 @@ def test_reset_qdrant_removes_owned_container_before_recreate(tmp_path: Path) ->
 
     assert result.returncode == 0, result.stderr
     log = log_path.read_text().splitlines()
-    rm_index = next(i for i, line in enumerate(log) if line == "rm -f fc263_qdrant")
+    rm_index = next(i for i, line in enumerate(log) if line == "rm -f -v fc263_qdrant")
     create_index = next(
         i for i, line in enumerate(log) if line.startswith("create --name fc263_qdrant")
     )
@@ -241,9 +241,9 @@ def test_up_cleans_created_container_when_docker_start_fails(
     log = log_path.read_text().splitlines()
     assert any(line.startswith(f"create --name {container}") for line in log)
     assert f"start {container}" in log
-    assert f"rm -f {container}" in log
+    assert f"rm -f -v {container}" in log
     if service == "qdrant":
-        assert "rm -f fc263_pg" in log
+        assert "rm -f -v fc263_pg" in log
 
 
 def test_reset_qdrant_cleans_replacement_when_docker_start_fails(
@@ -256,7 +256,7 @@ def test_reset_qdrant_cleans_replacement_when_docker_start_fails(
 
     assert result.returncode != 0
     log = log_path.read_text().splitlines()
-    assert log.count("rm -f fc263_qdrant") == 2
+    assert log.count("rm -f -v fc263_qdrant") == 2
     assert any(line.startswith("create --name fc263_qdrant") for line in log)
     assert "start fc263_qdrant" in log
 
@@ -269,5 +269,29 @@ def test_up_cleans_partial_pair_when_qdrant_readiness_fails(tmp_path: Path) -> N
 
     assert result.returncode != 0
     log = log_path.read_text()
-    assert "rm -f fc263_qdrant" in log
-    assert "rm -f fc263_pg" in log
+    assert "rm -f -v fc263_qdrant" in log
+    assert "rm -f -v fc263_pg" in log
+
+
+def test_down_removes_owned_containers_with_anonymous_volumes(tmp_path: Path) -> None:
+    env, log_path = make_fake_tools(tmp_path, existing=True, owned=True)
+
+    result = run_helper("--namespace", "fc263", "down", env=env)
+
+    assert result.returncode == 0, result.stderr
+    removals = [
+        line for line in log_path.read_text().splitlines() if line.startswith("rm ")
+    ]
+    assert removals == ["rm -f -v fc263_qdrant", "rm -f -v fc263_pg"]
+
+
+def test_down_refuses_namespace_mismatch_without_removing_volumes(
+    tmp_path: Path,
+) -> None:
+    env, log_path = make_fake_tools(tmp_path, existing=True, owned=True)
+    env["FAKE_DOCKER_NAMESPACE"] = "another_namespace"
+
+    result = run_helper("--namespace", "fc263", "down", env=env)
+
+    assert result.returncode != 0
+    assert not any(line.startswith("rm ") for line in log_path.read_text().splitlines())

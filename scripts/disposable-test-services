@@ -228,8 +228,8 @@ case "$command_name" in
     created_pg=0
     created_qdrant=0
     cleanup_partial() {
-      if (( created_qdrant )); then docker rm -f "$qdrant_container" >/dev/null 2>&1 || true; fi
-      if (( created_pg )); then docker rm -f "$pg_container" >/dev/null 2>&1 || true; fi
+      if (( created_qdrant )); then docker rm -f -v "$qdrant_container" >/dev/null 2>&1 || true; fi
+      if (( created_pg )); then docker rm -f -v "$pg_container" >/dev/null 2>&1 || true; fi
     }
     trap cleanup_partial ERR
 
@@ -249,12 +249,12 @@ case "$command_name" in
     assert_owned_if_exists "$qdrant_container"
     if container_exists "$qdrant_container"; then
       log "removing ${qdrant_container}; restart is intentionally insufficient for a clean projection"
-      docker rm -f "$qdrant_container" >/dev/null
+      docker rm -f -v "$qdrant_container" >/dev/null
     fi
     log "starting a fresh Qdrant container on ${HOST}:${qdrant_port}"
     created_qdrant=0
     cleanup_qdrant_failure() {
-      if (( created_qdrant )); then docker rm -f "$qdrant_container" >/dev/null 2>&1 || true; fi
+      if (( created_qdrant )); then docker rm -f -v "$qdrant_container" >/dev/null 2>&1 || true; fi
     }
     trap cleanup_qdrant_failure ERR
     start_qdrant
@@ -268,11 +268,11 @@ case "$command_name" in
     assert_owned_if_exists "$pg_container"
     assert_owned_if_exists "$qdrant_container"
     if container_exists "$qdrant_container"; then
-      docker rm -f "$qdrant_container" >/dev/null
+      docker rm -f -v "$qdrant_container" >/dev/null
       log "removed ${qdrant_container}"
     fi
     if container_exists "$pg_container"; then
-      docker rm -f "$pg_container" >/dev/null
+      docker rm -f -v "$pg_container" >/dev/null
       log "removed ${pg_container}"
     fi
     ;;
