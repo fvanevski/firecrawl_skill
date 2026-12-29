@@ -39,7 +39,7 @@ from .exact_source_authority import (
 )
 from .passage_ranking import rank_passages
 from .read_models import ExtractedAssetRecord
-from .semantic_service import SemanticCallService
+from .semantic_service import SemanticCallService, allow_only_ids
 from .temporal_coverage import (
     TemporalCoverageUnsatisfied,
     diagnose_temporal_coverage,
@@ -785,19 +785,16 @@ class EvidencePreparationService:
         ]
 
         schema = json.loads(json.dumps(self.schema))
-        schema["properties"]["claims"]["items"]["properties"]["coverage_item_id"][
-            "enum"
-        ] = allowed_item_ids
+        claim_fields = schema["properties"]["claims"]["items"]["properties"]
+        allow_only_ids(claim_fields["coverage_item_id"], allowed_item_ids)
+        allow_only_ids(claim_fields["source_passage_id"]["anyOf"][0], offered_ids)
         required_authority_classes = [
             str(requirement["source_class"])
             for requirement in spec.get("required_source_classes", ())
         ]
-        schema["properties"]["claims"]["items"]["properties"]["authority_class"][
-            "enum"
-        ] = sorted(set(required_authority_classes + ["unclassified"]))
-        schema["properties"]["claims"]["items"]["properties"]["source_passage_id"][
-            "anyOf"
-        ][0]["enum"] = offered_ids
+        claim_fields["authority_class"]["enum"] = sorted(
+            {*required_authority_classes, "unclassified"}
+        )
         schema["properties"]["claims"]["minItems"] = len(allowed_item_ids)
         schema["properties"]["claims"]["maxItems"] = len(allowed_item_ids)
         prompt_payload = {
@@ -1292,7 +1289,28 @@ class EvidencePreparationService:
         freshness_requirements: list[dict[str, Any]],
         corpus_passages: dict[UUID, dict[str, Any]],
     ) -> tuple[UUID, ...]:
-        """Record what the evidence settled and return the items it did not."""
+        """Record what the evidence settled and return the questions it did not.
+
+        Every item is judged on this packet alone. What an earlier round met is
+        withdrawn if its evidence is no longer cited.
+        """
+
+        def unmet(item_id: UUID, gap: str) -> None:
+            self.coverage.apply_event(
+                run_id,
+                "item_status_changed",
+                item_id=item_id,
+                new_status="acquired",
+                payload={
+                    "snapshot_ids": [],
+                    "passage_ids": [],
+                    "independent_source_count": 0,
+                    "authority_classes_present": [],
+                    "confidence": 0.0,
+                    "remaining_gap": gap,
+                },
+                idempotency_key=f"unanswered:{run_id}:{item_id}:{coverage_revision}",
+            )
 
         gaps = dict(gaps)
         bindings: dict[UUID, list[Any]] = {}
@@ -1368,14 +1386,7 @@ class EvidencePreparationService:
             )
 
         for unresolved_id, gap in gaps.items():
-            self.coverage.apply_event(
-                run_id,
-                "item_status_changed",
-                item_id=UUID(unresolved_id),
-                new_status="acquired",
-                payload={"confidence": 0.0, "remaining_gap": gap},
-                idempotency_key=f"unanswered:{run_id}:{unresolved_id}:{coverage_revision}",
-            )
+            unmet(UUID(unresolved_id), gap)
 
         for item in coverage_items:
             if item.get("item_type") != "source_requirement":
@@ -1400,6 +1411,12 @@ class EvidencePreparationService:
                 required_class not in authority_classes
                 or len(supported_sources) < minimum_count
             ):
+                unmet(
+                    item_id,
+                    f"the answer cites no {required_class}"
+                    if required_class not in authority_classes
+                    else f"the answer cites fewer than {minimum_count} sources",
+                )
                 continue
             self.coverage.apply_event(
                 run_id,
@@ -1448,6 +1465,7 @@ class EvidencePreparationService:
                 and passage.candidate_id in candidate_ids
             ]
             if not selected:
+                unmet(item_id, "the required source is not cited")
                 continue
             self.coverage.apply_event(
                 run_id,
@@ -1530,6 +1548,7 @@ class EvidencePreparationService:
                 ),
             )
             if not qualifying:
+                unmet(item_id, f"no cited page is shown to be under {max_age} days old")
                 continue
             snapshots = {
                 passages[passage_id].snapshot_id

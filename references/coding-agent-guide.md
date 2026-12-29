@@ -69,6 +69,10 @@ Deterministic code owns identity allocation, schema validation, content hashing,
 
 Semantic systems propose research scope, query plans, relevance, coverage, evidence roles, and drafts. Their outputs must be versioned, schema-validated, reference-validated, and committed through deterministic services.
 
+A model call that returns IDs must limit them in its reply schema with `allow_only_ids` (`semantic_service.py`). The prompt contains other IDs, and the model sometimes copies one of those. Keep the check after the reply as well.
+
+If every attempt at a search plan is unusable, `semantic_query_proposals` searches for the questions as they are written, and the result says so under `limitations`. A model that cannot be reached is still a failure.
+
 ### Fail-closed acquisition
 
 The preflight must validate configuration, schema head, writable privileges, `BLOB_ROOT`, and run eligibility before constructing or invoking Firecrawl. Tests must prove the provider adapter and network log remain untouched on every preflight failure.

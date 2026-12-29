@@ -40,7 +40,6 @@ frun assets <fr_id>
 frun retain <fr_id> <promotion_subject_id>
 frun reject <fr_id> <promotion_subject_id> --reason "..."
 frun seal-acquisition <fr_id>
-frun resume <fr_id>                         # complete index checkpoint
 frun synthesize <fr_id>                     # evidence + five synthesis stages
 frun finish <fr_id> --outcome satisfied     # separate terminal admission
 ```
@@ -122,35 +121,31 @@ are never overrideable. Any soft override is bound to the exact persisted
 preview and predecessor revision.
 
 `seal-acquisition` then promotes admitted assets through evidence eligibility,
-seals exact PostgreSQL completion membership, and binds the chunk set used by
-indexing. Re-running a completed seal is idempotent. A changed
+locks exact PostgreSQL completion membership, and moves the run to
+`coverage_review` without waiting for the vector index
+(see [evidence-lock.md](evidence-lock.md)). Re-running a completed seal is idempotent. A changed
 completion-critical set, stale lifecycle revision, missing compatible chunks,
 or historical unstructured asset fails closed rather than being inferred.
 
 If a seal operation is interrupted after the lifecycle has reached `extracting`
-or `indexing` but before an active membership seal exists, `frun resume` does
-not start checkpoint processing. `frun finish` fails closed, and rerunning
-`frun seal-acquisition` completes only the missing seal work without repeating
-the `extracting` or `indexing` transitions. Only after an active seal exists may
-checkpoint processing resume.
+or `indexing`, `frun finish` fails closed while no lock exists, and rerunning
+`frun seal-acquisition` completes only the missing work without repeating the
+`extracting` or `indexing` transitions.
 
-## Index resume and the synthesis boundary
+## Next step and the synthesis boundary
 
-For a curated run, `frun resume` is mode- and seal-aware:
+For a curated run, `frun resume <fr_id>` changes nothing and names the next command:
 
 - `created`, `planning`, or `corpus_review`: next action is `frun prepare`;
-- `acquiring` or `extracting`: next action is `frun seal-acquisition`;
-- `indexing` without an active seal: next action is `frun seal-acquisition`;
-- `indexing` with an active seal: resume the bounded index checkpoint;
+- `acquiring`, `extracting` or `indexing`: next action is `frun seal-acquisition`;
 - `coverage_review` or `synthesizing`: next action is `frun synthesize`;
 - `validating`: `frun finish <fr_id> --outcome satisfied` is shown only when
   current completion provenance and temporal authority already pass read-side
   validation; otherwise the next action remains `frun synthesize`;
 - terminal states: no further lifecycle action.
 
-The index checkpoint remains independent of synthesis. `frun synthesize` is
-accepted only after indexing has reached the supported post-index states and an
-active non-empty completion membership seal exists. The command owns the legal
+`frun synthesize` is accepted only from `coverage_review` onward and when an active
+non-empty completion membership seal exists. The command owns the legal
 lifecycle progression: it prepares evidence in `coverage_review`, enters
 `synthesizing` only when at least one research question is answered, keeps a
 failed or interrupted synthesis in `synthesizing` for explicit retry, and
@@ -297,7 +292,7 @@ globally satisfy another requirement.
 
 ## Terminal completion guard
 
-`frun finish --outcome satisfied` remains the independent checkpoint-guarded
+`frun finish --outcome satisfied` remains the independent guarded
 terminal boundary. Inside the same UoW/run lock used for terminal commit it
 revalidates existing completion provenance and then temporal obligations.
 

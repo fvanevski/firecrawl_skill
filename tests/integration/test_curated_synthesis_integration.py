@@ -7,7 +7,7 @@ from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
-from asset_promotion_test_support import TEST_DSN, _mark_run_index_complete
+from asset_promotion_test_support import TEST_DSN
 from psycopg import sql
 
 from firecrawl_skill.model_gateway import StructuredResult, schema_errors
@@ -294,17 +294,8 @@ def _prepare_sealed_coverage_review(
     subject_id = UUID(str(assets[0]["id"]))
     curated.retain(external_id, subject_id)
     curated.seal_acquisition(external_id)
-    _mark_run_index_complete(started.run.id)
     current = curated.run_service.status(run_id=started.run.id)
-    assert current.state == "indexing"
-    curated.run_service.transition(
-        started.run.id,
-        "coverage_review",
-        expected_revision=current.lifecycle_revision,
-        idempotency_key=f"issue300:index-complete:{external_id}",
-        actor_type="integration-test",
-        reason="all test index jobs are complete",
-    )
+    assert current.state == "coverage_review"
     spec = _research_spec(execution_mode=execution_mode, questions=questions)
     curated.run_service.record_research_spec(
         started.run.id,

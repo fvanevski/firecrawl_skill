@@ -136,55 +136,6 @@ class PerformanceTelemetryService:
     # Embedding throughput
     # ------------------------------------------------------------------
 
-    def record_embedding_throughput(
-        self,
-        run_id: UUID,
-        stage: str,
-        batch_count: int,
-        vector_count: int,
-        failed_count: int,
-        total_texts: int,
-        elapsed_seconds: float,
-        endpoint_url: str,
-        endpoint_model: str,
-        dimension: int | None = None,
-    ) -> None:
-        """Record embedding throughput for a stage.
-
-        Args:
-            run_id: Research run UUID.
-            stage: Stage name.
-            batch_count: Number of batch requests.
-            vector_count: Vectors produced.
-            failed_count: Failed embedding requests.
-            total_texts: Total input texts.
-            elapsed_seconds: Wall-clock time.
-            endpoint_url: Embedding endpoint URL.
-            endpoint_model: Model name.
-            dimension: Vector dimension.
-        """
-        now = time.time()
-        self._connection.execute(
-            """INSERT INTO run_embedding_throughput
-               (run_id, stage, batch_count, vector_count, failed_count,
-                total_texts, elapsed_seconds, endpoint_url, endpoint_model,
-                dimension, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-            (
-                str(run_id),
-                stage,
-                batch_count,
-                vector_count,
-                failed_count,
-                total_texts,
-                elapsed_seconds,
-                endpoint_url,
-                endpoint_model,
-                dimension,
-                now,
-            ),
-        )
-
     def get_embedding_stats(self, run_id: UUID) -> dict[str, Any]:
         """Get aggregated embedding stats for a run.
 

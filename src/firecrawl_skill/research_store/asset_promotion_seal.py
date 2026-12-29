@@ -35,7 +35,7 @@ class _AssetPromotionSealMixin:
                 cursor,
                 run_id,
                 lifecycle_revision,
-                require_indexing=True,
+                require_lock_state=True,
             )
             self._after_membership_lock(run_id)
             members = self._current_completion_members(uow, cursor, run_id)
@@ -162,7 +162,7 @@ class _AssetPromotionSealMixin:
         reason_code: str,
         reason: str,
     ) -> AssetMembershipSeal:
-        """Explicitly reopen membership and invalidate its active checkpoint."""
+        """Reopen membership so that pages can be added."""
         self._require_text(actor_type, "actor_type")
         self._require_text(policy_version, "policy_version")
         self._require_text(reason_code, "reason_code")
@@ -172,7 +172,7 @@ class _AssetPromotionSealMixin:
                 cursor,
                 run_id,
                 expected_lifecycle_revision,
-                require_indexing=True,
+                require_lock_state=True,
             )
             seal = self._load_active_seal(cursor, run_id, for_update=True)
             if seal is None:

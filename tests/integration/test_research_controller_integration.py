@@ -984,6 +984,7 @@ def controller_controller_policy_authority(
         raise AssertionError("controller policy blocker reached provider orchestration")
 
     workflow: Any = object.__new__(ResearchWorkflowController)
+    workflow.config = config
     workflow.run_service = run_service
     workflow.controller_config = ControllerConfig()
     workflow.orchestrator_factory = forbidden_orchestrator_factory

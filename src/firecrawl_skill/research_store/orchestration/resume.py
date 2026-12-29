@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 from typing import Any
 from uuid import UUID
 
@@ -22,7 +21,7 @@ from ..candidate_budget_outcomes import (
     CandidateBudgetHardRejected,
     CandidateBudgetOverrideRequired,
 )
-from ..coverage_gap_authority import coverage_gap_authority
+from ..coverage_gap_authority import EVIDENCE_PREPARED_EVENT, coverage_gap_authority
 from ..exact_source_authority import (
     ExactSourceCoverageUnsatisfied,
     ExactSourceRequirementState,
@@ -48,7 +47,6 @@ from .resume_support import (
     TERMINAL_STATES,
     SmartResumeError,
     coverage_context,
-    replay_extraction_inputs,
 )
 
 logger = logging.getLogger(__name__)
@@ -254,6 +252,24 @@ def _persist_coverage_resolution(
         uow.commit()
 
 
+def _record_evidence_prepared(
+    orchestrator: ResumeOrchestratorPort, run_id: UUID, run_revision: int
+) -> None:
+    """Say that this round's evidence is complete, as the very last step.
+
+    A run killed any earlier prepares the evidence again from the start.
+    """
+    with orchestrator.run_service.uow_factory() as uow:
+        uow.runs.append_event(
+            run_id,
+            EVIDENCE_PREPARED_EVENT,
+            "orchestrator",
+            f"evidence-prepared:{run_id}:r{run_revision}",
+            actor_identifier="ResumableResearchOrchestrator",
+        )
+        uow.commit()
+
+
 def run_resume(
     orchestrator: ResumeOrchestratorPort,
     command: RunResearchCommand,
@@ -278,7 +294,6 @@ def run_resume(
             "_max_adaptive_cycles": max_cycles,
         }
     )
-    ctx.setdefault(ContextKeys.WALL_CLOCK_START, time.monotonic())
     state, revision = orchestrator._refresh(run_id)
     counts = state_port.counts(run_id)
     ctx.setdefault(ContextKeys.WAVE_COUNT, counts.waves)
@@ -381,39 +396,15 @@ def run_resume(
                 continue
 
             if state == "extracting":
-                inputs = list(ctx.get("raw_ingest_requests") or [])
-                if not inputs:
-                    inputs = replay_extraction_inputs(
-                        orchestrator,
-                        run_id,
-                        ctx,
-                        completed_candidates=state_port.completed_candidates(run_id),
-                    )
-                if inputs:
-                    result = orchestrator._execute_stage(
-                        "extraction",
-                        run_id,
-                        revision,
-                        coverage_revision,
-                        state,
-                        ctx,
-                    )
-                    if result.error:
-                        return orchestrator._failed_result(run_id, result.error)
-                else:
-                    restored = state_port.assets(run_id)
-                    next_state = "indexing" if restored else "coverage_review"
-                    ctx["extracted_assets"] = restored
-                    orchestrator.run_service.transition(
-                        run_id,
-                        next_state,
-                        expected_revision=revision,
-                        idempotency_key=f"resume:extraction:{run_id}:{next_state}",
-                        actor_type="orchestrator",
-                        actor_identifier="ResumableResearchOrchestrator",
-                        triggering_event=f"run.{next_state}",
-                        reason="resume found no unprocessed candidates",
-                    )
+                pages = state_port.pages_to_read(run_id)
+                ctx["raw_ingest_requests"] = pages.requests
+                ctx["pages_already_stored"] = pages.already_stored
+                ctx["candidate_coverage_items"] = pages.coverage_items
+                result = orchestrator._execute_stage(
+                    "extraction", run_id, revision, coverage_revision, state, ctx
+                )
+                if result.error:
+                    return orchestrator._failed_result(run_id, result.error)
                 state, revision = orchestrator._refresh(run_id)
                 checkpoint = orchestrator._checkpoint(run_id, ctx, state)
                 if checkpoint:
@@ -421,79 +412,56 @@ def run_resume(
                 continue
 
             if state == "indexing":
-                ctx["extracted_assets"] = state_port.assets(run_id)
-                if not ctx["extracted_assets"]:
+                if not state_port.assets(run_id):
                     raise SmartResumeError("indexing state has no persisted chunks")
                 result = orchestrator._execute_stage(
-                    "indexing",
-                    run_id,
-                    revision,
-                    coverage_revision,
-                    state,
-                    ctx,
+                    "indexing", run_id, revision, coverage_revision, state, ctx
                 )
                 if result.error:
                     return orchestrator._failed_result(run_id, result.error)
                 state, revision = orchestrator._refresh(run_id)
+                continue
+
+            if state == "coverage_review" and state_port.evidence_is_due(run_id):
+                ctx.update(coverage_context(orchestrator, run_id))
+                ctx["extracted_assets"] = state_port.assets(run_id)
                 prior_gap = _active_temporal_gap(state_port, run_id)
                 prior_exact_gap = _active_exact_source_gap(state_port, run_id)
+                gap: dict[str, Any] | None = None
+                error = ""
                 try:
-                    result = orchestrator._execute_stage(
+                    error = orchestrator._execute_stage(
                         "evidence_preparation",
                         run_id,
                         revision,
                         coverage_revision,
                         state,
                         ctx,
-                    )
-                except ExactSourceCoverageUnsatisfied as exc:
+                    ).error
+                except (
+                    ExactSourceCoverageUnsatisfied,
+                    TemporalCoverageUnsatisfied,
+                ) as exc:
                     gap = exc.to_gap(coverage_revision=coverage_revision)
+                if gap is not None:
                     _persist_coverage_gap(orchestrator, run_id, revision, gap)
-                    ctx["exact_source_coverage_gap"] = gap
+                    ctx[str(gap["kind"])] = gap
                     state, revision = orchestrator._refresh(run_id)
                     if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) >= max_cycles:
                         return _coverage_gap_operator_action_result(
-                            state_port,
-                            run_id,
-                            state,
-                            coverage_revision,
-                            gap,
+                            state_port, run_id, state, coverage_revision, gap
                         )
                     continue
-                except TemporalCoverageUnsatisfied as exc:
-                    gap = exc.to_gap(coverage_revision=coverage_revision)
-                    _persist_coverage_gap(orchestrator, run_id, revision, gap)
-                    ctx["temporal_coverage_gap"] = gap
-                    state, revision = orchestrator._refresh(run_id)
-                    if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) >= max_cycles:
-                        return _coverage_gap_operator_action_result(
-                            state_port,
-                            run_id,
-                            state,
-                            coverage_revision,
-                            gap,
+                if error:
+                    return orchestrator._failed_result(run_id, error)
+                for prior in (prior_gap, prior_exact_gap):
+                    if prior is not None:
+                        kind = str(prior["kind"])
+                        _persist_coverage_resolution(
+                            orchestrator, run_id, revision, coverage_revision, kind
                         )
-                    continue
-                if result.error:
-                    return orchestrator._failed_result(run_id, result.error)
-                if prior_gap is not None:
-                    _persist_coverage_resolution(
-                        orchestrator,
-                        run_id,
-                        revision,
-                        coverage_revision,
-                        "temporal_coverage_gap",
-                    )
-                    ctx.pop("temporal_coverage_gap", None)
-                if prior_exact_gap is not None:
-                    _persist_coverage_resolution(
-                        orchestrator,
-                        run_id,
-                        revision,
-                        coverage_revision,
-                        "exact_source_coverage_gap",
-                    )
-                    ctx.pop("exact_source_coverage_gap", None)
+                        ctx.pop(kind, None)
+                _record_evidence_prepared(orchestrator, run_id, revision)
                 state, revision = orchestrator._refresh(run_id)
                 checkpoint = orchestrator._checkpoint(run_id, ctx, state)
                 if checkpoint:
@@ -649,6 +617,9 @@ def run_resume(
     except CandidateBudgetHardRejected as exc:
         logger.error("smart-run candidate budget rejected: %s", exc)
         return orchestrator._failed_result(run_id, str(exc))
-    except (RunStateError, StaleRunRevisionError, SmartResumeError) as exc:
+    except StaleRunRevisionError:
+        # Someone else changed the run. That is not a reason to fail it.
+        raise
+    except (RunStateError, SmartResumeError) as exc:
         logger.error("smart-run resume failed: %s", exc)
         return orchestrator._failed_result(run_id, str(exc))

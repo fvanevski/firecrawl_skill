@@ -5,13 +5,7 @@ normalization refactor:
 
 A. Import boundary: importing research_store does NOT mutate
    research_store.orchestrator symbol identity or recreate application builders.
-B. Fresh lifecycle is a single canonical implementation.
-C. Resume lifecycle is a single canonical implementation.
-D. Facade delegation: ResearchOrchestrator.run delegates to run_research.
 E. Facade delegation: ResumableResearchOrchestrator.run delegates to run_resume.
-F. Checkpoint delegation: CheckpointResearchOrchestrator delegates to
-   orchestration.checkpoint functions.
-G. Composition root produces bounded stages.
 H. Command dataclass is frozen (immutable).
 I. No raw SQL / cursor usage in the orchestration application package.
 J. No raw SQL / cursor usage in smart_orchestrator.py.
@@ -22,7 +16,6 @@ L. PostgresResumeStateReader live round-trip over the canonical repos.
 from __future__ import annotations
 
 import ast
-import inspect
 import os
 import sys
 from dataclasses import FrozenInstanceError
@@ -53,11 +46,11 @@ class TestImportBoundary:
             "sys.path.insert(0, str(root / 'src'))\n"
             "sys.path.insert(0, str(root / 'scripts'))\n"
             "orch = importlib.import_module('firecrawl_skill.research_store.orchestrator')\n"
-            "pre_run = orch.ResearchOrchestrator.run\n"
+            "pre_run = orch.ResearchOrchestrator._execute_stage\n"
             "assert not hasattr(orch.ResearchOrchestrator, 'build'), 'build unexpectedly present'\n"
             "importlib.import_module('firecrawl_skill.research_store')\n"
             "after = sys.modules['firecrawl_skill.research_store.orchestrator']\n"
-            "assert after.ResearchOrchestrator.run is pre_run, 'run mutated'\n"
+            "assert after.ResearchOrchestrator._execute_stage is pre_run, 'run mutated'\n"
             "assert not hasattr(after.ResearchOrchestrator, 'build'), 'build recreated'\n"
             "print('OK')\n"
         )
@@ -73,78 +66,8 @@ class TestImportBoundary:
         )
 
 
-class TestLifecycleUniqueness:
-    """AC-B/C: exactly one fresh and one resume lifecycle implementation."""
-
-    def test_run_research_is_single_implementation(self):
-        from firecrawl_skill.research_store.orchestration.lifecycle import run_research
-
-        assert callable(run_research)
-        assert (
-            run_research.__module__
-            == "firecrawl_skill.research_store.orchestration.lifecycle"
-        )
-
-    def test_run_resume_is_single_implementation(self):
-        from firecrawl_skill.research_store.orchestration.resume import run_resume
-
-        assert callable(run_resume)
-        assert (
-            run_resume.__module__
-            == "firecrawl_skill.research_store.orchestration.resume"
-        )
-
-    def test_research_orchestrator_run_delegates_to_run_research(self):
-        from firecrawl_skill.research_store.orchestrator import ResearchOrchestrator
-
-        source = inspect.getsource(ResearchOrchestrator.run)
-        assert "run_research" in source
-
-    def test_resumable_orchestrator_run_delegates_to_run_resume(self):
-        from firecrawl_skill.research_store.smart_orchestrator import (
-            ResumableResearchOrchestrator,
-        )
-
-        source = inspect.getsource(ResumableResearchOrchestrator.run)
-        assert "run_resume" in source
-
-
 class TestCommandDelegation:
     """Facades hand an actual ``RunResearchCommand`` to the use cases."""
-
-    def test_run_research_receives_command(self, monkeypatch):
-        from firecrawl_skill.research_store.orchestration import lifecycle
-        from firecrawl_skill.research_store.orchestration.commands import (
-            RunResearchCommand,
-        )
-        from firecrawl_skill.research_store.orchestrator import ResearchOrchestrator
-
-        captured: dict = {}
-        sentinel = object()
-
-        def fake_run_research(orchestrator, command):
-            captured["command"] = command
-            return sentinel
-
-        monkeypatch.setattr(lifecycle, "run_research", fake_run_research)
-
-        run_id = UUID("00000000-0000-0000-0000-000000000001")
-        result = ResearchOrchestrator.run(
-            cast(ResearchOrchestrator, object()),
-            run_id,
-            {"query": "q"},
-            {"queries": ["q1"]},
-            max_adaptive_cycles=3,
-            context={"k": "v"},
-        )
-        assert result is sentinel
-        command = captured["command"]
-        assert isinstance(command, RunResearchCommand)
-        assert command.run_id == run_id
-        assert command.spec == {"query": "q"}
-        assert command.search_plan == {"queries": ["q1"]}
-        assert command.max_adaptive_cycles == 3
-        assert command.context == {"k": "v"}
 
     def test_run_resume_receives_command(self, monkeypatch):
         from types import SimpleNamespace
@@ -178,62 +101,19 @@ class TestCommandDelegation:
             cast(ResumableResearchOrchestrator, orchestrator),
             run_id,
             {"query": "q"},
-            {"queries": ["q1"]},
+            {"queries": [{"query": "q1"}]},
             max_adaptive_cycles=4,
-            context={"k": "v"},
+            context={"search_plan_id": "p"},
         )
         assert result is sentinel
         command = captured["command"]
         assert isinstance(command, RunResearchCommand)
         assert command.run_id == run_id
         assert command.spec == {"query": "q"}
-        assert command.search_plan == {"queries": ["q1"]}
+        assert command.search_plan == {"queries": [{"query": "q1"}]}
         assert command.max_adaptive_cycles == 4
-        assert command.context == {"k": "v"}
+        assert command.context == {"search_plan_id": "p"}
         assert isinstance(captured["state_port"], PostgresResumeStateReader)
-
-
-class TestCheckpointDelegation:
-    """AC-F: CheckpointResearchOrchestrator delegates to orchestration.checkpoint."""
-
-    def test_checkpoint_execute_stage_delegates(self):
-        from firecrawl_skill.research_store.checkpoint_orchestrator import (
-            CheckpointResearchOrchestrator,
-        )
-
-        source = inspect.getsource(CheckpointResearchOrchestrator._execute_stage)
-        assert "checkpoint_execute_stage" in source
-
-    def test_checkpoint_failed_result_delegates(self):
-        from firecrawl_skill.research_store.checkpoint_orchestrator import (
-            CheckpointResearchOrchestrator,
-        )
-
-        source = inspect.getsource(CheckpointResearchOrchestrator._failed_result)
-        assert "checkpoint_failed_result" in source
-
-
-class TestCompositionRoot:
-    """AC-G: composition root produces bounded stages."""
-
-    def test_build_production_orchestrator_returns_checkpoint_orchestrator(self):
-        from firecrawl_skill.research_store.composition import (
-            build_production_orchestrator,
-        )
-
-        source = inspect.getsource(build_production_orchestrator)
-        assert "CheckpointResearchOrchestrator" in source
-        assert "BoundedAcquisitionStage" in source
-        assert "ProductionBoundedExtractionStage" in source
-
-    def test_build_production_orchestrator_injects_bounded_stages(self):
-        from firecrawl_skill.research_store.composition import (
-            build_production_orchestrator,
-        )
-
-        source = inspect.getsource(build_production_orchestrator)
-        assert "acquisition_stage_cls=BoundedAcquisitionStage" in source
-        assert "extraction_stage_cls=ProductionBoundedExtractionStage" in source
 
 
 class TestCommandDataclass:
@@ -261,13 +141,13 @@ class TestCommandDataclass:
         cmd = RunResearchCommand(
             run_id=run_id,
             spec={"query": "hello"},
-            search_plan={"queries": ["q1"]},
+            search_plan={"queries": [{"query": "q1"}]},
             max_adaptive_cycles=5,
             context={"key": "value"},
         )
         assert cmd.run_id == run_id
         assert cmd.spec == {"query": "hello"}
-        assert cmd.search_plan == {"queries": ["q1"]}
+        assert cmd.search_plan == {"queries": [{"query": "q1"}]}
         assert cmd.max_adaptive_cycles == 5
         assert cmd.context == {"key": "value"}
 
@@ -535,8 +415,11 @@ class TestResumeReaderIntegration:
             counts = reader.counts(run_id)
             assert (counts.waves, counts.attempts, counts.assets) == (1, 1, 1), counts
 
-            completed = reader.completed_candidates(run_id)
-            assert completed == {str(candidate_id)}, completed
+            def stored_pages(run: UUID) -> set[str]:
+                with pg.PostgresUnitOfWork(database_url, "resume-reader-test") as uow:
+                    return {str(v) for v in uow.snapshots.completed_candidate_ids(run)}
+
+            assert stored_pages(run_id) == {str(candidate_id)}
 
             assets = reader.assets(run_id)
             assert len(assets) == 1, assets
@@ -618,9 +501,7 @@ class TestResumeReaderIntegration:
                 1,
                 1,
             )
-            assert reader.completed_candidates(reused_run_id) == {
-                str(reused_candidate_id)
-            }
+            assert stored_pages(reused_run_id) == {str(reused_candidate_id)}
             reused_assets = reader.assets(reused_run_id)
             assert len(reused_assets) == 1, reused_assets
             reused_asset = reused_assets[0]
@@ -663,10 +544,6 @@ class TestPublicExports:
             "ResumeCounts",
             "ResumeStatePort",
             "RunResearchCommand",
-            "build_production_orchestrator",
-            "checkpoint_execute_stage",
-            "checkpoint_failed_result",
-            "run_research",
             "run_resume",
         }
         actual = set(orch.__all__)

@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 from uuid import UUID
 
+from .asset_promotion_service import (
+    AssetMembershipSeal,
+    AssetPromotionError,
+    AssetPromotionService,
+)
 from .completion_provenance import (
     CompletionProvenance,
     CompletionProvenanceError,
@@ -18,6 +23,7 @@ from .completion_provenance import (
     load_authoritative_completion_provenance,
     resolve_completion_assertions,
 )
+from .evidence_lock import lock_evidence
 from .invocation_service import InvocationError, InvocationRecord, InvocationService
 from .run_service import TERMINAL_STATES, ResearchRunService, RunStatus
 
@@ -189,6 +195,21 @@ class WorkflowOperationService:
                 f"state {status.state}; prepare and complete acquisition first"
             )
         return status
+
+    def lock_evidence(self, external_run_id: str) -> AssetMembershipSeal:
+        """Lock the run's pages and advance it to ``coverage_review``."""
+        status = self.run_service.status(external_id=external_run_id)
+        try:
+            return lock_evidence(
+                self.run_service,
+                AssetPromotionService(self.uow_factory),
+                status.id,
+                lifecycle_revision=status.lifecycle_revision,
+                actor_type="wrapper",
+                actor_identifier="firecrawl-skill",
+            )
+        except AssetPromotionError as exc:
+            raise WorkflowBoundaryError(f"evidence lock failed: {exc}") from exc
 
     def begin_operation(
         self,
@@ -399,23 +420,13 @@ class WorkflowOperationService:
         }:
             raise WorkflowBoundaryError(
                 f"run {external_run_id} cannot finish from {current.state}; "
-                "seal acquisition and complete indexing first"
+                "seal acquisition first"
             )
-        if progress.assets == 0 or progress.complete == 0:
-            raise WorkflowBoundaryError(
-                f"run {external_run_id} has no completed indexed assets"
-            )
-        if progress.unfinished or progress.dead:
-            raise WorkflowBoundaryError(
-                "run indexing is not complete: " + str(progress.to_dict())
-            )
+        if progress.assets == 0:
+            raise WorkflowBoundaryError(f"run {external_run_id} has no saved pages")
         if current.state == "indexing":
-            current = self._transition(
-                current,
-                "coverage_review",
-                command_key=command_key,
-                reason="all run-scoped index jobs completed",
-            )
+            self.lock_evidence(external_run_id)
+            current = self.run_service.status(run_id=current.id)
 
         if outcome == "partial":
             if current.state not in {"coverage_review", "validating"}:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from .acquisition.candidate_ranking import CandidateBudget
@@ -25,6 +25,10 @@ DEFAULT_POLICY_VERSION = "completion-membership-v1"
 class _AssetPromotionCoreMixin:
     candidate_budget: CandidateBudget
 
+    if TYPE_CHECKING:  # provided by the seal mixin
+
+        def get_active_seal(self, run_id: UUID) -> AssetMembershipSeal | None: ...
+
     def curation_census(
         self,
         uow: Any,
@@ -40,7 +44,6 @@ class _AssetPromotionCoreMixin:
                 cursor,
                 run_id,
                 lifecycle_revision,
-                require_indexing=False,
             )
             if state not in {"retrieving", "acquiring", "indexing"}:
                 raise AssetPromotionError(
@@ -238,7 +241,6 @@ class _AssetPromotionCoreMixin:
                 cursor,
                 run_id,
                 expected_lifecycle_revision,
-                require_indexing=False,
             )
             cursor.execute(
                 """SELECT current_stage FROM run_asset_promotion_subjects
@@ -365,7 +367,7 @@ class _AssetPromotionCoreMixin:
         *,
         lifecycle_revision: int,
         actor_type: str = "orchestrator",
-        actor_identifier: str | None = "IndexCheckpointService",
+        actor_identifier: str | None = "AssetPromotionService",
         policy_version: str = DEFAULT_POLICY_VERSION,
         completion_admission_preview_id: UUID | None = None,
     ) -> AssetMembershipSeal:
@@ -379,6 +381,19 @@ class _AssetPromotionCoreMixin:
         to ``completion_critical`` and sealing.
         """
         self._assert_no_unknown_run_assets(run_id)
+        sealed = self.get_active_seal(run_id)
+        if sealed is not None and sealed.lifecycle_revision != lifecycle_revision:
+            # A later search round adds pages. Nothing can complete until the new
+            # set is sealed, because completion requires an active seal.
+            self.reopen_completion_membership(
+                run_id,
+                expected_lifecycle_revision=lifecycle_revision,
+                actor_type=actor_type,
+                actor_identifier=actor_identifier,
+                policy_version=policy_version,
+                reason_code="new_search_round",
+                reason="A later search round may add evidence",
+            )
 
         while True:
             retained = next(
@@ -482,6 +497,6 @@ class _AssetPromotionCoreMixin:
             reason_code="completion_membership_sealed",
             reason=(
                 "Exact completion-critical PostgreSQL membership was budget-checked "
-                "and sealed for indexing"
+                "and sealed"
             ),
         )

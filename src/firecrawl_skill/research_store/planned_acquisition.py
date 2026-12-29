@@ -9,7 +9,6 @@ composition routes through the classes in this module.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -24,13 +23,12 @@ from .acquisition.candidate_ranking import (
     limit_generic_pages,
 )
 from .acquisition.models import AcquisitionResult
+from .acquisition.ports import AcquisitionExecutor
+from .assessment.coverage import CoverageService
+from .config import StoreConfig
+from .run_service import ResearchRunService
+from .strategy_service import StrategyRevisionService
 from .acquisition.temporal_acquisition import TemporalAcquisitionService
-from .bounded_orchestrator import (
-    BoundedAcquisitionStage,
-    _apply_preflight_metadata,
-    _audit_message,
-    _safe_int,
-)
 from .budget_policy import ResourceCaps
 from .candidate_budget_outcomes import (
     CandidateBudgetAdmissionContext,
@@ -42,10 +40,8 @@ from .candidate_policy_service import (
     CandidatePolicyService,
     pre_extraction_scope,
 )
-from .domain import IngestRequest, SearchAdapterResult
 from .exact_source_authority import candidate_identity_map, requirement_candidate_groups
 from .orchestrator import _minimum_authoritative_source_target
-from .provider_preflight import CandidatePreflightResult, validate_candidate_url
 from .read_models import CandidateOccurrenceRecord
 from .recency import normalize_recency_window
 from .run_budget_authority import (
@@ -53,7 +49,7 @@ from .run_budget_authority import (
     load_planned_extraction_attempt_limit,
 )
 from .resume_state_repository import PostgresResumeStateReader
-from .run_service import RunStateError, StaleRunRevisionError
+from .selected_pages import restore_selection
 from .stages import ContextKeys, StageResult
 
 logger = logging.getLogger(__name__)
@@ -72,7 +68,10 @@ class PlannedAcquisitionAuthority:
     effective_max_extraction_attempts: int
     attempted: int
     succeeded: int
+    # Searches of earlier rounds. This round's own are replayed from storage, so
+    # a run killed between searching and choosing still chooses from all of them.
     executed_query_texts: frozenset[str]
+    attempted_candidate_ids: frozenset[str]
 
 
 def _persisted_resource_caps(context: Mapping[str, Any]) -> ResourceCaps:
@@ -123,7 +122,7 @@ def load_planned_acquisition_authority(
             for attempt in attempts
             if str(attempt.get("exit_status") or "") == "succeeded"
         )
-        responses = uow.search_responses.list_search_responses(run_id)
+        earlier = uow.search_responses.queries_before_this_round(run_id)
     if attempted > effective_max_extraction_attempts:
         raise ValueError(
             "persisted extraction attempts exceed reconciled planned acquisition budget"
@@ -132,16 +131,18 @@ def load_planned_acquisition_authority(
         raise ValueError(
             "persisted successful extractions exceed authoritative budget snapshot"
         )
-    executed = frozenset(
-        text for row in responses if (text := str(row.get("query_text") or "").strip())
-    )
     return PlannedAcquisitionAuthority(
         caps=caps,
         candidate_budget=candidate_budget,
         effective_max_extraction_attempts=effective_max_extraction_attempts,
         attempted=attempted,
         succeeded=succeeded,
-        executed_query_texts=executed,
+        executed_query_texts=frozenset(
+            stripped for text in earlier if (stripped := str(text or "").strip())
+        ),
+        attempted_candidate_ids=frozenset(
+            str(attempt["candidate_id"]) for attempt in attempts
+        ),
     )
 
 
@@ -326,16 +327,23 @@ def _share_pages(
     return chosen
 
 
-class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
+class DeterministicPlannedAcquisitionStage:
     """Production acquisition stage for a persisted deterministic SearchPlan."""
 
     def __init__(
         self,
-        *args: Any,
+        run_service: ResearchRunService,
+        acquisition_service: AcquisitionExecutor,
+        coverage_service: CoverageService,
+        strategy_service: StrategyRevisionService,
+        config: StoreConfig,
         candidate_policy_service: CandidatePolicyService | None = None,
-        **kwargs: Any,
     ) -> None:
-        super().__init__(*args, **kwargs)
+        self.run_service = run_service
+        self.acquisition_service = acquisition_service
+        self.coverage_service = coverage_service
+        self.strategy_service = strategy_service
+        self.config = config
         self.candidate_policy_service = (
             candidate_policy_service
             or CandidatePolicyService(self.run_service.uow_factory)
@@ -433,21 +441,15 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
 
         response_ids: list[str] = []
         candidate_count = 0
-        successful_urls = 0
         candidate_ids: list[str] = []
-        raw_ingest_requests: list[dict[str, Any]] = []
-        scheduled_occurrences: list[tuple[CandidateOccurrenceRecord, str]] = []
         policy_rankings_by_candidate: dict[str, dict[str, Any]] = {}
         planned_selected_candidate_ids: list[UUID] = []
         exact_source_candidate_ids: set[UUID] = set()
         candidate_targets: dict[str, list[str]] = context.setdefault(
             "candidate_coverage_items", {}
         )
-        scheduled_candidates: set[str] = context.setdefault(
-            "scheduled_candidate_ids", set()
-        )
-        executed_queries: set[str] = context.setdefault("executed_query_texts", set())
-        executed_queries.update(authority.executed_query_texts)
+        scheduled_candidates = set(authority.attempted_candidate_ids)
+        executed_queries = set(authority.executed_query_texts)
         extraction_attempt_count = max(
             int(context.get("extraction_attempt_count", 0)),
             authority.attempted,
@@ -488,121 +490,31 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
         )
 
         try:
-            replay = self.candidate_policy_service.accepted_pre_extraction_replay(
-                run_id,
-                run_revision,
+            replay = self.candidate_policy_service.settled_selection(
+                run_id, run_revision
             )
-        except CandidatePolicyError as exc:
-            return StageResult.failed(
-                "acquisition",
-                f"candidate pre-extraction replay authority failed: {exc}",
-            )
-        if replay is not None:
-            try:
-                scope = replay["scope"]
-                raw_rankings = scope.get("ranked_candidates")
-                raw_selected = scope.get("selected_candidate_ids")
-                if not isinstance(raw_rankings, list) or not isinstance(
-                    raw_selected, list
-                ):
-                    raise ValueError("authorized replay scope is incomplete")
-                selected_ids = [UUID(str(value)) for value in raw_selected]
-                if len(selected_ids) != len(set(selected_ids)):
-                    raise ValueError("authorized replay scope has duplicate candidates")
-                selected_rows: dict[UUID, dict[str, Any]] = {}
-                for raw_row in raw_rankings:
-                    if not isinstance(raw_row, Mapping):
-                        raise ValueError("authorized replay ranking is malformed")
-                    row = dict(raw_row)
-                    candidate_id = UUID(str(row.get("candidate_id")))
-                    decision = str(row.get("decision") or "")
-                    ordinal = row.get("selected_ordinal")
-                    if decision == "selected":
-                        if (
-                            isinstance(ordinal, bool)
-                            or not isinstance(ordinal, int)
-                            or ordinal < 0
-                        ):
-                            raise ValueError(
-                                "authorized replay selected ordinal is malformed"
-                            )
-                        if candidate_id in selected_rows:
-                            raise ValueError(
-                                "authorized replay scope has duplicate selected rankings"
-                            )
-                        selected_rows[candidate_id] = row
-                    elif ordinal is not None:
-                        raise ValueError(
-                            "authorized replay rejected ranking has selected ordinal"
-                        )
-                ordered_rows = [selected_rows[item] for item in selected_ids]
-                if set(selected_rows) != set(selected_ids) or [
-                    int(row["selected_ordinal"]) for row in ordered_rows
-                ] != list(range(len(selected_ids))):
-                    raise ValueError(
-                        "authorized replay selected-candidate order is contradictory"
-                    )
-                policy_rankings_by_candidate = {
-                    str(UUID(str(row["candidate_id"]))): dict(row)
-                    for row in raw_rankings
-                }
-                if len(policy_rankings_by_candidate) != len(raw_rankings):
-                    raise ValueError(
-                        "authorized replay scope has duplicate candidate rankings"
-                    )
-                planned_selected_candidate_ids = selected_ids
-                extraction_attempt_count += len(selected_ids)
+            if replay is not None:
+                restored = restore_selection(self.run_service, run_id, replay["scope"])
+                policy_rankings_by_candidate = restored.rankings
+                candidate_targets.update(restored.coverage_items)
+                candidate_ids = list(restored.coverage_items)
+                planned_selected_candidate_ids = [
+                    page.candidate_id for page in restored.occurrences
+                ]
+                extraction_attempt_count += len(restored.occurrences)
                 if (
                     extraction_attempt_count
                     > authority.effective_max_extraction_attempts
                 ):
-                    raise ValueError(
-                        "authorized replay exceeds reconciled extraction-attempt cap"
-                    )
-                for candidate_id, row in zip(selected_ids, ordered_rows, strict=True):
-                    response_id = UUID(str(row.get("search_response_id")))
-                    occurrence_id = UUID(str(row.get("candidate_occurrence_id")))
-                    occurrences = self.run_service.list_candidate_occurrence_records(
-                        candidate_id,
-                        run_id=run_id,
-                    )
-                    matches = [
-                        occurrence
-                        for occurrence in occurrences
-                        if occurrence.occurrence_id == occurrence_id
-                        and occurrence.search_response_id == response_id
-                    ]
-                    if len(matches) != 1:
-                        raise ValueError(
-                            "authorized replay candidate occurrence is missing or ambiguous"
-                        )
-                    candidate = self.run_service.get_candidate_record(
-                        candidate_id,
-                        run_id=run_id,
-                    )
-                    occurrence = replace(
-                        matches[0], canonical_url=candidate.canonical_url
-                    )
-                    scheduled_occurrences.append((occurrence, str(response_id)))
-                    scheduled_candidates.add(str(candidate_id))
-                    candidate_ids.append(str(candidate_id))
-                    response_value = str(response_id)
-                    if response_value not in response_ids:
-                        response_ids.append(response_value)
-                    coverage_items = row.get("coverage_item_ids", [])
-                    if not isinstance(coverage_items, list):
-                        raise ValueError(
-                            "authorized replay coverage-item scope is malformed"
-                        )
-                    candidate_targets[str(candidate_id)] = [
-                        str(UUID(str(value))) for value in coverage_items
-                    ]
-                candidate_count = len(policy_rankings_by_candidate)
-            except (KeyError, TypeError, ValueError) as exc:
-                return StageResult.failed(
-                    "acquisition",
-                    f"could not restore authorized pre-extraction scope: {exc}",
+                    raise ValueError("it exceeds the run's extraction-attempt limit")
+                response_ids = sorted(
+                    {str(page.search_response_id) for page in restored.occurrences}
                 )
+                candidate_count = len(restored.rankings)
+        except (CandidatePolicyError, KeyError, TypeError, ValueError) as exc:
+            return StageResult.failed(
+                "acquisition", f"could not restore the page selection: {exc}"
+            )
 
         follow_up_pending = any(
             str(query.get("query_id") or "") not in plan_query_ids
@@ -759,7 +671,6 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                     "candidate_occurrence_id": str(cand.occurrence_id),
                 }
             )
-            scheduled_occurrences.append((cand, search.response_id))
             extraction_attempt_count += 1
         # A page found by several searches counts towards all of their questions.
         for search in searches:
@@ -821,11 +732,6 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                     policy_rankings_by_candidate[str(kept_id)]["selected_ordinal"] = (
                         ordinal
                     )
-                scheduled_occurrences = [
-                    pair
-                    for pair in scheduled_occurrences
-                    if str(pair[0].candidate_id) not in dropped
-                ]
                 candidate_ids = [item for item in candidate_ids if item not in dropped]
                 extraction_attempt_count -= len(dropped)
 
@@ -884,161 +790,62 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                     )
                 )
 
-        for cand, search_response_id in scheduled_occurrences:
-            cid_str = str(cand.candidate_id)
-            raw_item = cand.raw_item
-            provider_metadata = (
-                raw_item.get("metadata") if isinstance(raw_item, Mapping) else {}
-            ) or {}
-            url = (
-                cand.canonical_url
-                or cand.original_url
-                or cand.source_url
-                or cand.final_url
-            )
-            request_metadata: dict[str, Any] = {
-                "candidate_id": cid_str,
-                "candidate_occurrence_id": str(cand.occurrence_id),
-                "search_response_id": search_response_id,
-                "firecrawl": {
-                    "result_index": len(raw_ingest_requests),
-                    "scrape_id": provider_metadata.get("scrapeId"),
-                    "source_url": provider_metadata.get("sourceURL") or url,
-                    "status_code": provider_metadata.get("statusCode"),
-                },
-            }
-
-            preflight: CandidatePreflightResult | None = None
-            raw_preflight = provider_metadata.get("_preflight")
-            if isinstance(raw_preflight, Mapping):
-                preflight = CandidatePreflightResult.from_metadata(raw_preflight)
-            else:
-                preflight = validate_candidate_url(str(url or ""))
-
-            markdown = (
-                raw_item.get("markdown") if isinstance(raw_item, Mapping) else None
-            )
-            if preflight is None and isinstance(markdown, str):
-                synthetic = SearchAdapterResult(
-                    raw_payload=(
-                        b'{"markdown": ""}'
-                        if not markdown
-                        else b'{"markdown": ' + json.dumps(markdown).encode() + b"}"
-                    ),
-                    http_status=_safe_int(provider_metadata.get("statusCode")),
-                    transport_metadata={
-                        "content_type": provider_metadata.get("contentType")
-                        or provider_metadata.get("content_type")
-                    },
-                )
-                preflight = self.preflight_checker.check(synthetic)
-
-            if preflight is not None:
-                _apply_preflight_metadata(request_metadata, preflight)
-
-            item: dict[str, Any] = {
-                "requested_url": str(url or "unknown:"),
-                "title": cand.title,
-                "metadata": request_metadata,
-            }
-            if (
-                isinstance(markdown, str)
-                and markdown.strip()
-                and preflight is not None
-                and not preflight.terminal
-            ):
-                item["request"] = IngestRequest(
-                    requested_url=str(url),
-                    final_url=provider_metadata.get("url")
-                    or provider_metadata.get("sourceURL")
-                    or str(url),
-                    content=markdown.encode("utf-8"),
-                    normalized_content=markdown.encode("utf-8"),
-                    mime_type="text/markdown",
-                    title=cand.title,
-                    http_status=_safe_int(provider_metadata.get("statusCode")),
-                    firecrawl_version="cli-1.19.27",
-                    crawl_options={
-                        "operation": "bounded candidate scrape",
-                        "formats": ["markdown"],
-                    },
-                    metadata=request_metadata,
-                )
-                successful_urls += 1
-            elif preflight is not None and preflight.terminal:
-                item["error"] = _audit_message(preflight)
-
-            raw_ingest_requests.append(item)
-
         if coverage_revision is not None:
             try:
-                wave_count = context.get(ContextKeys.WAVE_COUNT, 0)
-                for index, cand_id in enumerate(candidate_ids):
+                for cand_id in candidate_ids:
                     for item_id in candidate_targets.get(cand_id, []):
                         self.coverage_service.apply_candidate_identified(
                             run_id,
                             UUID(item_id),
                             candidate_id=UUID(cand_id),
-                            idempotency_key=(
-                                f"acquire:cand:{run_id}:w{wave_count}:{index}:{item_id}"
-                            ),
+                            idempotency_key=f"acquire:cand:{run_id}:{cand_id}:{item_id}",
                         )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("coverage update after acquisition failed: %s", exc)
 
         context[ContextKeys.SEARCH_RESPONSE_IDS] = response_ids
         context[ContextKeys.CANDIDATE_COUNT] = candidate_count
-        context[ContextKeys.SUCCESSFUL_URLS] = successful_urls
-        context["raw_ingest_requests"] = raw_ingest_requests
         context["extraction_attempt_count"] = extraction_attempt_count
         context["successful_extraction_count"] = successful_extraction_count
 
-        if raw_ingest_requests:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "extracting",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="DeterministicPlannedAcquisitionStage",
-                    triggering_event="run.extracting",
-                    reason=(
-                        f"acquired {candidate_count} candidates for bounded extraction"
-                    ),
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("acquisition", str(exc))
+        if planned_selected_candidate_ids:
+            self.run_service.transition(
+                run_id,
+                "extracting",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="DeterministicPlannedAcquisitionStage",
+                triggering_event="run.extracting",
+                reason=(
+                    f"acquired {candidate_count} candidates for bounded extraction"
+                ),
+            )
             return StageResult.ok(
                 "acquisition",
                 f"executed {len(response_ids)} new queries, {candidate_count} candidates",
                 details={
                     ContextKeys.SEARCH_RESPONSE_IDS: response_ids,
                     ContextKeys.CANDIDATE_COUNT: candidate_count,
-                    ContextKeys.SUCCESSFUL_URLS: successful_urls,
                 },
             )
 
-        try:
-            self.run_service.transition(
-                run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="DeterministicPlannedAcquisitionStage",
-                triggering_event="run.coverage_review",
-                reason="no candidates admitted within persisted acquisition budget",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("acquisition", str(exc))
+        self.run_service.transition(
+            run_id,
+            "coverage_review",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="DeterministicPlannedAcquisitionStage",
+            triggering_event="run.coverage_review",
+            reason="no candidates admitted within persisted acquisition budget",
+        )
         return StageResult.ok(
             "acquisition",
             f"executed {len(response_ids)} new queries, 0 candidates (empty)",
             details={
                 ContextKeys.SEARCH_RESPONSE_IDS: response_ids,
                 ContextKeys.CANDIDATE_COUNT: 0,
-                ContextKeys.SUCCESSFUL_URLS: 0,
             },
         )
 

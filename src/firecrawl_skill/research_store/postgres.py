@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
@@ -80,6 +82,29 @@ def migrate(database_url: str, revision: str = "head") -> int:
     return int(applied_revision[:4])
 
 
+_SHARED_CONNECTION: ContextVar[tuple[str, Any] | None] = ContextVar(
+    "shared_uow_connection", default=None
+)
+
+
+@contextmanager
+def one_transaction(uow_factory: Callable[[], Any]) -> Iterator[None]:
+    """Save everything the services do inside this block together, or not at all.
+
+    Every unit of work opened on the same database joins one transaction. Keep
+    network calls outside: the transaction may hold the run's row lock.
+    """
+    with uow_factory() as outer:
+        if not isinstance(outer, PostgresUnitOfWork):
+            yield
+            return
+        token = _SHARED_CONNECTION.set((outer.database_url, outer.connection))
+        try:
+            yield
+        finally:
+            _SHARED_CONNECTION.reset(token)
+
+
 class PostgresUnitOfWork:
     """PostgreSQL transaction boundary and repository composition root.
 
@@ -151,25 +176,44 @@ class PostgresUnitOfWork:
         self.parser_version = parser_version
         self.normalization_version = normalization_version
         self.chunker_version = chunker_version
-        self.connection = None
+        self.connection: Any = None
+        self._joined = False
         self._telemetry_service = telemetry_service
 
     def __enter__(self):
-        self.connection = connect(self.database_url)
+        shared = _SHARED_CONNECTION.get()
+        if shared is not None and shared[0] == self.database_url:
+            self._joined = True
+            self.connection = shared[1]
+            self.connection.execute("SAVEPOINT joined_uow")
+        else:
+            self._joined = False
+            self.connection = connect(self.database_url)
         return self
 
     def __exit__(self, exc_type, exc, tb):
         try:
             self.rollback() if exc else self.commit()
+            if self._joined:
+                self.connection.execute("RELEASE SAVEPOINT joined_uow")
         finally:
-            self.connection.close()
+            if not self._joined:
+                self.connection.close()
         return False
 
     def commit(self):
-        self.connection.commit()
+        if self._joined:
+            # Only the outer transaction makes the work permanent.
+            self.connection.execute("RELEASE SAVEPOINT joined_uow")
+            self.connection.execute("SAVEPOINT joined_uow")
+        else:
+            self.connection.commit()
 
     def rollback(self):
-        self.connection.rollback()
+        if self._joined:
+            self.connection.execute("ROLLBACK TO SAVEPOINT joined_uow")
+        else:
+            self.connection.rollback()
 
     def savepoint(self):
         """Return a nested transaction context managed as a PostgreSQL savepoint."""

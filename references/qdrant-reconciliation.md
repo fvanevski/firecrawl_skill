@@ -45,7 +45,7 @@ reconciliation:
   result while retaining the explicit repair actions/errors for auditability.
 
 These compatibility rules never apply to `index-reconcile <run>`. Run-scoped
-reconciliation always uses the immutable checkpoint/seal set, requires the
+reconciliation always uses the immutable locked set, requires the
 complete identity payload contract, and reports every absent sealed point.
 Disposable integration tests that reset PostgreSQL per method also reset their
 Qdrant collections at the same boundary so stale points from an earlier method
@@ -53,8 +53,12 @@ cannot be mistaken for production orphans.
 
 ## Authoritative run membership
 
-A run-scoped reconciliation is anchored to the latest **completed**
-`indexing_checkpoints` row for the run. The checkpoint persists:
+A run-scoped reconciliation is anchored to the run's active evidence lock. The index
+definition is the one that covers most of the locked chunks, newest first.
+
+A run from before the lock stopped waiting for the index is anchored to its latest
+**completed** `indexing_checkpoints` row instead, if that row belongs to the lock. The
+checkpoint persists:
 
 - exact `entity_ids`;
 - `expected_count` and membership SHA-256;

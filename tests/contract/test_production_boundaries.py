@@ -661,12 +661,10 @@ def test_provider_declared_no_results_are_empty(
 
 
 def test_stage_execution_does_not_write_provider_response() -> None:
-    from firecrawl_skill.research_store.checkpoint_orchestrator import (
-        CheckpointResearchOrchestrator,
-    )
+    from firecrawl_skill.research_store.orchestrator import ResearchOrchestrator
 
     run_service = _ProviderResponseRecordingRunService()
-    orchestrator = object.__new__(CheckpointResearchOrchestrator)
+    orchestrator = object.__new__(ResearchOrchestrator)
     orchestrator.run_service = cast(ResearchRunService, run_service)
     orchestrator._stages = {"planning": _SuccessfulStage()}
 

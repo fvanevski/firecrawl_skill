@@ -222,14 +222,8 @@ def test_wrapper_workflow_runs_entirely_from_postgresql(service):
             (created.id,),
         )
 
-    # Finalize the indexing checkpoint so the membership seal exists before
-    # we seed provenance.  _finalize_indexing is called inside finish_run but
-    # we need it to run first so seed_authoritative_completion_provenance can
-    # attach to the already-sealed census rather than racing it.
-    workflow._finalize_indexing(
-        external_run_id,
-        f"wrapper-test:{created.id}:finalize-indexing",
-    )
+    # The seeded provenance needs the locked evidence.
+    workflow.lock_evidence(external_run_id)
 
     # Seed authoritative completion provenance so the terminal gate passes.
     provenance = seed_authoritative_completion_provenance(
@@ -694,13 +688,6 @@ def test_research_run_service_records_exactly_one_event_per_transition(service):
         research_run_external_id=external_id,
     )
     assert manifest["failure_count"] == 0
-
-    # Finalize indexing checkpoint so the membership seal exists.
-    workflow = build_workflow_operation_service(service.config)
-    workflow._finalize_indexing(
-        external_id,
-        f"transition-test:{created.id}:finalize-indexing",
-    )
 
     # Seed authoritative completion provenance before the terminal transition.
     seed_authoritative_completion_provenance(service.uow_factory, created.id)
@@ -2020,13 +2007,6 @@ def test_finish_reopen_refinish_clears_completion_state(service, monkeypatch):
     )
     assert manifest["failure_count"] == 0
 
-    # Finalize indexing checkpoint so the membership seal exists.
-    workflow = build_workflow_operation_service(service.config)
-    workflow._finalize_indexing(
-        external_id,
-        f"reopen-test:{run_id}:finalize-indexing",
-    )
-
     # Seed authoritative completion provenance before first completion
     from firecrawl_skill.research_store.completion_provenance import (
         load_authoritative_completion_provenance,
@@ -2572,118 +2552,6 @@ class TestCoverageWorkflowObservationEvents:
         )
 
         assert event.source_event_id == source_event
-
-
-# ===================================================================
-# Integration test: ResearchOrchestrator end-to-end
-# ===================================================================
-
-
-class TestResearchOrchestratorIntegration:
-    """End-to-end integration test for ResearchOrchestrator with PostgreSQL.
-
-    This test verifies:
-    - DB revision tracking (current_revision updates after every stage)
-    - State transition persistence (all transitions are recorded in DB)
-    - Final completed state (run ends in 'completed' state)
-    """
-
-    def test_orchestrator_end_to_end(self, service):
-        """Execute ResearchOrchestrator.run() end-to-end with PostgreSQL."""
-        from uuid import uuid4
-
-        from firecrawl_skill.research_store.composition import (
-            build_orchestrator_instance,
-        )
-        from firecrawl_skill.research_store.orchestrator import (
-            OrchestratorConfig,
-            ResearchOrchestrator,
-        )
-        from firecrawl_skill.research_store.run_service import ResearchRunService
-
-        # Build the base application orchestrator through canonical composition.
-        orchestrator = build_orchestrator_instance(
-            ResearchOrchestrator,
-            service.config,
-            orchestrator_config=OrchestratorConfig(max_adaptive_cycles=2),
-        )
-
-        # Create a test run
-        run_svc = ResearchRunService(service.uow_factory)
-        run_status = run_svc.create(
-            "Integration test objective",
-            f"test-{uuid4()}",
-            execution_mode="autonomous_local",
-        )
-        run_id = run_status.id
-
-        from firecrawl_skill.research_domain import serialize_model
-        from firecrawl_skill.research_store.budget_policy import (
-            conservative_research_spec,
-        )
-
-        spec = serialize_model(
-            conservative_research_spec("Integration test objective", "fact_finding")
-        )
-
-        qid = spec["questions"][0]["question_id"]
-        search_plan = {
-            "schema_version": "search-plan-v1",
-            "research_spec_id": spec["research_spec_id"],
-            "revision": 1,
-            "queries": [
-                {
-                    "query_id": str(uuid4()),
-                    "query": "test query",
-                    "facet": "overview",
-                    "target_question_ids": [qid],
-                    "target_claim_ids": [],
-                    "intended_source_classes": [],
-                    "expected_organizations": [],
-                    "freshness_requirement": {
-                        "start": None,
-                        "end": None,
-                        "description": "unconstrained",
-                        "uncertainty": "none",
-                    },
-                    "expected_contribution": "overview",
-                    "domain_restrictions": [],
-                    "negative_terms": [],
-                    "priority": 1,
-                },
-            ],
-        }
-
-        # Run the orchestrator
-        result = orchestrator.run(
-            run_id=run_id,
-            spec=spec,
-            search_plan=search_plan,
-        )
-
-        # Verify the run ended in a terminal state
-        print("ORCHESTRATOR RESULT:", result)
-        assert result.final_state in ("completed", "partial", "failed")
-        assert result.outcome == result.final_state
-
-        # Verify the run state in the database
-        final_status = run_svc.status(run_id=run_id)
-        assert final_status.state in ("completed", "partial", "failed")
-
-        # Verify state transitions were recorded
-        with service.uow_factory() as uow, uow.connection.cursor() as cur:
-            cur.execute(
-                "SELECT COUNT(*) FROM research_run_transitions WHERE run_id=%s",
-                (run_id,),
-            )
-            transition_count = cur.fetchone()
-            assert transition_count is not None
-            transition_count = transition_count[0]
-        assert transition_count > 0
-
-        # Verify revision tracking: the lifecycle_revision should have
-        # incremented through the stages
-        assert final_status.lifecycle_revision > 0
 
 
 # ===================================================================
@@ -3384,13 +3252,6 @@ def _seed_cli_completion_provenance(service, external_id):
 
     run_service = build_run_service(service.config)
     run_id = run_service.status(external_id=external_id).id
-
-    # Finalize indexing checkpoint so membership seal exists
-    workflow = build_workflow_operation_service(service.config)
-    workflow._finalize_indexing(
-        external_id,
-        f"cli-test:{uuid4()}:finalize-indexing",
-    )
 
     # Seed provenance
     seed_authoritative_completion_provenance(service.uow_factory, run_id)

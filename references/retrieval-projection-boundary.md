@@ -4,9 +4,9 @@ This document describes the **final** topology after issue #269. The migration-e
 
 ## Authority invariants
 
-- PostgreSQL owns durable retrieval provenance, canonical corpus text, index definitions, manifests, jobs, leases, checkpoint state/observations, and lifecycle transitions.
+- PostgreSQL owns durable retrieval provenance, canonical corpus text, index definitions, manifests, jobs, leases, and lifecycle transitions.
 - Qdrant is a rebuildable dense-vector projection. It owns no canonical research data and cannot authorize lifecycle completion.
-- Retrieval hard bounds, index fingerprints, alias activation, lease/retry rules, checkpoint replay/finalization, census behavior, and reconciliation safeguards remain semantic invariants across the structural cleanup.
+- Retrieval hard bounds, index fingerprints, alias activation, lease/retry rules, census behavior, and reconciliation safeguards remain semantic invariants across the structural cleanup.
 - Pyrefly remains the sole static type-check authority. The cleanup may remove stale baseline records, but must not broaden the baseline, add broad suppressions, weaken scope/configuration, or change checker version merely to obtain green status.
 
 ## Final ownership map
@@ -21,8 +21,6 @@ This document describes the **final** topology after issue #269. The migration-e
 | Projection reconciliation | `firecrawl_skill.research_store.retrieval.projection.reconciliation` |
 | Durable index-job repository | `firecrawl_skill.research_store.retrieval.projection.postgres_jobs` |
 | Index worker/embedder | `firecrawl_skill.research_store.retrieval.projection.indexing` |
-| Checkpoint orchestration | `firecrawl_skill.research_store.retrieval.projection.checkpoint_indexing_stage` |
-| Checkpoint models/store/replay/finalization/service | `firecrawl_skill.research_store.retrieval.projection.index_checkpoint_*` |
 
 ## Import contract
 
@@ -43,4 +41,4 @@ Supported callers import the canonical owners directly. New compatibility aliase
 
 `tests/contract/test_package_boundary.py` builds an isolated wheel and proves that the installed distribution contains canonical `firecrawl_skill.*` modules but no top-level script modules or legacy package roots.
 
-`.github/workflows/retrieval-projection-slice-review.yml` must track the final `retrieval/projection/**` owner paths. Exact-head validation remains cumulative: changed-scope Ruff, changed-scope and full-project Pyrefly, focused retrieval/checkpoint/reconciliation/protection tests, isolated-wheel checks, and disposable PostgreSQL/Qdrant integration evidence where mutation is required.
+`.github/workflows/retrieval-projection-slice-review.yml` must track the final `retrieval/projection/**` owner paths. Exact-head validation remains cumulative: changed-scope Ruff, changed-scope and full-project Pyrefly, focused retrieval/reconciliation/protection tests, isolated-wheel checks, and disposable PostgreSQL/Qdrant integration evidence where mutation is required.

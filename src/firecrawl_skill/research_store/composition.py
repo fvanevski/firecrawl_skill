@@ -23,7 +23,6 @@ from .acquisition.authority import require_authoritative_acquisition
 from .acquisition.service import AcquisitionService
 from .blob import ContentAddressedBlobStore
 from .budget_policy import DEFAULT_POLICY
-from .checkpoint_orchestrator import CheckpointResearchOrchestrator
 from .config import StoreConfig
 from .corpus_service import CorpusService
 from .coverage_seed_service import CompleteCoverageService
@@ -37,7 +36,6 @@ from .retrieval.projection.qdrant import QdrantIndex
 from .retrieval.ranking import CohereCompatibleReranker
 from .semantic_service import SemanticCallService
 from .strategy_service import StrategyRevisionService
-from .terminal_decision_service import TerminalDecisionService
 from .valkey_queue import ValkeyQueue
 
 if TYPE_CHECKING:
@@ -133,11 +131,11 @@ def build_invocation_service(config: StoreConfig | None = None):
 
 
 def build_workflow_operation_service(config: StoreConfig | None = None):
-    """Build checkpoint-guarded wrapper boundaries over PostgreSQL state."""
-    from .checkpoint_workflow_service import CheckpointWorkflowOperationService
+    """Build wrapper boundaries over PostgreSQL state."""
+    from .workflow_service import WorkflowOperationService
 
     run_service = build_run_service(config)
-    return CheckpointWorkflowOperationService(
+    return WorkflowOperationService(
         run_service,
         build_invocation_service(config),
     )
@@ -417,14 +415,10 @@ def build_orchestrator_instance(
     *,
     orchestrator_config: OrchestratorConfig | None = None,
     corpus_service: Any | None = None,
-    terminal_config: Any | None = None,
-    acquisition_stage_cls: Any | None = None,
-    extraction_stage_cls: Any | None = None,
-    indexing_stage_cls: Any | None = None,
+    acquisition_stage_cls: Any,
+    extraction_stage_cls: Any,
 ) -> ResearchOrchestrator:
     """Wire an orchestrator class without making application code a root."""
-    from .terminal_decision import TerminalDecisionConfig
-
     resolved = config or StoreConfig.from_env()
     resolved.require_database()
     resolved_orchestrator_config = orchestrator_config or OrchestratorConfig()
@@ -452,8 +446,6 @@ def build_orchestrator_instance(
         logger.debug("extraction_service auto-build deferred: %s", exc)
         extraction_service = None
 
-    resolved_terminal_config = terminal_config or TerminalDecisionConfig.load()
-    terminal_service = TerminalDecisionService(run_service.uow_factory)
     evidence_service = build_evidence_service(resolved)
 
     return orchestrator_cls(
@@ -463,33 +455,11 @@ def build_orchestrator_instance(
         acquisition_service=acquisition_service,
         config=resolved,
         corpus_service=resolved_corpus,
-        terminal_config=resolved_terminal_config,
-        terminal_service=terminal_service,
         orchestrator_config=resolved_orchestrator_config,
         extraction_service=extraction_service,
         evidence_service=evidence_service,
         acquisition_stage_cls=acquisition_stage_cls,
         extraction_stage_cls=extraction_stage_cls,
-        indexing_stage_cls=indexing_stage_cls,
-    )
-
-
-def build_production_orchestrator(
-    config: StoreConfig,
-    *,
-    orchestrator_config: OrchestratorConfig | None = None,
-) -> ResearchOrchestrator:
-    """Build the fresh production orchestrator with deterministic bounded stages."""
-    from .planned_acquisition import (
-        DeterministicPlannedAcquisitionStage as BoundedAcquisitionStage,
-    )
-
-    return build_orchestrator_instance(
-        CheckpointResearchOrchestrator,
-        config,
-        orchestrator_config=orchestrator_config,
-        acquisition_stage_cls=BoundedAcquisitionStage,
-        extraction_stage_cls=ProductionBoundedExtractionStage,
     )
 
 
@@ -498,17 +468,15 @@ def build_production_resumable_orchestrator(
     *,
     orchestrator_config: OrchestratorConfig | None = None,
 ):
-    """Build the production smart-resume orchestrator explicitly."""
-    from .planned_acquisition import (
-        DeterministicPlannedAcquisitionStage as BoundedAcquisitionStage,
-    )
-    from .search_provenance import ProvenanceResumableResearchOrchestrator
+    """Build the orchestrator that every run uses, new or interrupted."""
+    from .planned_acquisition import DeterministicPlannedAcquisitionStage
+    from .smart_orchestrator import ResumableResearchOrchestrator
 
     return build_orchestrator_instance(
-        ProvenanceResumableResearchOrchestrator,
+        ResumableResearchOrchestrator,
         config,
         orchestrator_config=orchestrator_config,
-        acquisition_stage_cls=BoundedAcquisitionStage,
+        acquisition_stage_cls=DeterministicPlannedAcquisitionStage,
         extraction_stage_cls=ProductionBoundedExtractionStage,
     )
 
@@ -567,37 +535,6 @@ def build_curated_run_service(config: StoreConfig | None = None):
     )
 
 
-def build_orchestrator(
-    config: StoreConfig | None = None,
-    *,
-    orchestrator_config=None,
-):
-    """Build a fully wired production ``ResearchOrchestrator``."""
-    config = config or StoreConfig.from_env()
-    if orchestrator_config is None:
-        governor = build_resource_governor(config)
-        orchestrator_config = OrchestratorConfig(resource_governor=governor)
-    elif getattr(orchestrator_config, "resource_governor", None) is None:
-        governor = build_resource_governor(config)
-        orchestrator_config = OrchestratorConfig(
-            execution_mode=getattr(
-                orchestrator_config, "execution_mode", "autonomous_local"
-            ),
-            budget_policy_version=getattr(
-                orchestrator_config, "budget_policy_version", "budget-policy-v1"
-            ),
-            max_adaptive_cycles=getattr(orchestrator_config, "max_adaptive_cycles", 10),
-            resume_on_conflict=getattr(orchestrator_config, "resume_on_conflict", True),
-            resource_governor=governor,
-            host_artifact_supplier=getattr(
-                orchestrator_config, "host_artifact_supplier", None
-            ),
-        )
-    return build_production_orchestrator(
-        config, orchestrator_config=orchestrator_config
-    )
-
-
 __all__ = [
     "ProductionBoundedExtractionStage",
     "UowFactory",
@@ -613,10 +550,8 @@ __all__ = [
     "build_fsearch_service",
     "build_inspection_service",
     "build_invocation_service",
-    "build_orchestrator",
     "build_orchestrator_instance",
     "build_policy_fsearch_service",
-    "build_production_orchestrator",
     "build_production_resumable_orchestrator",
     "build_resource_governor",
     "build_run_service",

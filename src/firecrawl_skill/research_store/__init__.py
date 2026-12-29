@@ -1,6 +1,5 @@
 """Persistent research asset store for the Firecrawl skill."""
 
-from . import bounded_orchestrator as _bounded_orchestrator
 from . import corpus_service as _corpus_service
 from . import postgres as _postgres
 from . import run_service as _run_service
@@ -25,7 +24,6 @@ from .acquisition.models import (
 from .acquisition.service import AcquisitionService
 from .assessment.quality import QualityEvaluationError, QualityService
 from .blob import ContentAddressedBlobStore
-from .checkpoint_orchestrator import CheckpointResearchOrchestrator
 from .composition import build_direct_scrape_service
 from .config import StoreConfig
 from .corpus_service import CorpusService
@@ -43,7 +41,7 @@ from .extraction_repository import ExtractionAttemptRepository
 from .extraction_service import ExtractionError, ExtractionService
 from .ingestion_batch_semantics import install_issue_217_contract
 from .lifecycle_guard import GuardedResearchRunService
-from .orchestrator import OrchestratorConfig, OrchestratorResult
+from .orchestrator import OrchestratorConfig, OrchestratorResult, ResearchOrchestrator
 from .postgres_batch_schema import (
     _has_extraction_attempt_id_column,
     _has_sealed_at_column,
@@ -60,14 +58,10 @@ from .semantic_service import SemanticCallService
 from .stages import ContextKeys, StageHandler, StageOutcome, StageResult
 
 # Preserve the public import path while ensuring every newly constructed run
-# service uses the terminal-decision guard. The checkpoint orchestrator selects
-# its durable indexing stage only when the run service advertises that
-# capability, leaving the base orchestrator independently reusable and testable.
-# Wrapper checkpoint wiring remains explicit in the composition root.
+# service uses the terminal-decision guard.
 _run_service.ResearchRunService = GuardedResearchRunService
 ResearchRunService = GuardedResearchRunService
 _workflow_service.ResearchRunService = GuardedResearchRunService
-ResearchOrchestrator = CheckpointResearchOrchestrator
 
 # Issues #255-#259 establish explicit repository objects on the canonical UoW.
 # The final topology installs no generic domain-method aliases and does not use
@@ -117,7 +111,7 @@ _postgres.PostgresUnitOfWork.persist_ingest = _persist_ingest_compatibility_faca
 # class methods remain directly callable for the published #217 behavioral API;
 # they are not generic repository-routing delegates and no entered-UoW instance
 # aliases are installed for unrelated domain operations.
-install_issue_217_contract(_postgres, _corpus_service, _bounded_orchestrator)
+install_issue_217_contract(_postgres, _corpus_service)
 _postgres.PostgresUnitOfWork._has_sealed_at_column = staticmethod(_has_sealed_at_column)
 _postgres.PostgresUnitOfWork._has_extraction_attempt_id_column = staticmethod(
     _has_extraction_attempt_id_column

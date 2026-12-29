@@ -59,7 +59,7 @@ scripts/finspect scrape-candidates '<candidate-uuid>' \
   --idempotency-key '<stable-key>'
 ```
 
-Drain any new index work before another same-run acquisition or completion.
+New index work is queued for the worker; neither acquisition nor completion waits for it.
 
 ## Run the lease-safe worker
 
@@ -111,7 +111,7 @@ scripts/frun integrity 'fr_<uuid>' --output integrity.json
 
 V2/integrity reads execute inside one read-only repeatable-read PostgreSQL snapshot. Potentially large sections retain exact counts and deterministic hashes while bounding representative records. Secret-bearing values and unsafe user-home paths are recursively redacted across the complete artifact. Integrity stdout is only a bounded write acknowledgement, not a duplicate of the artifact.
 
-Exact indexing evidence is scoped to the persisted run membership/checkpoint and uses PostgreSQL's exact index-job census. Qdrant observations remain projection diagnostics and cannot establish lifecycle or exact-membership truth. Historical terminal census and later job timing are kept distinct; the tooling does not infer unsupported per-job historical provenance.
+Exact indexing evidence is scoped to the locked run membership and uses PostgreSQL's exact index-job census. Qdrant observations remain projection diagnostics and cannot establish lifecycle or exact-membership truth. Historical terminal census and later job timing are kept distinct; the tooling does not infer unsupported per-job historical provenance.
 
 See `run-integrity-export.md` for the schema, reason codes, bounds, redaction policy, compatibility semantics, audited 1,344+32 scenario, and test matrix.
 

@@ -10,7 +10,7 @@ from firecrawl_skill.research_domain.registry import load_model
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
 from ..authorized_semantic import call_authorized_structured as call_structured
-from ..semantic_service import SemanticCallService
+from ..semantic_service import SemanticCallService, allow_only_ids
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +154,9 @@ class ClaimBindingService:
         evaluations_schema["maxItems"] = len(valid_claim_ids)
         bindings_schema = evaluations_schema["items"]["properties"]["bindings"]
         bindings_schema["minItems"] = 1
-        evaluations_schema["items"]["properties"]["claim_id"]["enum"] = valid_claim_ids
+        allow_only_ids(
+            evaluations_schema["items"]["properties"]["claim_id"], valid_claim_ids
+        )
         bindings_schema["maxItems"] = (
             max(
                 len(required_passage_ids_by_claim.get(claim_id, ()))
@@ -164,7 +166,7 @@ class ClaimBindingService:
             else min(4, len(valid_passage_ids))
         )
         passage_ids_schema = bindings_schema["items"]["properties"]["passage_ids"]
-        passage_ids_schema["items"]["enum"] = valid_passage_ids
+        allow_only_ids(passage_ids_schema, valid_passage_ids)
         passage_ids_schema["maxItems"] = (
             1 if fully_scoped else min(4, len(valid_passage_ids))
         )

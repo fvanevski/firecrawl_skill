@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 import pytest
+from firecrawl_skill.research_store import orchestrator as orchestrator_module
+from firecrawl_skill.research_store.selected_pages import PagesToRead
 from firecrawl_skill.research_store.coverage_gap_authority import (
     CoverageGapAuthorityError,
     active_coverage_gap,
@@ -37,12 +39,6 @@ from firecrawl_skill.research_store.smart_result import (
     smart_cli_disposition,
 )
 from firecrawl_skill.research_store.asset_promotion_models import AssetPromotionError
-from firecrawl_skill.research_store.retrieval.projection import (
-    checkpoint_indexing_stage as stage_module,
-)
-from firecrawl_skill.research_store.retrieval.projection.checkpoint_indexing_stage import (
-    CheckpointIndexingStage,
-)
 import importlib.util
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -274,8 +270,11 @@ class _ResumeState:
     def authorized_queries(self, _run_id: UUID) -> list[dict[str, Any]]:
         return []
 
-    def completed_candidates(self, _run_id: UUID) -> set[str]:
-        return set()
+    def pages_to_read(self, _run_id: UUID) -> PagesToRead:
+        return PagesToRead(requests=[], coverage_items={}, already_stored=1)
+
+    def evidence_is_due(self, _run_id: UUID) -> bool:
+        return False
 
     def assets(self, _run_id: UUID) -> list[dict[str, Any]]:
         return [{"chunk_ids": [str(uuid4())]}]
@@ -434,76 +433,28 @@ def test_exact_check_id_prevents_stale_soft_check_reclassification() -> None:
     )
 
 
-def test_unrelated_asset_promotion_error_is_not_masked_by_stale_soft_check(
+def test_an_ordinary_lock_error_fails_the_stage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class _Checkpoints:
-        def __init__(self, *_args, **_kwargs):
-            pass
+    def refuse(*_args, **_kwargs):
+        raise AssetPromotionError("unrelated failure")
 
-        def ensure(self, *_args, **_kwargs):
-            raise AssetPromotionError("unrelated compatibility failure")
-
-    monkeypatch.setattr(stage_module, "IndexCheckpointService", _Checkpoints)
-    corpus = SimpleNamespace(
-        index=object(),
-        embedder=SimpleNamespace(fingerprint="fp"),
-    )
-    stage = CheckpointIndexingStage(
-        SimpleNamespace(uow_factory=object()),
-        SimpleNamespace(
-            max_index_attempts=5,
-            job_lease_seconds=60,
-            embedding_batch_size=8,
-        ),
-        corpus,
-    )
+    monkeypatch.setattr(orchestrator_module, "lock_evidence", refuse)
+    stage = orchestrator_module.IndexingStage(cast(Any, SimpleNamespace(uow_factory=1)))
 
     result = stage.execute(uuid4(), 7, None, "indexing", {})
 
-    assert (
-        result.error
-        == "index checkpoint creation failed: unrelated compatibility failure"
-    )
+    assert result.error == "evidence lock failed: unrelated failure"
     assert result.outcome.value == "terminal"
 
 
-def test_evidence_uses_only_pages_that_were_sealed(
+def test_evidence_uses_only_pages_that_were_locked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     kept_chunk, dropped_chunk = uuid4(), uuid4()
-    checkpoint = SimpleNamespace(
-        id=uuid4(), status="active", entity_ids=(kept_chunk,), to_dict=dict
-    )
-
-    class _Checkpoints:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def ensure(self, *_args, **_kwargs):
-            return checkpoint
-
-        def finalize(self, *_args, **_kwargs):
-            return SimpleNamespace(status="advanced", advanced=True, to_dict=dict)
-
-    monkeypatch.setattr(stage_module, "IndexCheckpointService", _Checkpoints)
-    monkeypatch.setattr(stage_module, "IndexWorker", lambda **_kwargs: object())
-    monkeypatch.setattr(
-        stage_module,
-        "drain_index_jobs_result",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            status="complete", reason="", to_dict=dict
-        ),
-    )
-    stage = CheckpointIndexingStage(
-        SimpleNamespace(uow_factory=object()),
-        SimpleNamespace(),
-        SimpleNamespace(
-            index=object(),
-            embedder=SimpleNamespace(fingerprint="fp"),
-            uow_factory=object(),
-        ),
-    )
+    seal = SimpleNamespace(id=uuid4(), seal_revision=1, chunk_ids=(kept_chunk,))
+    monkeypatch.setattr(orchestrator_module, "lock_evidence", lambda *_a, **_k: seal)
+    stage = orchestrator_module.IndexingStage(cast(Any, SimpleNamespace(uow_factory=1)))
     kept = SimpleNamespace(chunk_ids=(kept_chunk,))
     context = {"extracted_assets": [SimpleNamespace(chunk_ids=(dropped_chunk,)), kept]}
 

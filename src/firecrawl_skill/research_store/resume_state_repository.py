@@ -7,13 +7,16 @@ by the resume lifecycle. It contains no workflow policy and no raw SQL.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from .coverage_gap_authority import active_coverage_gap
+from .coverage_gap_authority import EVIDENCE_OUTCOME_EVENTS, active_coverage_gap
 from .orchestration.ports import ResumeCounts
 from .read_models import ExtractedAssetRecord
 from .smart_result import AcquisitionAttemptCensus
+
+if TYPE_CHECKING:
+    from .selected_pages import PagesToRead
 
 _MAX_CENSUS_ATTEMPTS = 1000
 _MAX_UNSUCCESSFUL_DETAILS = 50
@@ -113,9 +116,15 @@ class PostgresResumeStateReader:
         with self._uow_factory() as uow:
             return uow.strategy_revisions.list_accepted_search_proposals(run_id)
 
-    def completed_candidates(self, run_id: UUID) -> set[str]:
+    def pages_to_read(self, run_id: UUID) -> PagesToRead:
+        from .run_service import ResearchRunService
+        from .selected_pages import pages_to_read
+
+        return pages_to_read(ResearchRunService(self._uow_factory), run_id)
+
+    def evidence_is_due(self, run_id: UUID) -> bool:
         with self._uow_factory() as uow:
-            return uow.snapshots.completed_candidate_ids(run_id)
+            return uow.runs.evidence_is_due(run_id, EVIDENCE_OUTCOME_EVENTS)
 
     def assets(self, run_id: UUID) -> list[ExtractedAssetRecord]:
         with self._uow_factory() as uow:

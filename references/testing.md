@@ -15,6 +15,13 @@ scripts/run-tests tests/unit -k budget     # any pytest arguments
 scripts/run-tests --shard 1/4              # one CI shard
 ```
 
+`tests/integration/test_whole_runs.py` runs the real `fresearch` command against
+scripted outside services, and kills it, starts it twice or takes services away.
+
+`scripts/scorecard` asks a fixed list of questions with the real web and models,
+using throwaway databases, and prints a table. Run it before and after changes that
+could affect answers.
+
 `scripts/run-tests` starts throwaway PostgreSQL, Qdrant and Valkey containers on
 free ports and removes them afterwards. It discards inherited service URLs and
 credentials, because tests drop and recreate schemas. Don't point plain `pytest`

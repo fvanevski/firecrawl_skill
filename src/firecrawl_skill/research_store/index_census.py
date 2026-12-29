@@ -27,6 +27,26 @@ CENSUS_CLASSES = (
 
 NON_COMPLETE_CLASSES = tuple(state for state in CENSUS_CLASSES if state != "complete")
 
+# Work the index worker will still finish by itself. An answer never waits for it.
+PENDING_CLASSES = ("claimable", "running_live", "running_expired", "retryable_failed")
+
+
+def fingerprint_of_chunks(cursor, chunk_ids) -> str | None:
+    """Return the index definition that covers most of these chunks, newest first."""
+    cursor.execute(
+        """SELECT d.fingerprint
+             FROM embedding_manifests m
+             JOIN index_definitions d ON d.id=m.index_definition_id
+            WHERE m.chunk_id=ANY(%s::uuid[])
+            GROUP BY d.id,d.fingerprint,d.created_at
+            ORDER BY count(DISTINCT m.chunk_id) DESC,d.created_at DESC,d.id
+            LIMIT 1""",
+        (list(chunk_ids),),
+    )
+    row = cursor.fetchone()
+    return str(row[0]) if row else None
+
+
 _CENSUS_SQL = """
 WITH sealed AS (
     SELECT entity_id, ordinal::bigint

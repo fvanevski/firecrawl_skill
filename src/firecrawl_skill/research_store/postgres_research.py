@@ -1095,6 +1095,25 @@ class PostgresResearchRepository:
             "snapshot": row[6],
         }
 
+    def evidence_is_due(self, run_id, outcome_events) -> bool:
+        """Return whether the last evidence lock has no recorded outcome."""
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT EXISTS (
+                     SELECT 1 FROM research_run_transitions
+                      WHERE run_id=%s AND prior_state='indexing'
+                        AND next_state='coverage_review')
+                   AND NOT EXISTS (
+                     SELECT 1 FROM research_events
+                      WHERE run_id=%s AND event_type=ANY(%s)
+                        AND created_at > (
+                          SELECT max(created_at) FROM research_run_transitions
+                           WHERE run_id=%s AND prior_state='indexing'
+                             AND next_state='coverage_review'))""",
+                (run_id, run_id, list(outcome_events), run_id),
+            )
+            return bool(cur.fetchone()[0])
+
     def count_acquisition_waves(self, run_id):
         """Count acquisition->extraction/coverage-review transitions for a run."""
         with self.__connection.cursor() as cur:

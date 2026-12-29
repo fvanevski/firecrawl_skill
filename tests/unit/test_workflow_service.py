@@ -192,6 +192,15 @@ class WorkflowServiceHarness(WorkflowOperationService):
         assert run_id == self.fake_run_service.run_id
         return self.progress
 
+    def lock_evidence(self, external_run_id):
+        current = self.fake_run_service.status(external_id=external_run_id)
+        self.fake_run_service.transition(
+            current.id,
+            "coverage_review",
+            expected_revision=current.lifecycle_revision,
+            idempotency_key="lock",
+        )
+
 
 def test_direct_begin_requires_explicit_prepare_without_mutation():
     service = WorkflowServiceHarness()
@@ -291,7 +300,7 @@ def test_seal_acquisition_is_explicit_and_idempotent():
     ]
 
 
-def test_direct_acquisition_rejects_indexing_without_checkpoint_side_effects():
+def test_direct_acquisition_rejects_indexing_without_side_effects():
     service = WorkflowServiceHarness(state="indexing")
 
     with pytest.raises(WorkflowBoundaryError, match="state indexing"):
@@ -306,26 +315,30 @@ def test_direct_acquisition_rejects_indexing_without_checkpoint_side_effects():
     assert service.fake_invocation_service.begin_calls == 0
 
 
-def test_finish_requires_persisted_indexed_assets():
+def test_finish_requires_saved_pages():
     service = WorkflowServiceHarness(
         state="indexing",
         progress=RunIndexProgress(
-            assets=1, chunks=2, pending=1, running=0, failed=0, dead=0, complete=1
+            assets=0, chunks=0, pending=0, running=0, failed=0, dead=0, complete=0
         ),
     )
-    with pytest.raises(WorkflowBoundaryError, match="indexing is not complete"):
+    with pytest.raises(WorkflowBoundaryError, match="no saved pages"):
         service.finish_run(service.fake_run_service.external_id, outcome="satisfied")
 
 
-def test_finish_rejects_missing_index_job():
+def test_finish_does_not_wait_for_the_index(authoritative_gate):
     service = WorkflowServiceHarness(
         state="indexing",
         progress=RunIndexProgress(
-            assets=1, chunks=2, pending=0, running=0, failed=0, dead=0, complete=1
+            assets=1, chunks=4, pending=1, running=0, failed=1, dead=1, complete=0
         ),
     )
-    with pytest.raises(WorkflowBoundaryError, match="indexing is not complete"):
-        service.finish_run(service.fake_run_service.external_id, outcome="satisfied")
+    result = service.finish_run(
+        service.fake_run_service.external_id, outcome="satisfied"
+    )
+    assert result.state == "completed"
+    completion = service.fake_run_service.transitions[-1][3]["completion"]
+    assert completion["index_progress"]["dead"] == 1
 
 
 def test_finish_advances_valid_terminal_path_and_retry_is_idempotent(

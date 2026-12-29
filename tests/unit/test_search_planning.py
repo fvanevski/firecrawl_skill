@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 from copy import deepcopy
+from dataclasses import replace
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import pytest
 from firecrawl_skill.research_store.budget_policy import conservative_research_spec
@@ -977,7 +978,7 @@ def test_agent_led_generic_model_persistence_cannot_forge_planner_context() -> N
         )
 
 
-@pytest.mark.parametrize("forgery", ["schema", "prompt"])
+@pytest.mark.parametrize("forgery", ["schema", "ids", "prompt"])
 def test_agent_led_planner_persistence_rejects_incomplete_capability_contract(
     forgery: str,
 ) -> None:
@@ -1007,6 +1008,9 @@ def test_agent_led_planner_persistence_rejects_incomplete_capability_contract(
     ).hexdigest()
     if forgery == "schema":
         schema["properties"]["queries"].pop("items")
+    elif forgery == "ids":
+        fields = schema["properties"]["queries"]["items"]["properties"]
+        fields["target_claim_ids"]["maxItems"] = 99
     else:
         system_prompt_hash = "0" * 64
 
@@ -1143,47 +1147,102 @@ def test_planner_canonicalizes_path_bearing_site_operand_before_validation(
     ]
 
 
-def test_non_bare_site_validation_failure_fails_closed_without_planner_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    operand = "site:https://github.com"
-    spec = _spec()
-    invalid_payload: dict[str, Any] = {
-        "schema_version": "search-query-proposal-v1",
-        "queries": [_proposal(spec, f"evidence {operand}")],
-    }
+def _planner_reply(monkeypatch: pytest.MonkeyPatch, **result: Any) -> dict[str, Any]:
+    call: dict[str, Any] = {}
 
     def fake_call_local_structured(**kwargs: Any) -> SimpleNamespace:
-        try:
-            kwargs["post_validate"](invalid_payload)
-        except ValueError as exc:
-            error = str(exc)
-        else:
-            raise AssertionError("non-bare site: proposal unexpectedly validated")
+        call.update(kwargs)
         return SimpleNamespace(
             value=None,
-            error=error,
             provenance={},
             semantic_call_id=None,
             artifact_ids=(),
+            **result,
         )
 
     monkeypatch.setattr(
-        query_policy_module,
-        "call_local_structured",
-        fake_call_local_structured,
+        query_policy_module, "call_local_structured", fake_call_local_structured
+    )
+    return call
+
+
+def _spec_asking(*texts: str):
+    spec = _spec()
+    return replace(
+        spec,
+        questions=tuple(
+            replace(spec.questions[0], question_id=uuid4(), text=text) for text in texts
+        ),
     )
 
-    with pytest.raises(
-        ValueError,
-        match="local semantic query planner produced no authorized queries",
-    ):
+
+def test_unusable_plans_are_replaced_by_the_questions_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    long_question = "which ports " + "and which protocols " * 60
+    spec = _spec_asking("Which port? site:example.com", "which PORT?", long_question)
+    _planner_reply(monkeypatch, error="unusable", attempts=[{"http_status": 200}])
+
+    queries, provenance = plan_queries(
+        spec.objective,
+        3,
+        _semantic_service(),
+        {"research_spec": serialize_model(spec)},
+    )
+
+    assert provenance["status"] == "questions_as_written"
+    # The same words are searched once, and the plan's own rules still hold.
+    assert [item["target_question_ids"] for item in queries] == [
+        [str(spec.questions[0].question_id)],
+        [str(spec.questions[2].question_id)],
+    ]
+    validate_query_proposal_payload(
+        {"schema_version": "search-query-proposal-v1", "queries": queries},
+        spec,
+        max_queries=3,
+    )
+
+
+def test_no_searches_are_planned_when_the_model_cannot_be_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec()
+    _planner_reply(
+        monkeypatch, error="refused", attempts=[{"http_status": 200}, {"error": "x"}]
+    )
+    with pytest.raises(ValueError, match="produced no authorized queries: refused"):
         plan_queries(
             spec.objective,
             1,
             _semantic_service(),
             {"research_spec": serialize_model(spec)},
         )
+
+
+def test_the_planner_may_only_return_ids_of_open_questions_and_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec_asking("first", "second")
+    call = _planner_reply(monkeypatch, error="unusable", attempts=[])
+    semantic_query_proposals(
+        topic=spec.objective,
+        max_queries=1,
+        semantic_service=_semantic_service(),
+        semantic_context={},
+        spec=spec,
+    )
+
+    def errors(**targets: list[str]) -> list[str]:
+        payload = {
+            "schema_version": "search-query-proposal-v1",
+            "queries": [{**_proposal(spec, "evidence"), **targets}],
+        }
+        return validate_structured_payload(payload, call["schema"])
+
+    criterion = str(spec.completion_criteria[0].criterion_id)
+    assert not errors(target_question_ids=[str(spec.questions[1].question_id)])
+    assert errors(target_question_ids=[criterion])
+    assert errors(target_claim_ids=[criterion])
 
 
 def test_offline_harness_captures_zero_scoped_vs_nonzero_unscoped_yield() -> None:

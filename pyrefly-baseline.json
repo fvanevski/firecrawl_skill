@@ -92,13 +92,6 @@
       "severity": "error"
     },
     {
-      "column": 25,
-      "path": "src/firecrawl_skill/research_store/asset_promotion_core.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `_AssetPromotionCoreMixin` has no attribute `candidate_budget`",
-      "severity": "error"
-    },
-    {
       "column": 20,
       "path": "src/firecrawl_skill/research_store/asset_promotion_core.py",
       "name": "missing-attribute",
@@ -292,34 +285,6 @@
       "path": "src/firecrawl_skill/research_store/asset_promotion_store.py",
       "name": "missing-attribute",
       "concise_description": "Object of class `_AssetPromotionStoreMixin` has no attribute `uow_factory`",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "src/firecrawl_skill/research_store/bounded_orchestrator.py",
-      "name": "not-iterable",
-      "concise_description": "Type `int` is not iterable",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "src/firecrawl_skill/research_store/bounded_orchestrator.py",
-      "name": "not-iterable",
-      "concise_description": "Type `int` is not iterable",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "src/firecrawl_skill/research_store/bounded_orchestrator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `int | list[Unknown] | Unknown` is not assignable to parameter `obj` with type `Sized` in function `len`",
-      "severity": "error"
-    },
-    {
-      "column": 30,
-      "path": "src/firecrawl_skill/research_store/checkpoint_orchestrator.py",
-      "name": "bad-assignment",
-      "concise_description": "`CheckpointIndexingStage` is not assignable to attribute `_indexing` with type `IndexingStage`",
       "severity": "error"
     },
     {
@@ -582,20 +547,6 @@
       "severity": "error"
     },
     {
-      "column": 45,
-      "path": "src/firecrawl_skill/research_store/orchestration/lifecycle.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `get`",
-      "severity": "error"
-    },
-    {
-      "column": 51,
-      "path": "src/firecrawl_skill/research_store/orchestrator.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Any | None` is not assignable to parameter `requested_url` with type `str` in function `firecrawl_skill.research_store.domain.IngestRequest.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 35,
       "path": "src/firecrawl_skill/research_store/orchestrator.py",
       "name": "unbound-name",
@@ -656,41 +607,6 @@
       "path": "src/firecrawl_skill/research_store/postgres.py",
       "name": "unsupported-operation",
       "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/firecrawl_skill/research_store/postgres.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `close`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/firecrawl_skill/research_store/postgres.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `commit`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/firecrawl_skill/research_store/postgres.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `rollback`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "src/firecrawl_skill/research_store/postgres.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `transaction`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/firecrawl_skill/research_store/postgres.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `cursor`",
       "severity": "error"
     },
     {

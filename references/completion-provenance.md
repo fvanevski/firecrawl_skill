@@ -90,7 +90,7 @@ Provenance-loader and database failures are completion failures. There is no com
 
 `partial` is reserved for an intentional policy-approved incomplete research result from the permitted lifecycle state. It does not claim authoritative completed synthesis and therefore does not require the completed-run provenance chain.
 
-`failed` represents a terminal failure and likewise does not require authoritative synthesis. Infrastructure lag or a recoverable indexing/checkpoint condition is not converted into `partial`; those conditions remain recoverable until policy explicitly determines a terminal outcome.
+`failed` represents a terminal failure and likewise does not require authoritative synthesis. Unfinished index work has no effect on the outcome.
 
 The audited failed run therefore remains accurately represented as having no authoritative synthesis.
 
@@ -120,8 +120,6 @@ The production-seam tests cover:
 - missing evidence-link rejection;
 - fail-closed provenance-store errors;
 - partial/failed semantics and terminal retry behavior.
-
-Both the broad CI matrix and the index-checkpoint matrix run the completion provenance integration suite on Python 3.11 and 3.12.
 
 ## Audit and recovery
 

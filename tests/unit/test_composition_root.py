@@ -14,13 +14,8 @@ from firecrawl_skill.research_store.composition import build_fsearch_service
 from firecrawl_skill.research_store.fsearch_policy_service import PolicyFSearchService
 from unittest import mock
 from uuid import uuid4
-from firecrawl_skill import research_store
 from firecrawl_skill.research_store import production_topology
 from firecrawl_skill.research_store.acquisition.models import SearchAdapterResult
-from firecrawl_skill.research_store.bounded_orchestrator import BoundedExtractionStage
-from firecrawl_skill.research_store.ingestion_batch_semantics import (
-    _bounded_extraction_execute,
-)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,8 +38,7 @@ _UOW_FIELDS = (
 
 _APPLICATION_MODULES_WITHOUT_ROOT = (
     "orchestrator.py",
-    "checkpoint_orchestrator.py",
-    "search_provenance.py",
+    "smart_orchestrator.py",
     "run_service.py",
     "fscrape_service.py",
     "fsearch_service.py",
@@ -163,19 +157,8 @@ class _RecordingCandidateScrapeAdapter:
 def test_runtime_execute_uses_production_candidate_scrape_port(
     monkeypatch,
 ) -> None:
-    """Production composition must survive the #217 runtime method install.
+    """The production reading stage fetches through the bounded page reader."""
 
-    This closes the independent-review gap left by source-only structural tests:
-    after the ordinary ``research_store`` import has replaced
-    ``BoundedExtractionStage.execute`` with the issue #217 compatibility method,
-    a production stage constructed through the canonical composition surface
-    without an explicit scrape adapter must still receive the bounded candidate
-    transport from the leaf production-topology owner and use that injected port
-    for a provider-needed candidate.
-    """
-
-    assert research_store.ResearchOrchestrator is not None
-    assert BoundedExtractionStage.execute is _bounded_extraction_execute
     assert (
         composition.ProductionBoundedExtractionStage
         is production_topology.ProductionBoundedExtractionStage
@@ -194,7 +177,7 @@ def test_runtime_execute_uses_production_candidate_scrape_port(
     batch_id = uuid4()
     requested_url = "https://example.com/review-runtime-port"
 
-    run_service = mock.Mock()
+    run_service = mock.MagicMock()
     run_service.status.return_value = SimpleNamespace(external_id="fr_review_runtime")
     coverage_service = mock.Mock()
     extraction_service = mock.Mock()
@@ -267,4 +250,3 @@ def test_runtime_execute_uses_production_candidate_scrape_port(
     assert result.error is None
     assert result.details is not None
     assert result.details["preflight_terminal_count"] == 1
-    assert result.details["batch_id"] == batch_id

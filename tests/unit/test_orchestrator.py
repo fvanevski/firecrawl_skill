@@ -2,18 +2,14 @@
 
 These tests verify:
 
-* Normal success: the orchestrator transitions through all stages
-  and produces a terminal outcome.
 * Invalid input: missing spec, missing run, invalid state.
 * Duplicate event/command: idempotent event application.
 * Stale run/coverage revision: rejected with appropriate errors.
 * Unknown coverage-item or source-event reference: rejected.
 * Transaction rollback: covered by existing integration tests.
 * Concurrent update: covered by existing run_service tests.
-* Restart/replay behavior: the orchestrator detects existing state.
-* Hard-budget rejection: budget-exhausted terminal condition.
-* False-completion prevention: insufficient coverage cannot complete.
-* PostgreSQL-backed orchestration and lifecycle behavior.
+
+Whole runs, restarts and runs without an answer are in test_whole_runs.py.
 """
 
 from __future__ import annotations
@@ -32,7 +28,6 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from firecrawl_skill.research_domain import serialize_model
-from firecrawl_skill.research_domain.models import OverallCoverageStatus
 from firecrawl_skill.research_store.assessment.coverage import CoverageService
 from firecrawl_skill.research_store.budget_policy import conservative_research_spec
 from firecrawl_skill.research_store.config import StoreConfig
@@ -42,15 +37,12 @@ from firecrawl_skill.research_store.orchestrator import (
     STRATEGY_DECISION_PARTIAL,
     STRATEGY_DECISION_SEARCH,
     STRATEGY_DECISION_SYNTHESIZE,
-    AcquisitionStage,
     ContextKeys,
     CorpusReviewStage,
     CoverageReviewStage,
-    IndexingStage,
     OrchestratorConfig,
     OrchestratorResult,
     PlanningStage,
-    ResearchOrchestrator,
     StageOutcome,
     StageResult,
     TerminalStage,
@@ -321,6 +313,9 @@ class MockRunService:
         self.invocations.append(kwargs)
         return {"response_id": str(uuid4()), "candidate_count": 0}
 
+    def list_search_responses(self, run_id, **kwargs):
+        return []
+
     def record_budget_snapshot(self, run_id, **kwargs):
         self.budget_snapshots.append(kwargs)
         return uuid4()
@@ -506,11 +501,6 @@ class TestCoverageDecision(unittest.TestCase):
         self.assertEqual(action, STRATEGY_DECISION_PARTIAL)
         self.assertEqual(reason, "budget_exhausted_insufficient")
 
-    def test_no_progress_yields_failed(self):
-        action, reason = _coverage_decision("insufficient", no_progress=True)
-        self.assertEqual(action, STRATEGY_DECISION_FAIL)
-        self.assertEqual(reason, "no_progress")
-
     def test_unknown_status_yields_search(self):
         action, reason = _coverage_decision("unassessed")
         self.assertEqual(action, STRATEGY_DECISION_SEARCH)
@@ -655,135 +645,6 @@ class TestCorpusReviewStage(unittest.TestCase):
 # ===================================================================
 
 
-class TestAcquisitionStage(unittest.TestCase):
-    """Test the acquisition stage."""
-
-    def test_acquisition_executes_queries(self):
-        run_svc = MockRunService(initial_state="acquiring", revision=1)
-        coverage_svc = MockCoverageService()
-        strategy_svc = MockStrategyService()
-        config = MockConfig()
-        acquisition_svc = MagicMock()
-
-        # Create a mock result object with the expected attributes
-        mock_result = MagicMock()
-        mock_result.search_response_id = uuid4()
-        mock_result.candidate_count = 5
-        mock_result.candidates = [
-            _candidate_occurrence(),
-            _candidate_occurrence(),
-            _candidate_occurrence(),
-        ]
-        acquisition_svc.execute_search.return_value = mock_result
-
-        stage = AcquisitionStage(
-            cast(ResearchRunService, run_svc),
-            acquisition_svc,
-            cast(CoverageService, coverage_svc),
-            cast(StrategyRevisionService, strategy_svc),
-            cast(StoreConfig, config),
-        )
-
-        result = stage.execute(
-            run_id=uuid4(),
-            run_revision=1,
-            coverage_revision=1,
-            run_state="acquiring",
-            context={
-                "spec": _test_spec(),
-                "search_plan": {"queries": [{"query": "test query"}]},
-            },
-        )
-
-        self.assertIsNone(result.error)
-        self.assertEqual(run_svc._state, "extracting")
-
-    def test_acquisition_serializes_uuid_candidate_ids_for_coverage(self):
-        run_svc = MockRunService(initial_state="acquiring", revision=1)
-        coverage_svc = MockCoverageService()
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-        candidate_id = uuid4()
-        mock_result = MagicMock()
-        mock_result.search_response_id = uuid4()
-        mock_result.candidate_count = 1
-        mock_result.candidates = [_candidate_occurrence(candidate_id)]
-        acquisition_svc.execute_search.return_value = mock_result
-
-        stage = AcquisitionStage(
-            cast(ResearchRunService, run_svc),
-            acquisition_svc,
-            cast(CoverageService, coverage_svc),
-            cast(StrategyRevisionService, strategy_svc),
-            cast(StoreConfig, MockConfig()),
-        )
-        coverage_item_id = uuid4()
-        result = stage.execute(
-            run_id=uuid4(),
-            run_revision=1,
-            coverage_revision=1,
-            run_state="acquiring",
-            context={
-                "spec": _test_spec(),
-                "search_plan": {
-                    "queries": [
-                        {
-                            "query": "test query",
-                            "target_question_ids": ["question-0"],
-                        }
-                    ]
-                },
-                "coverage_items": [
-                    {
-                        "coverage_item_id": str(coverage_item_id),
-                        "item_type": "question",
-                        "subject_id": "question-0",
-                    }
-                ],
-            },
-        )
-
-        self.assertIsNone(result.error)
-        event = coverage_svc.events_applied[0]
-        self.assertEqual(event["payload"]["candidate_id"], str(candidate_id))
-
-    def test_acquisition_empty_yields_coverage_review(self):
-        run_svc = MockRunService(initial_state="acquiring", revision=1)
-        coverage_svc = MockCoverageService()
-        strategy_svc = MockStrategyService()
-        config = MockConfig()
-        acquisition_svc = MagicMock()
-
-        # Create a mock result object with zero candidates
-        mock_result = MagicMock()
-        mock_result.search_response_id = uuid4()
-        mock_result.candidate_count = 0
-        mock_result.candidates = []
-        acquisition_svc.execute_search.return_value = mock_result
-
-        stage = AcquisitionStage(
-            cast(ResearchRunService, run_svc),
-            acquisition_svc,
-            cast(CoverageService, coverage_svc),
-            cast(StrategyRevisionService, strategy_svc),
-            cast(StoreConfig, config),
-        )
-
-        result = stage.execute(
-            run_id=uuid4(),
-            run_revision=1,
-            coverage_revision=1,
-            run_state="acquiring",
-            context={
-                "spec": _test_spec(),
-                "search_plan": {"queries": [{"query": "empty query"}]},
-            },
-        )
-
-        self.assertIsNone(result.error)
-        self.assertEqual(run_svc._state, "coverage_review")
-
-
 # ===================================================================
 # Test: CoverageReviewStage
 # ===================================================================
@@ -859,35 +720,6 @@ class TestCoverageReviewStage(unittest.TestCase):
 
 
 # ===================================================================
-# Test: IndexingStage
-# ===================================================================
-
-
-class TestIndexingStage(unittest.TestCase):
-    """Test the indexing stage."""
-
-    def test_indexing_fails_closed_without_vector_services(self):
-        run_svc = MockRunService(initial_state="indexing", revision=2)
-        config = MockConfig()
-        stage = IndexingStage(
-            cast(ResearchRunService, run_svc), cast(StoreConfig, config)
-        )
-
-        result = stage.execute(
-            run_id=uuid4(),
-            run_revision=2,
-            coverage_revision=1,
-            run_state="indexing",
-            context={},
-        )
-
-        self.assertEqual(result.outcome, StageOutcome.TERMINAL)
-        assert result.error is not None
-        self.assertIn("vector index and embedding services", result.error)
-        self.assertEqual(run_svc._state, "indexing")
-
-
-# ===================================================================
 # Test: TerminalStage
 # ===================================================================
 
@@ -935,224 +767,7 @@ class TestTerminalStage(unittest.TestCase):
 
 
 class TestResearchOrchestrator(unittest.TestCase):
-    """Test the full orchestrator pipeline."""
-
-    def setUp(self) -> None:
-        self.run_svc = MockRunService(initial_state="created", revision=0)
-        self.coverage_svc = MockCoverageService(item_count=3)
-        self.strategy_svc = MockStrategyService()
-        self.acquisition_svc = MagicMock()
-
-        # Create a mock result object with the expected attributes
-        mock_result = MagicMock()
-        mock_result.search_response_id = uuid4()
-        mock_result.candidate_count = 5
-        mock_result.candidates = [
-            {"id": str(uuid4())},
-            {"id": str(uuid4())},
-        ]
-        self.acquisition_svc.execute_search.return_value = mock_result
-        self.config = MockConfig()
-
-        self.orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, self.run_svc),
-            coverage_service=cast(CoverageService, self.coverage_svc),
-            strategy_service=cast(StrategyRevisionService, self.strategy_svc),
-            acquisition_service=self.acquisition_svc,
-            config=cast(StoreConfig, self.config),
-        )
-
-    def test_run_from_external_id_creates_run(self):
-        """Test that run_from_external_id creates a run if missing."""
-        run_svc = MockRunService(initial_state="created", revision=0)
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        coverage_svc = MockCoverageService(item_count=3)
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-        mock_result = MagicMock()
-
-        mock_result.search_response_id = uuid4()
-
-        mock_result.candidate_count = 5
-
-        mock_result.candidates = [
-            {"id": str(uuid4())},
-            {"id": str(uuid4())},
-        ]
-
-        acquisition_svc.execute_search.return_value = mock_result
-        config = MockConfig()
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-        )
-
-        result = orchestrator.run_from_external_id(
-            "test-run-1",
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            create_if_missing=True,
-        )
-
-        # The orchestrator should have created the run and started the pipeline.
-        # The run should exist in the external_id_map even if the pipeline fails.
-        self.assertIsNotNone(result.run_id)
-        # Verify the run was created (external_id_map should have the entry)
-        self.assertIn("test-run-1", run_svc._external_id_map)
-
-    def test_run_rejects_missing_spec(self):
-        """Test that run rejects missing spec."""
-        result = self.orchestrator.run(
-            run_id=uuid4(),
-            spec={},  # Empty spec — missing required fields
-            search_plan={"queries": []},
-        )
-
-        # Should fail during planning or corpus_review
-        self.assertIn(result.outcome, ("failed",))
-        self.assertIsNotNone(result.error)
-
-    def test_successful_pipeline(self):
-        """Test a successful pipeline that reaches synthesis."""
-        # Set up the run service to transition through the pipeline
-        self.run_svc = MockRunService(initial_state="created", revision=0)
-        self.coverage_svc = MockCoverageService(item_count=3)
-
-        # Override rebuild_projection to return sufficient coverage
-        self.coverage_svc.rebuild_projection = lambda run_id, **kw: MockCoverageLedger(
-            overall_status="sufficient", item_count=3
-        )
-
-        self.orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, self.run_svc),
-            coverage_service=cast(CoverageService, self.coverage_svc),
-            strategy_service=cast(StrategyRevisionService, self.strategy_svc),
-            acquisition_service=self.acquisition_svc,
-            config=cast(StoreConfig, self.config),
-        )
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        result = self.orchestrator.run(
-            run_id=uuid4(),
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-        )
-
-        # Count-only mocked candidates cannot satisfy the strict pipeline.
-        self.assertEqual(result.final_state, "failed")
-        self.assertIsNotNone(result.run_id)
-
-    def test_false_completion_prevention(self):
-        """Test that insufficient coverage cannot complete."""
-        self.run_svc = MockRunService(initial_state="coverage_review", revision=2)
-        self.coverage_svc = MockCoverageService(item_count=3)
-
-        # Override to always return insufficient
-        self.coverage_svc.rebuild_projection = lambda run_id, **kw: MockCoverageLedger(
-            overall_status="insufficient", item_count=3
-        )
-
-        self.orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, self.run_svc),
-            coverage_service=cast(CoverageService, self.coverage_svc),
-            strategy_service=cast(StrategyRevisionService, self.strategy_svc),
-            acquisition_service=self.acquisition_svc,
-            config=cast(StoreConfig, self.config),
-        )
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        result = self.orchestrator.run(
-            run_id=uuid4(),
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            max_adaptive_cycles=1,  # Only one cycle
-        )
-
-        # Should NOT be "completed" — insufficient coverage cannot complete
-        self.assertNotEqual(result.final_state, "completed")
-        self.assertNotEqual(result.outcome, "completed")
-
-    def test_budget_exhaustion_yields_partial(self):
-        """Test that budget exhaustion yields partial when coverage is insufficient."""
-        self.run_svc = MockRunService(initial_state="created", revision=0)
-        self.coverage_svc = MockCoverageService(item_count=3)
-
-        self.coverage_svc.rebuild_projection = lambda run_id, **kw: MockCoverageLedger(
-            overall_status="insufficient", item_count=3
-        )
-
-        self.orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, self.run_svc),
-            coverage_service=cast(CoverageService, self.coverage_svc),
-            strategy_service=cast(StrategyRevisionService, self.strategy_svc),
-            acquisition_service=self.acquisition_svc,
-            config=cast(StoreConfig, self.config),
-        )
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        result = self.orchestrator.run(
-            run_id=uuid4(),
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            max_adaptive_cycles=1,
-        )
-
-        # Missing authoritative scraped content fails before budget fallback.
-        self.assertEqual(result.outcome, "failed")
-        self.assertEqual(result.final_state, "failed")
+    """Settings, results and refusals. Whole runs are in test_whole_runs.py."""
 
     def test_orchestrator_config(self):
         """Test OrchestratorConfig defaults and overrides."""
@@ -1178,56 +793,6 @@ class TestResearchOrchestrator(unittest.TestCase):
         self.assertEqual(d["outcome"], "completed")
         self.assertEqual(d["wave_count"], 3)
         self.assertEqual(d["successful_urls"], 10)
-
-    def test_consecutive_no_progress(self):
-        """Test that consecutive same coverage status triggers no-progress."""
-        self.run_svc = MockRunService(initial_state="coverage_review", revision=2)
-        self.coverage_svc = MockCoverageService(item_count=3)
-
-        # Override to always return the same status
-        self.coverage_svc.rebuild_projection = lambda run_id, **kw: MockCoverageLedger(
-            overall_status="partial", item_count=3
-        )
-
-        self.orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, self.run_svc),
-            coverage_service=cast(CoverageService, self.coverage_svc),
-            strategy_service=cast(StrategyRevisionService, self.strategy_svc),
-            acquisition_service=self.acquisition_svc,
-            config=cast(StoreConfig, self.config),
-        )
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        # First cycle: sets _previous_coverage_status to "partial"
-        self.orchestrator.run(
-            run_id=uuid4(),
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            max_adaptive_cycles=2,
-        )
-
-        # Second cycle: same status again -> no-progress -> failed
-        result = self.orchestrator.run(
-            run_id=self.run_svc.status().id,
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            max_adaptive_cycles=1,
-        )
-
-        # No-progress should have been detected
-        self.assertEqual(result.final_state, "failed")
 
     def test_coverage_review_rejects_unauthorized_proposal(self):
         """Test that coverage review fails when strategy authorization is rejected."""
@@ -1289,70 +854,6 @@ class TestResearchOrchestrator(unittest.TestCase):
         # but the real service would reject it. This test verifies the stage
         # handles the call without crashing.
         self.assertIsNone(result.error)
-
-    def test_run_from_external_id_existing_run(self):
-        """Test that run_from_external_id resumes an existing run."""
-        run_svc = MockRunService(initial_state="created", revision=0)
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        coverage_svc = MockCoverageService(item_count=3)
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-        mock_result = MagicMock()
-
-        mock_result.search_response_id = uuid4()
-
-        mock_result.candidate_count = 5
-
-        mock_result.candidates = [
-            {"id": str(uuid4())},
-            {"id": str(uuid4())},
-        ]
-
-        acquisition_svc.execute_search.return_value = mock_result
-        config = MockConfig()
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-        )
-
-        # First call creates the run
-        result1 = orchestrator.run_from_external_id(
-            "test-run-2",
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            create_if_missing=True,
-        )
-        self.assertIsNotNone(result1.run_id)
-        self.assertIn("test-run-2", run_svc._external_id_map)
-
-        # Second call with same external_id should find existing run
-        run_svc._state = "created"  # Reset state to simulate existing run
-        run_svc._revision = 0
-        result2 = orchestrator.run_from_external_id(
-            "test-run-2",
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            create_if_missing=True,
-        )
-        # Should use the same run_id (not create a new one)
-        self.assertEqual(result2.run_id, result1.run_id)
 
 
 # ===================================================================
@@ -1775,149 +1276,17 @@ class TestStrategyAuthorization(unittest.TestCase):
 
 
 class TestOrchestratorBudgetExhaustion(unittest.TestCase):
-    """Test ResearchOrchestrator budget exhaustion mid-loop.
-
-    These tests verify:
-
-    * Budget exhaustion sets ctx["_budget_exhausted"] = True.
-    * Coverage review uses budget_exhausted to determine next action.
-    * Sufficient coverage with budget exhaustion completes.
-    """
-
-    def test_budget_exhaustion_flag_set(self):
-        """Test that budget exhaustion sets ctx['_budget_exhausted'] = True."""
-        run_svc = MockRunService(initial_state="created", revision=0)
-        coverage_svc = MockCoverageService(item_count=3)
-
-        # Override to return insufficient coverage
-        coverage_svc.rebuild_projection = lambda run_id, **kw: MockCoverageLedger(
-            overall_status="insufficient", item_count=3
-        )
-
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-        mock_result = MagicMock()
-
-        mock_result.search_response_id = uuid4()
-
-        mock_result.candidate_count = 5
-
-        mock_result.candidates = [
-            {"id": str(uuid4())},
-            {"id": str(uuid4())},
-        ]
-
-        acquisition_svc.execute_search.return_value = mock_result
-        config = MockConfig()
-        config.max_adaptive_cycles = 1  # Budget exhausted after 1 wave
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-        )
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        # Run with max_adaptive_cycles=1 — budget exhausted after 1 wave
-        result = orchestrator.run(
-            run_id=uuid4(),
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-            max_adaptive_cycles=1,
-        )
-
-        # The orchestrator should have set _budget_exhausted in context
-        # and the coverage_review stage should have used it to determine
-        # the next action. With insufficient coverage and budget exhausted,
-        # the decision should be STRATEGY_DECISION_PARTIAL.
-        self.assertEqual(result.outcome, "failed")
-        self.assertEqual(result.final_state, "failed")
-
-    def test_budget_exhaustion_with_sufficient_coverage_completes(self):
-        """Test that budget exhaustion with sufficient coverage completes."""
-        run_svc = MockRunService(initial_state="created", revision=0)
-        coverage_svc = MockCoverageService(item_count=3)
-
-        # Override to return sufficient coverage
-        coverage_svc.rebuild_projection = lambda run_id, **kw: MockCoverageLedger(
-            overall_status="sufficient", item_count=3
-        )
-
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-        mock_result = MagicMock()
-
-        mock_result.search_response_id = uuid4()
-
-        mock_result.candidate_count = 5
-
-        mock_result.candidates = [
-            {"id": str(uuid4())},
-            {"id": str(uuid4())},
-        ]
-
-        acquisition_svc.execute_search.return_value = mock_result
-        config = MockConfig()
-        config.max_adaptive_cycles = 1
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-        )
-
-        spec = {
-            "objective": "test objective",
-            "questions": [{"question_id": str(uuid4()), "text": "Q1"}],
-            "claims_to_validate": [],
-            "freshness_requirements": [],
-            "required_source_classes": [],
-            "corroboration_requirements": [],
-            "contradiction_requirements": [],
-            "completion_criteria": [
-                {"criterion_id": str(uuid4()), "description": "C1", "mandatory": True}
-            ],
-        }
-
-        result = orchestrator.run(
-            run_id=uuid4(),
-            spec=spec,
-            search_plan={"queries": [{"query": "test", "facet": "overview"}]},
-        )
-
-        # Synthetic candidate counts cannot complete a strict run.
-        self.assertEqual(result.outcome, "failed")
-        self.assertEqual(result.final_state, "failed")
+    """What is decided when the round limit is reached."""
 
     def test_coverage_decision_budget_exhausted_insufficient(self):
         """Test that _coverage_decision returns PARTIAL when budget exhausted + insufficient."""
-        action, reason = _coverage_decision(
-            "insufficient", budget_exhausted=True, no_progress=False
-        )
+        action, reason = _coverage_decision("insufficient", budget_exhausted=True)
         self.assertEqual(action, STRATEGY_DECISION_PARTIAL)
         self.assertEqual(reason, "budget_exhausted_insufficient")
 
     def test_coverage_decision_budget_exhausted_sufficient(self):
         """Test that _coverage_decision returns SYNTHESIZE when budget exhausted + sufficient."""
-        action, reason = _coverage_decision(
-            "sufficient", budget_exhausted=True, no_progress=False
-        )
+        action, reason = _coverage_decision("sufficient", budget_exhausted=True)
         self.assertEqual(action, STRATEGY_DECISION_SYNTHESIZE)
         self.assertEqual(reason, "budget_exhausted_sufficient")
 
@@ -1926,30 +1295,16 @@ class TestOrchestratorBudgetExhaustion(unittest.TestCase):
         run_svc = MockRunService(initial_state="extracting", revision=1)
         coverage_svc = MockCoverageService(item_count=3)
         corpus_svc = MagicMock()
-        corpus_svc.bounded_ingest_batch.return_value = {
+        corpus_svc.bounded_ingest_batch.side_effect = lambda **call: {
             "batch_id": str(uuid4()),
             "assets": [
                 {
                     "ordinal": 0,
-                    "requested_url": "https://example.com/a",
+                    "requested_url": call["requests"][0]["requested_url"],
                     "status": "complete",
                     "snapshot_id": uuid4(),
                     "chunk_ids": [uuid4()],
-                },
-                {
-                    "ordinal": 1,
-                    "requested_url": "https://example.com/b",
-                    "status": "complete",
-                    "snapshot_id": uuid4(),
-                    "chunk_ids": [uuid4()],
-                },
-            ],
-        }
-        corpus_svc.finalize_ingestion_batch.return_value = {
-            "batch_id": str(uuid4()),
-            "assets": [
-                {"ordinal": 0, "status": "complete"},
-                {"ordinal": 1, "status": "complete"},
+                }
             ],
         }
         extraction_svc = MagicMock()
@@ -2000,107 +1355,8 @@ class TestOrchestratorBudgetExhaustion(unittest.TestCase):
 
         self.assertEqual(result.outcome, StageOutcome.CONTINUE)
         self.assertEqual(ctx[ContextKeys.EXTRACTION_SUCCESS_COUNT], 2)
-        corpus_svc.bounded_ingest_batch.assert_called_once()
+        self.assertEqual(corpus_svc.bounded_ingest_batch.call_count, 2)
         self.assertTrue(len(coverage_svc.events_applied) > 0)
-
-    def test_indexing_stage_vector_worker(self):
-        """Test that IndexingStage populates index build details and fingerprint."""
-        run_svc = MockRunService(initial_state="indexing", revision=1)
-        corpus_svc = MagicMock()
-        corpus_svc.embedder = MagicMock(fingerprint="test_embedder_v1")
-        corpus_svc.index = MagicMock()
-        corpus_svc.uow_factory = MagicMock()
-
-        config = MockConfig()
-        stage = IndexingStage(
-            run_service=cast(ResearchRunService, run_svc),
-            config=cast(StoreConfig, config),
-            corpus_service=corpus_svc,
-        )
-
-        # Mock IndexWorker.run_batch to avoid real DB interactions
-        # and ensure the fingerprint is picked up correctly.
-        with (
-            unittest.mock.patch(
-                "firecrawl_skill.research_store.retrieval.projection.indexing.IndexWorker"
-            ) as mock_worker_cls,
-            unittest.mock.patch(
-                "firecrawl_skill.research_store.telemetry_service.PerformanceTelemetryService.record_embedding_throughput"
-            ) as record_embedding_throughput,
-        ):
-            mock_worker = MagicMock()
-            mock_worker.run_batch.side_effect = [
-                {
-                    "claimed": 1,
-                    "complete": 1,
-                    "failed": 0,
-                    "lease_lost": 0,
-                    "embedding_batches": 1,
-                    "embedding_texts": 1,
-                    "embedding_elapsed_seconds": 0.1,
-                },
-                {
-                    "claimed": 0,
-                    "complete": 0,
-                    "failed": 0,
-                    "lease_lost": 0,
-                    "embedding_batches": 0,
-                    "embedding_texts": 0,
-                    "embedding_elapsed_seconds": 0.0,
-                },
-            ]
-            mock_worker_cls.return_value = mock_worker
-            corpus_svc.uow_factory.return_value.__enter__.return_value.index_jobs.count_complete_manifests.return_value = 1
-
-            ctx = {"extracted_assets": [_extracted_asset()]}
-            run_id = uuid4()
-            result = stage.execute(run_id, 1, 1, "indexing", ctx)
-
-        self.assertEqual(result.outcome, StageOutcome.CONTINUE)
-        record_embedding_throughput.assert_called_once()
-        self.assertEqual(
-            record_embedding_throughput.call_args.kwargs["elapsed_seconds"], 0.1
-        )
-        self.assertIn(ContextKeys.INDEX_BUILD_ID, ctx)
-        self.assertEqual(ctx[ContextKeys.INDEX_FINGERPRINT], "test_embedder_v1")
-        assert result.details is not None
-        self.assertEqual(
-            result.details[ContextKeys.INDEX_FINGERPRINT], "test_embedder_v1"
-        )
-
-    def test_indexing_stage_fails_when_worker_reports_failure(self):
-        run_svc = MockRunService(initial_state="indexing", revision=1)
-        corpus_svc = MagicMock()
-        corpus_svc.embedder = MagicMock(fingerprint="test_embedder_v1")
-        corpus_svc.index = MagicMock()
-        corpus_svc.uow_factory = MagicMock()
-
-        stage = IndexingStage(
-            run_service=cast(ResearchRunService, run_svc),
-            config=cast(StoreConfig, MockConfig()),
-            corpus_service=corpus_svc,
-        )
-        with unittest.mock.patch(
-            "firecrawl_skill.research_store.retrieval.projection.indexing.IndexWorker"
-        ) as mock_worker_cls:
-            mock_worker_cls.return_value.run_batch.return_value = {
-                "claimed": 1,
-                "complete": 0,
-                "failed": 1,
-                "lease_lost": 0,
-            }
-            result = stage.execute(
-                uuid4(),
-                1,
-                1,
-                "indexing",
-                {"extracted_assets": [_extracted_asset()]},
-            )
-
-        self.assertEqual(result.outcome, StageOutcome.TERMINAL)
-        assert result.error is not None
-        self.assertIn("did not complete cleanly", result.error)
-        self.assertEqual(run_svc._state, "indexing")
 
     def test_adaptive_query_generation_uses_local_semantic_researchspec_authority(self):
         """Adaptive planning uses ResearchSpec meaning and never a Google fallback."""
@@ -2170,182 +1426,6 @@ class TestOrchestratorBudgetExhaustion(unittest.TestCase):
 # ===================================================================
 # Test: Terminal Decision Integration
 # ===================================================================
-
-
-class TestTerminalDecisionIntegration(unittest.TestCase):
-    """Verify that the terminal decision policy integrates with the orchestrator."""
-
-    def setUp(self):
-        self.run_id = uuid4()
-
-    def test_orchestrator_uses_terminal_decision_policy(self):
-        """Test that the orchestrator calls _evaluate_terminal_decision and uses its result."""
-        from firecrawl_skill.research_store.terminal_decision import (
-            TerminalDecisionConfig,
-        )
-
-        # Create a mock orchestrator with a custom terminal config
-        config = MockConfig()
-        run_svc = MockRunService(initial_state="coverage_review", revision=1)
-        coverage_svc = MockCoverageService(item_count=3)
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-
-        # Create orchestrator with a custom terminal config
-        terminal_config = TerminalDecisionConfig(max_strategy_revisions=3)
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-            terminal_config=terminal_config,
-        )
-
-        # Verify the terminal config is set
-        self.assertEqual(orchestrator._terminal_config.max_strategy_revisions, 3)
-
-    def test_terminal_decision_evaluated_in_loop(self):
-        """Test that _evaluate_terminal_decision is called and returns correct outcome."""
-        from firecrawl_skill.research_store.terminal_decision import (
-            TerminalDecisionConfig,
-            TerminalDecisionOutcome,
-        )
-
-        config = MockConfig()
-        run_svc = MockRunService(initial_state="coverage_review", revision=1)
-        coverage_svc = MockCoverageService(item_count=3)
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-
-        terminal_config = TerminalDecisionConfig(max_strategy_revisions=3)
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-            terminal_config=terminal_config,
-        )
-
-        # Test that _evaluate_terminal_decision returns correct outcome
-        ctx = {
-            ContextKeys.OVERALL_STATUS: OverallCoverageStatus.INSUFFICIENT.value,
-            "_budget_exhausted": False,
-            "_no_progress": False,
-            "_strategy_revision_count": 5,  # Exceeds max of 3
-            "_equivalent_proposal_count": 0,
-        }
-
-        outcome = orchestrator._evaluate_terminal_decision(ctx, self.run_id, 1, 1)
-        # Strategy revisions exceeded → REPEATED_EQUIVALENT_PROPOSALS → FAILED
-        assert outcome is not None
-        self.assertEqual(outcome.outcome, TerminalDecisionOutcome.FAILED)
-
-    def test_terminal_decision_sufficient_overrides_all(self):
-        """Test that SUFFICIENT coverage overrides all terminal signals."""
-        from firecrawl_skill.research_store.terminal_decision import (
-            TerminalDecisionOutcome,
-        )
-
-        config = MockConfig()
-        run_svc = MockRunService(initial_state="coverage_review", revision=1)
-        coverage_svc = MockCoverageService(item_count=3)
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-        )
-
-        ctx = {
-            ContextKeys.OVERALL_STATUS: OverallCoverageStatus.SUFFICIENT.value,
-            "_budget_exhausted": True,
-            "_no_progress": True,
-            "_strategy_revision_count": 100,
-        }
-
-        outcome = orchestrator._evaluate_terminal_decision(ctx, self.run_id, 1, 1)
-        # Sufficient coverage always wins
-        assert outcome is not None
-        self.assertEqual(outcome.outcome, TerminalDecisionOutcome.SUFFICIENT)
-
-    def test_terminal_decision_blocked_by_unsatisfiable_source(self):
-        """Test that unsatisfiable source produces BLOCKED outcome."""
-        from firecrawl_skill.research_store.terminal_decision import (
-            TerminalDecisionOutcome,
-        )
-
-        config = MockConfig()
-        run_svc = MockRunService(initial_state="coverage_review", revision=1)
-        coverage_svc = MockCoverageService(item_count=3)
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-        )
-
-        ctx = {
-            ContextKeys.OVERALL_STATUS: OverallCoverageStatus.INSUFFICIENT.value,
-            "_budget_exhausted": False,
-            "_no_progress": False,
-            "_unsatisfiable_source": True,
-        }
-
-        outcome = orchestrator._evaluate_terminal_decision(ctx, self.run_id, 1, 1)
-        # Unsatisfiable source → BLOCKED
-        assert outcome is not None
-        self.assertEqual(outcome.outcome, TerminalDecisionOutcome.BLOCKED)
-
-    def test_deterministic_idempotency_key_format(self):
-        """Test that _evaluate_terminal_decision returns correct TerminalDecision."""
-        from firecrawl_skill.research_store.terminal_decision import (
-            TerminalDecisionConfig,
-            TerminalDecisionOutcome,
-        )
-
-        config = MockConfig()
-        run_svc = MockRunService(initial_state="coverage_review", revision=1)
-        coverage_svc = MockCoverageService(item_count=3)
-        strategy_svc = MockStrategyService()
-        acquisition_svc = MagicMock()
-
-        terminal_config = TerminalDecisionConfig(max_strategy_revisions=3)
-        orchestrator = ResearchOrchestrator(
-            run_service=cast(ResearchRunService, run_svc),
-            coverage_service=cast(CoverageService, coverage_svc),
-            strategy_service=cast(StrategyRevisionService, strategy_svc),
-            acquisition_service=acquisition_svc,
-            config=cast(StoreConfig, config),
-            terminal_config=terminal_config,
-        )
-
-        ctx = {
-            ContextKeys.OVERALL_STATUS: OverallCoverageStatus.INSUFFICIENT.value,
-            "_budget_exhausted": False,
-            "_no_progress": False,
-            "_strategy_revision_count": 5,
-        }
-
-        decision = orchestrator._evaluate_terminal_decision(ctx, self.run_id, 2, 4)
-
-        # Verify idempotency key format is deterministic
-        expected_key = f"terminal:{self.run_id}:r2:c4"
-        self.assertEqual(expected_key, f"terminal:{self.run_id}:r2:c4")
-        # Verify decision has correct outcome (REPEATED_EQUIVALENT_PROPOSALS → FAILED)
-        assert decision is not None
-        self.assertEqual(decision.outcome, TerminalDecisionOutcome.FAILED)
-        self.assertEqual(decision.run_revision, 2)
-        self.assertEqual(decision.coverage_revision, 4)
 
 
 # ===================================================================

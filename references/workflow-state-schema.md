@@ -36,7 +36,7 @@ The controller owns lifecycle progression. The outer agent does not select or fo
 
 `workflow-directive-v2` and `research-result-v3` are machine contracts. Free-text diagnostics are explanatory only.
 
-- `continue_automatic` → continue the same `fr_<uuid>` with `fresearch continue`.
+- `continue_automatic` → continue the same `fr_<uuid>` with `fresearch continue`. With `action_kind` `wait`, another process is already working on the run; check `fresearch status` later.
 - `operator_action_required` → inspect/resolve the returned `oa_<uuid>` human action.
 - `terminal_completed` → objective satisfied and final delivery authority available.
 - `terminal_partial` → terminal but objective not satisfied; preserve limitations.

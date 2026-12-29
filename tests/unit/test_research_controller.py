@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Self
@@ -54,6 +55,16 @@ from datetime import datetime, timezone
 
 
 PUBLIC_ID = "fr_00000000000000000000000000000001"
+
+
+@pytest.fixture(autouse=True)
+def _no_other_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These controllers have no database; test_whole_runs.py covers the real hold."""
+    hold = nullcontext(SimpleNamespace(alive=lambda: True, check=lambda: None))
+    config = SimpleNamespace(database_url="")
+    monkeypatch.setattr(ResearchWorkflowController, "config", config, raising=False)
+    monkeypatch.setattr(controller_module, "hold_run", lambda *_args: hold)
+    monkeypatch.setattr(controller_module, "run_is_held", lambda *_args: False)
 
 
 def _status(state: str, revision: int = 3) -> RunStatus:
@@ -717,7 +728,7 @@ class _Issue389StageRepository:
     def update_synthesis_stage(self, record: dict[str, Any]) -> None:
         self.record = dict(record)
 
-    def advance_failed_attempt_after_semantic_call(
+    def close_attempt(
         self,
         run_id: UUID,
         stage_name: str,
@@ -797,49 +808,6 @@ def test_failed_synthesis_retries_get_distinct_durable_semantic_identities() -> 
     assert len({initial, retry_two, retry_three}) == 3
 
 
-def test_status_blocks_completed_semantic_attempt_without_stage_checkpoint() -> None:
-    status = _status("synthesizing", 5)
-    repository = _Issue389StageRepository()
-    repository.record.update(
-        {
-            "stage_status": "running",
-            "attempts": 2,
-            "evidence_packet_revision": 7,
-        }
-    )
-    stage_uow_factory = _Issue389StageUowFactory(repository)
-    key = f"{status.id}-r7-draft-attempt2"
-    stage_uow_factory.semantic_repository.calls[key] = {
-        "stage": "draft",
-        "status": "complete",
-        "error": None,
-    }
-
-    class _RunService:
-        @staticmethod
-        def status(**_kwargs: Any) -> RunStatus:
-            return status
-
-        @staticmethod
-        def uow_factory() -> _Issue389StageUow:
-            return stage_uow_factory()
-
-    controller: Any = object.__new__(ResearchWorkflowController)
-    controller.run_service = _RunService()
-    controller.operator_actions = _NoOperatorActions()
-    controller.retained_review = _NoRetainedReview()
-    controller._load_policy = lambda _status: SimpleNamespace()
-    controller._source_compliance = lambda _status: None
-
-    directive = controller.status(PUBLIC_ID)
-
-    assert directive.disposition == DISPOSITION_BLOCKED
-    assert directive.action_kind == "inspect_blocker"
-    assert any(
-        "without a completed stage checkpoint" in item for item in directive.diagnostics
-    )
-
-
 @pytest.mark.parametrize(("rejected_drafts", "blocked"), [(4, False), (5, True)])
 def test_status_reports_why_the_citation_check_keeps_rejecting_the_report(
     rejected_drafts: int, blocked: bool
@@ -890,49 +858,6 @@ def test_status_reports_why_the_citation_check_keeps_rejecting_the_report(
         assert blocker is None
 
 
-def test_status_blocks_running_semantic_attempt_without_stage_checkpoint() -> None:
-    status = _status("synthesizing", 5)
-    repository = _Issue389StageRepository()
-    repository.record.update(
-        {
-            "stage_status": "running",
-            "attempts": 2,
-            "evidence_packet_revision": 7,
-        }
-    )
-    stage_uow_factory = _Issue389StageUowFactory(repository)
-    key = f"{status.id}-r7-draft-attempt2"
-    stage_uow_factory.semantic_repository.calls[key] = {
-        "stage": "draft",
-        "status": "running",
-        "error": None,
-    }
-
-    class _RunService:
-        @staticmethod
-        def status(**_kwargs: Any) -> RunStatus:
-            return status
-
-        @staticmethod
-        def uow_factory() -> _Issue389StageUow:
-            return stage_uow_factory()
-
-    controller: Any = object.__new__(ResearchWorkflowController)
-    controller.run_service = _RunService()
-    controller.operator_actions = _NoOperatorActions()
-    controller.retained_review = _NoRetainedReview()
-    controller._load_policy = lambda _status: SimpleNamespace()
-    controller._source_compliance = lambda _status: None
-
-    directive = controller.status(PUBLIC_ID)
-
-    assert directive.disposition == DISPOSITION_BLOCKED
-    assert directive.action_kind == "inspect_blocker"
-    assert any(
-        "active semantic attempt running" in item for item in directive.diagnostics
-    )
-
-
 def test_failed_semantic_attempt_reconciles_interrupted_stage_checkpoint() -> None:
     repository = _Issue389StageRepository()
     repository.record["stage_status"] = "failed"
@@ -947,6 +872,7 @@ def test_failed_semantic_attempt_reconciles_interrupted_stage_checkpoint() -> No
         "error": "model returned empty content",
     }
 
+    service._close_interrupted_attempts(uow_factory, run_id)
     retry_three = service._stage_semantic_idempotency_key(
         uow_factory, run_id, 7, "draft"
     )

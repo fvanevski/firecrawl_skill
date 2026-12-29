@@ -252,13 +252,6 @@ def test_workflow_rejects_finish_and_direct_followup_during_indexing() -> None:
         service.begin_operation(RUN_ID, INVOCATION_ID, "fscrape", {})
     assert progress_calls == 0
 
-    with pytest.raises(
-        WorkflowBoundaryError,
-        match="run indexing is not complete",
-    ):
-        service.finish_run(RUN_ID, outcome="satisfied")
-    assert progress_calls == 1
-
 
 def test_failed_blob_write_never_opens_metadata_transaction() -> None:
     from firecrawl_skill.research_store.corpus_service import CorpusService

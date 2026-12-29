@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from firecrawl_skill.research_store.reporting.construction import LocalSynthesisService
 
+from .run_hold import hold_run
 from .semantic_service import SemanticCallService
 
 
@@ -49,6 +50,7 @@ def execute(
         "prompt_version": args.prompt_version,
         "allow_commercial_fallback": args.commercial_fallback is not None,
     }
-    if args.command == "synthesis-run":
+    with hold_run(run_service, config.database_url, run_id) as hold:
+        if hold is None:
+            raise SystemExit("another process is already working on this run")
         return report_service.run_synthesis(**kwargs)
-    return report_service.resume_failed_synthesis(**kwargs)

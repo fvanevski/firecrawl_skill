@@ -451,8 +451,7 @@ def test_concurrent_coverage_events_serialize_revision_allocation():
             payload={"candidate_id": first_candidate_id},
             idempotency_key=first_key,
         )
-        assert replay["id"] == first["id"]
-        assert replay["coverage_revision"] == first["coverage_revision"]
+        assert replay == first
         assert uow.coverage.get_current_revision(run_id) == 3
 
         assert uow.connection is not None

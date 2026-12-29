@@ -58,9 +58,9 @@ class _SearchResponses:
     def __init__(self, executed: list[str]) -> None:
         self.executed = executed
 
-    def list_search_responses(self, run_id: UUID) -> list[dict[str, Any]]:
+    def queries_before_this_round(self, run_id: UUID) -> list[str]:
         del run_id
-        return [{"query_text": value} for value in self.executed]
+        return list(self.executed)
 
 
 class _ExtractionAttempts:
@@ -81,7 +81,10 @@ class _ExtractionAttempts:
     ) -> list[dict[str, Any]]:
         del run_id, limit, offset
         return [
-            {"exit_status": "succeeded" if index < self.succeeded else "failed"}
+            {
+                "candidate_id": uuid4(),
+                "exit_status": "succeeded" if index < self.succeeded else "failed",
+            }
             for index in range(self.attempted)
         ]
 
@@ -114,9 +117,8 @@ class _RunService:
     def uow_factory(self) -> _Uow:
         return _Uow(self.executed, self.attempted, self.succeeded)
 
-    def seed_result(self, query_text: str, result: Any) -> None:
-        if query_text not in self.executed:
-            self.executed.append(query_text)
+    def seed_result(self, result: Any) -> None:
+        """Store what this round's own search found."""
         observed = datetime(2026, 9, 14, tzinfo=timezone.utc)
         for occurrence in result.candidates:
             candidate_id = occurrence.candidate_id
@@ -230,10 +232,10 @@ class _CandidatePolicyService:
         self.overridden_limits: frozenset[str] = frozenset()
         self.check_id = uuid4()
 
-    def accepted_pre_extraction_replay(
+    def settled_selection(
         self,
         run_id: UUID,
-        lifecycle_revision: int,
+        lifecycle_revision: int | None = None,
     ) -> dict[str, Any] | None:
         del run_id, lifecycle_revision
         if self.replay is None or not self.overridden_limits:
@@ -286,6 +288,13 @@ class _CandidatePolicyService:
             overridden_limits=self.overridden_limits,
             content_sha256="f" * 64,
         )
+
+
+def _chosen(policy: _CandidatePolicyService) -> set[str]:
+    """Return the pages the last page-selection check was asked to accept."""
+    if not policy.calls:
+        return set()
+    return {str(value) for value in policy.calls[-1]["selected_candidate_ids"]}
 
 
 def _candidate_budget(
@@ -362,16 +371,17 @@ def _execute(
     planning_attempts: int,
     candidate_attempts: int,
     attempted: int = 0,
-) -> tuple[Any, _AcquisitionService, dict[str, Any]]:
+) -> tuple[Any, _AcquisitionService, dict[str, Any], set[str]]:
     run_service = _RunService(attempted=attempted)
     acquisition = _AcquisitionService()
+    policy = _CandidatePolicyService()
     stage = DeterministicPlannedAcquisitionStage(
         run_service,
         acquisition,
         _CoverageService(),
         object(),
         SimpleNamespace(),
-        candidate_policy_service=_CandidatePolicyService(),
+        candidate_policy_service=policy,
     )
     context = _context(
         planning_attempts=planning_attempts,
@@ -384,7 +394,7 @@ def _execute(
         run_state="acquiring",
         context=context,
     )
-    return result, acquisition, context
+    return result, acquisition, context, _chosen(policy)
 
 
 @pytest.mark.parametrize(
@@ -395,7 +405,7 @@ def test_stricter_extraction_authority_caps_planned_scheduling(
     planning_attempts: int,
     candidate_attempts: int,
 ) -> None:
-    result, acquisition, context = _execute(
+    result, acquisition, context, chosen = _execute(
         planning_attempts=planning_attempts,
         candidate_attempts=candidate_attempts,
     )
@@ -405,7 +415,7 @@ def test_stricter_extraction_authority_caps_planned_scheduling(
     assert acquisition.calls[0]["selection_limit"] == 10
     assert context["effective_planned_extraction_attempt_cap"] == 10
     assert context["extraction_attempt_count"] == 10
-    assert len(context["raw_ingest_requests"]) == 10
+    assert len(chosen) == 10
 
 
 def test_exact_source_reserves_attempt_capacity_ahead_of_earlier_generic_candidates() -> (
@@ -455,39 +465,38 @@ def test_exact_source_reserves_attempt_capacity_ahead_of_earlier_generic_candida
     assert result.outcome is StageOutcome.CONTINUE
     assert acquisition.calls[0]["selection_limit"] == 20
     assert context["extraction_attempt_count"] == 4
-    selected_ids = {
-        item["metadata"]["candidate_id"] for item in context["raw_ingest_requests"]
-    }
+    selected_ids = _chosen(policy)
     assert acquisition.last_result is not None
     exact_candidates = acquisition.last_result.candidates[4:8]
     exact_candidate_ids = {
         str(candidate.candidate_id) for candidate in exact_candidates
     }
     assert selected_ids == exact_candidate_ids
+    rows = {str(row["candidate_id"]): row for row in policy.calls[-1]["rankings"]}
     for candidate, coverage_item_id in zip(
         exact_candidates, coverage_item_ids, strict=True
     ):
         candidate_id = str(candidate.candidate_id)
-        assert (
-            str(coverage_item_id) in context["candidate_coverage_items"][candidate_id]
-        )
+        targets = rows[candidate_id]["coverage_item_ids"]
+        assert str(coverage_item_id) in {str(value) for value in targets}
 
 
 def test_restart_consumes_persisted_attempts_and_never_schedules_attempt_eleven() -> (
     None
 ):
-    result, acquisition, context = _execute(
+    result, acquisition, context, chosen = _execute(
         planning_attempts=18,
         candidate_attempts=10,
         attempted=7,
     )
 
     assert result.outcome is StageOutcome.CONTINUE
-    assert acquisition.calls[0]["selection_limit"] == 3
+    # The seven pages already tried may fill the top results, so ask past them.
+    assert acquisition.calls[0]["selection_limit"] == 7 + 3
     assert context["extraction_attempt_count"] == 10
-    assert len(context["raw_ingest_requests"]) == 3
+    assert len(chosen) == 3
 
-    exhausted, exhausted_acquisition, exhausted_context = _execute(
+    exhausted, exhausted_acquisition, exhausted_context, none = _execute(
         planning_attempts=18,
         candidate_attempts=10,
         attempted=10,
@@ -495,13 +504,13 @@ def test_restart_consumes_persisted_attempts_and_never_schedules_attempt_eleven(
     assert exhausted.outcome is StageOutcome.CONTINUE
     assert exhausted_acquisition.calls == []
     assert exhausted_context["extraction_attempt_count"] == 10
-    assert exhausted_context["raw_ingest_requests"] == []
+    assert none == set()
 
 
 def test_restart_fails_closed_if_durable_attempts_already_exceed_reconciled_cap() -> (
     None
 ):
-    result, acquisition, _context_value = _execute(
+    result, acquisition, _context_value, _none = _execute(
         planning_attempts=18,
         candidate_attempts=10,
         attempted=11,
@@ -635,9 +644,7 @@ def test_planned_acquisition_drops_extra_generic_pages_and_continues(
 
     assert result.outcome is StageOutcome.CONTINUE
     dropped = str(acquisition.last_result.candidates[dropped_index].candidate_id)
-    fetched = {
-        item["metadata"]["candidate_id"] for item in context["raw_ingest_requests"]
-    }
+    fetched = _chosen(policy)
     everything = {str(item.candidate_id) for item in acquisition.last_result.candidates}
     assert fetched == everything - {dropped}
     assert context["extraction_attempt_count"] == 9
@@ -709,10 +716,7 @@ def test_planned_soft_override_replays_exact_scope_without_new_search() -> None:
             run_state="acquiring",
             context=context,
         )
-    run_service.seed_result(
-        "issue 339 authoritative evidence",
-        acquisition.last_result,
-    )
+    run_service.seed_result(acquisition.last_result)
     policy.overridden_limits = frozenset({"max_generic_page_share"})
 
     resumed_context = _context(planning_attempts=18, candidate_attempts=10)
@@ -732,7 +736,7 @@ def test_planned_soft_override_replays_exact_scope_without_new_search() -> None:
         == policy.calls[0]["selected_candidate_ids"]
     )
     assert resumed_context["extraction_attempt_count"] == 2
-    assert len(resumed_context["raw_ingest_requests"]) == 2
+    assert len(_chosen(policy)) == 2
     assert len(run_service.transitions) == 1
     assert run_service.transitions[0][0][1] == "extracting"
 
@@ -783,7 +787,7 @@ def test_persisted_soft_override_exposes_exact_planned_replay_scope() -> None:
     assert [item.limit_name for item in decision.result.soft_violations] == [
         "max_generic_page_share"
     ]
-    assert service.accepted_pre_extraction_replay(run_id, 0) is None
+    assert service.settled_selection(run_id, 0) is None
 
     service.record_override(
         run_id,
@@ -792,7 +796,7 @@ def test_persisted_soft_override_exposes_exact_planned_replay_scope() -> None:
         reason="issue 339 exact planned replay regression",
         author="test",
     )
-    replay = service.accepted_pre_extraction_replay(run_id, 0)
+    replay = service.settled_selection(run_id, 0)
 
     assert replay is not None
     assert replay["check_id"] == decision.check_id
@@ -989,7 +993,8 @@ def test_planned_stage_uses_persisted_budget_restart_state_and_never_facet_scrap
     assert call["query_text"] == "beta evidence"
     assert call["backend"] == "firecrawl"
     assert call["limit"] == 3
-    assert call["selection_limit"] == 1
+    # One page is left to read, and one already tried may come up first.
+    assert call["selection_limit"] == 1 + 1
     assert call["plan_id"] == plan_id
     assert call["plan_query_id"] == beta_id
 

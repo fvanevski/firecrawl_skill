@@ -31,10 +31,9 @@ their relational `search_responses` columns.
 
 ## Smart planned searches
 
-The smart-search orchestrator resolves only the exact current persisted plan and
-query row. Resolution is by the current plan ID plus exact query text, with a
-hard failure if the persisted plan contains duplicate matching text. There is no
-fuzzy or historical text matching.
+The acquisition stage passes the saved plan's ID and the planned query's ID with
+every planned search. A plan that contains the same search text twice is refused
+before the run starts. Nothing is matched by similar or historical text.
 
 Persisted planned queries use these active states:
 
@@ -151,8 +150,8 @@ Issue #214 regression coverage exercises:
 - deterministic observation of the `running` state at the provider seam;
 - `succeeded`, `empty`, `failed`, and `cancelled` terminal plan-query states;
 - concurrent run cancellation after provider execution and terminal cleanup;
-- the production `ProvenanceResumableResearchOrchestrator` seam for three smart
-  plan queries joined directly to their persisted plan/query rows;
+- a whole run whose planned searches are each joined to the one response they got
+  (`tests/integration/test_whole_runs.py`);
 - bounded advisory-lock contention with no duplicate provider execution;
 - same-run invocation FK and duplicate-attempt constraint rejection;
 - a real pre-0041 migration containing valid, cross-run, ambiguous, malformed,

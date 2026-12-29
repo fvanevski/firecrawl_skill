@@ -158,6 +158,23 @@ def _make_mock_uow():
             _update_stage(updated)
         return len(records)
 
+    def _close_attempt(run_id, stage_name, *, expected_attempt, error):
+        record = _get_stage(run_id, stage_name)
+        if record["attempts"] != expected_attempt:
+            return None
+        if record["stage_status"] == "completed":
+            return None
+        _update_stage(
+            {
+                **record,
+                "stage_status": "failed",
+                "error": error,
+                "attempts": expected_attempt + 1,
+            }
+        )
+        return expected_attempt + 1
+
+    mock_uow.synthesis_stages.close_attempt = _close_attempt
     mock_uow.synthesis_stages.get_synthesis_stage = _get_stage
     mock_uow.synthesis_stages.insert_synthesis_stage = _insert_stage
     mock_uow.synthesis_stages.update_synthesis_stage = _update_stage
@@ -678,7 +695,7 @@ def test_run_synthesis_resume_retries_failed():
             validation_result,
         ],
     ):
-        summary = service.resume_failed_synthesis(
+        summary = service.run_synthesis(
             run_id=run_id,
             packet_revision=2,
             model_name="test-model",
@@ -1119,6 +1136,45 @@ def test_binding_claim_contention_preserves_running_winner():
     record = mock_uow.synthesis_stages.get_synthesis_stage(run_id, "binding")
     assert record["stage_status"] == "running"
     assert record["attempts"] == 1
+
+
+def test_a_late_binding_answer_cannot_undo_the_next_process():
+    service, _, _, mock_uow = _make_service()
+    run_id = UUID(_VALID_PACKET["run_id"])
+    packet = deepcopy(_VALID_PACKET)
+    packet["claim_evidence_bindings"] = []
+    packet["claims"][0]["semantic_status"] = "unassessed"
+    packet["_packet_revision"] = 1
+    with service.semantic.uow_factory() as uow:
+        service._init_stages(uow, run_id, 1, "test-model", "synthesis-v1", 1)
+
+    def _answer_late(**_kwargs):
+        with service.semantic.uow_factory() as uow:
+            uow.synthesis_stages.close_attempt(
+                run_id, "binding", expected_attempt=1, error="interrupted"
+            )
+            record = uow.synthesis_stages.get_synthesis_stage(run_id, "binding")
+            service._update_stage(uow, record, status="running")
+        raise ValueError("semantic call was already finalized differently")
+
+    service._binding_service = MagicMock()
+    service._binding_service.evaluate_claims.side_effect = _answer_late
+
+    with (
+        patch.object(service, "_check_cache", return_value=None),
+        pytest.raises(ReportServiceError, match="already finalized"),
+    ):
+        service._run_binding_stage(
+            uow_factory=service.semantic.uow_factory,
+            run_id=run_id,
+            packet=packet,
+            model_name="test-model",
+            prompt_version="synthesis-v1",
+            allow_commercial_fallback=False,
+        )
+
+    record = mock_uow.synthesis_stages.get_synthesis_stage(run_id, "binding")
+    assert (record["stage_status"], record["attempts"]) == ("running", 2)
 
 
 def test_binding_packet_restart_contention_preserves_new_packet_winner():
@@ -1702,32 +1758,6 @@ def test_draft_stage_handles_missing_outline_artifact():
     assert summary["stages"]["draft"]["status"] == "completed"
 
 
-def test_resume_failed_synthesis_logs_delegation():
-    """resume_failed_synthesis should log and delegate to run_synthesis."""
-    service, _, _, _ = _make_service()
-    run_id = UUID(_VALID_PACKET["run_id"])
-
-    with (
-        patch.object(
-            service, "run_synthesis", return_value={"overall_status": "completed"}
-        ) as mock_run,
-        patch("logging.Logger.info") as mock_info,
-    ):
-        service.resume_failed_synthesis(
-            run_id=run_id,
-            packet_revision=1,
-            model_name="test-model",
-        )
-
-    mock_run.assert_called_once()
-    mock_info.assert_called_once()
-    # call_args is ((args), {kwargs}).
-    # logger.info("resume ... %s (rev %d); ...", run_id, packet_revision)
-    # args[0] = format string, args[1] = run_id (UUID), args[2] = packet_revision (int)
-    assert isinstance(mock_info.call_args[0][2], int)
-    assert mock_info.call_args[0][2] == 1
-
-
 # ---------------------------------------------------------------------------
 # Local endpoint outage and stale-packet-revision tests
 # ---------------------------------------------------------------------------
@@ -1861,7 +1891,7 @@ def test_run_synthesis_outage_marks_failed_and_resume_succeeds():
             validation_result,
         ],
     ):
-        summary = service.resume_failed_synthesis(
+        summary = service.run_synthesis(
             run_id=run_id,
             packet_revision=2,
             model_name="test-model",

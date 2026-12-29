@@ -13,6 +13,7 @@ from .coverage_seed_service import CompleteCoverageService
 from .evidence_preparation_service import EvidencePreparationError
 from .read_models import ExtractedAssetRecord
 from .reporting.construction import LocalSynthesisService, ReportServiceError
+from .run_hold import hold_run
 from .temporal_coverage import TemporalCoverageUnsatisfied
 
 
@@ -126,16 +127,25 @@ class CuratedSynthesisService:
         self.uow_factory = run_service.uow_factory
 
     def synthesize(self, external_run_id: str) -> dict[str, Any]:
+        run_id = self._status(external_run_id).id
+        with hold_run(self.run_service, self.config.database_url, run_id) as hold:
+            if hold is None:
+                raise CuratedSynthesisError(
+                    f"another process is already working on run {external_run_id}"
+                )
+            return self._synthesize(external_run_id)
+
+    def _synthesize(self, external_run_id: str) -> dict[str, Any]:
         status = self._status(external_run_id)
         if status.state == "indexing":
             raise CuratedSynthesisError(
-                f"run {external_run_id} is still indexing; run 'frun resume "
-                f"{external_run_id}' before synthesis"
+                f"run {external_run_id} has no locked evidence; run 'frun "
+                f"seal-acquisition {external_run_id}' before synthesis"
             )
         if status.state not in self._ALLOWED_STATES:
             raise CuratedSynthesisError(
                 f"run {external_run_id} cannot synthesize from {status.state}; "
-                "seal acquisition and complete indexing first"
+                "seal acquisition first"
             )
 
         readiness = self._preflight_semantic(status)

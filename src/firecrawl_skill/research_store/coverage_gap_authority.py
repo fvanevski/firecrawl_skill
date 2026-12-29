@@ -40,6 +40,14 @@ COVERAGE_GAP_AUTHORITIES: dict[str, CoverageGapAuthority] = {
 }
 
 
+EVIDENCE_PREPARED_EVENT = "evidence.prepared"
+# Any of these says how preparing one round's evidence ended.
+EVIDENCE_OUTCOME_EVENTS = (
+    EVIDENCE_PREPARED_EVENT,
+    *(contract.gap_event for contract in COVERAGE_GAP_AUTHORITIES.values()),
+)
+
+
 class CoverageGapAuthorityError(ValueError):
     """Persisted coverage-gap authority is unsupported or malformed."""
 
@@ -108,6 +116,8 @@ def active_coverage_gap(
 
 __all__ = [
     "COVERAGE_GAP_AUTHORITIES",
+    "EVIDENCE_OUTCOME_EVENTS",
+    "EVIDENCE_PREPARED_EVENT",
     "CoverageGapAuthority",
     "CoverageGapAuthorityError",
     "active_coverage_gap",

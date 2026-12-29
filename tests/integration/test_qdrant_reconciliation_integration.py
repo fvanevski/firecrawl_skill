@@ -32,9 +32,6 @@ from firecrawl_skill.research_store.cli import _index_build, _index_reconcile
 from firecrawl_skill.research_store.config import StoreConfig
 from firecrawl_skill.research_store.postgres import connect
 from firecrawl_skill.research_store.reconciliation import reconcile_run
-from firecrawl_skill.research_store.retrieval.projection.index_checkpoint_models import (
-    _membership_digest,
-)
 from firecrawl_skill.research_store.retrieval.projection.qdrant import (
     PAYLOAD_INDEX_SCHEMAS,
     QdrantIndex,
@@ -228,7 +225,9 @@ def _seed_reconciliation_run(tmp_path: Path, *, count: int = 3):
                   AND m.chunk_id=ANY(%s)""",
             (definition_id, list(chunk_ids)),
         )
-        checkpoint_digest = _membership_digest(tuple(sorted(chunk_ids, key=str)))
+        checkpoint_digest = hashlib.sha256(
+            "\n".join(sorted(map(str, chunk_ids))).encode()
+        ).hexdigest()
         cur.execute(
             """INSERT INTO indexing_checkpoints(
                    run_id,lifecycle_revision,fingerprint,entity_ids,
@@ -359,6 +358,23 @@ def test_reconcile_audited_1376_exact_membership(tmp_path):
         assert result["qdrant"]["payload_scan"]["retrieved"] == 1376
         assert result["qdrant"]["payload_scan"]["batches"] >= 6
         assert result["qdrant"]["payload_scan"]["mismatch_count"] == 0
+    finally:
+        _cleanup(seed)
+
+
+def test_reconcile_a_run_that_never_waited_for_the_index(tmp_path):
+    seed = _seed_reconciliation_run(tmp_path, count=3)
+    try:
+        with connect(TEST_DSN) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                "DELETE FROM indexing_checkpoints WHERE id=%s",
+                (seed["checkpoint_id"],),
+            )
+        result = reconcile_run(seed["config"], seed["external_run_id"])
+        assert result["ok"] is True
+        assert result["checkpoint"] is None
+        assert result["asset_membership"]["expected_chunks"] == 3
+        assert result["index_definition"]["id"] == str(seed["definition"]["id"])
     finally:
         _cleanup(seed)
 

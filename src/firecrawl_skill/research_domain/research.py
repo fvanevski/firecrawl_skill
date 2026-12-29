@@ -564,7 +564,7 @@ class TerminalDecisionOutcome(str, Enum):
 
     CANCELLED is reserved for external/operator-triggered termination
     (e.g., manual cancellation via CLI or API) and is not produced by
-    any internal signal condition in TerminalDecisionPolicy.
+    the run itself.
     """
 
     SUFFICIENT = "sufficient"
@@ -576,7 +576,7 @@ class TerminalDecisionOutcome(str, Enum):
 
 @dataclass(frozen=True)
 class TerminalDecision:
-    """Deterministic terminal decision produced by TerminalDecisionPolicy.
+    """How and why a run ended.
 
     This is a pure data contract — it carries no orchestration or
     persistence logic.  The orchestrator is responsible for translating

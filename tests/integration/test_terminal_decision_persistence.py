@@ -27,9 +27,6 @@ from firecrawl_skill.research_store.composition import (
 from firecrawl_skill.research_store.config import StoreConfig
 from firecrawl_skill.research_store.domain import IngestRequest
 from firecrawl_skill.research_store.postgres import connect, migrate
-from firecrawl_skill.research_store.retrieval.projection.index_checkpoint_service import (
-    IndexCheckpointService,
-)
 from firecrawl_skill.research_store.terminal_decision_service import (
     TerminalDecisionError,
     TerminalDecisionService,
@@ -43,7 +40,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def checkpoint_config(tmp_path: Path) -> StoreConfig:
+def store_config(tmp_path: Path) -> StoreConfig:
     migrate(TEST_DSN)
     return replace(
         StoreConfig.from_env(),
@@ -259,8 +256,8 @@ def test_v39_backfills_only_preexisting_decisions_and_removes_legacy_defaults(
         assert cursor.fetchall() == [("reason_code", None), ("state_census", None)]
 
 
-def test_orphan_terminal_decision_cannot_commit(checkpoint_config: StoreConfig):
-    _runs, status = _seed_planning_run(checkpoint_config)
+def test_orphan_terminal_decision_cannot_commit(store_config: StoreConfig):
+    _runs, status = _seed_planning_run(store_config)
     key = f"review-orphan:{status.id}"
 
     with (
@@ -282,9 +279,9 @@ def test_orphan_terminal_decision_cannot_commit(checkpoint_config: StoreConfig):
 
 
 def test_semantically_mismatched_terminal_command_rolls_back(
-    checkpoint_config: StoreConfig,
+    store_config: StoreConfig,
 ):
-    runs, status = _seed_planning_run(checkpoint_config)
+    runs, status = _seed_planning_run(store_config)
     key = f"review-mismatch:{status.id}"
 
     with (
@@ -327,9 +324,9 @@ def test_semantically_mismatched_terminal_command_rolls_back(
 
 
 def test_guarded_terminal_command_persists_one_atomic_semantic_pair(
-    checkpoint_config: StoreConfig,
+    store_config: StoreConfig,
 ):
-    runs, status = _seed_planning_run(checkpoint_config)
+    runs, status = _seed_planning_run(store_config)
     key = f"review-atomic:{status.id}"
     result = runs.fail(
         status.id,
@@ -373,14 +370,14 @@ def test_guarded_terminal_command_persists_one_atomic_semantic_pair(
 
 
 def test_concurrent_identical_terminal_commands_reuse_one_atomic_pair(
-    checkpoint_config: StoreConfig,
+    store_config: StoreConfig,
 ):
-    _runs, status = _seed_planning_run(checkpoint_config)
+    _runs, status = _seed_planning_run(store_config)
     key = f"review-concurrent-terminal:{status.id}"
     barrier = Barrier(2)
 
     def fail_once(_ordinal: int):
-        service = build_run_service(checkpoint_config)
+        service = build_run_service(store_config)
         barrier.wait(timeout=10)
         return service.fail(
             status.id,
@@ -436,9 +433,9 @@ def test_concurrent_identical_terminal_commands_reuse_one_atomic_pair(
 
 
 def test_standalone_terminal_decision_service_fails_before_writing(
-    checkpoint_config: StoreConfig,
+    store_config: StoreConfig,
 ):
-    runs, status = _seed_planning_run(checkpoint_config)
+    runs, status = _seed_planning_run(store_config)
     key = f"review-standalone:{status.id}"
     decision = TerminalDecision(
         schema_version=TerminalDecision.SCHEMA_VERSION,
@@ -467,72 +464,10 @@ def test_standalone_terminal_decision_service_fails_before_writing(
         assert row[0] == 0
 
 
-def test_public_resume_replays_completed_checkpoint_without_new_transition(
-    checkpoint_config: StoreConfig,
-    monkeypatch,
-    capsys,
-):
-    from resume_index_checkpoint import main as resume_checkpoint_main
-
-    _corpus, runs, status = _seed_indexing_run(checkpoint_config)
-    checkpoints = IndexCheckpointService(
-        runs.uow_factory, max_attempts=checkpoint_config.max_index_attempts
-    )
-    checkpoint = checkpoints.ensure(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        fingerprint=checkpoints.active_fingerprint(status.id),
-        idempotency_key=f"review-checkpoint:{status.id}",
-    )
-    _mark_run_index_complete(status.id)
-    first = checkpoints.finalize(
-        status.id,
-        checkpoint.id,
-        expected_revision=status.lifecycle_revision,
-        idempotency_key=f"index-checkpoint:{checkpoint.id}:finalize",
-        actor_type="wrapper",
-        actor_identifier="integration-test",
-    )
-    assert first.status == "advanced"
-
-    monkeypatch.setenv("DATABASE_URL", TEST_DSN)
-    monkeypatch.setenv("BLOB_ROOT", str(checkpoint_config.blob_root))
-    assert status.external_id is not None
-    for _attempt in range(2):
-        assert resume_checkpoint_main([status.external_id]) == 0
-        payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-        assert payload["status"] == "complete"
-        assert payload["reason"] == "completed_checkpoint_replayed"
-        assert payload["finalization"]["status"] == "reused"
-        assert payload["checkpoint"]["id"] == str(checkpoint.id)
-
-    with connect(TEST_DSN) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            """SELECT count(*) FROM research_run_transitions
-                WHERE run_id=%s AND prior_state='indexing'
-                  AND next_state='coverage_review'""",
-            (status.id,),
-        )
-        row = cursor.fetchone()
-        assert row is not None
-        assert row[0] == 1
-
-
 def test_invalid_wrapper_operation_is_rejected_without_any_mutation(
-    checkpoint_config: StoreConfig,
+    store_config: StoreConfig,
 ):
-    _corpus, runs, status = _seed_indexing_run(checkpoint_config)
-    checkpoints = IndexCheckpointService(
-        runs.uow_factory, max_attempts=checkpoint_config.max_index_attempts
-    )
-    checkpoint = checkpoints.ensure(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        fingerprint=checkpoints.active_fingerprint(status.id),
-        idempotency_key=f"review-wrapper:{status.id}",
-    )
-    _mark_run_index_complete(status.id)
-
+    _corpus, runs, status = _seed_indexing_run(store_config)
     with connect(TEST_DSN) as connection, connection.cursor() as cursor:
         cursor.execute(
             """SELECT
@@ -544,7 +479,7 @@ def test_invalid_wrapper_operation_is_rejected_without_any_mutation(
         assert row is not None
         transition_count, invocation_count = row
 
-    workflow = build_workflow_operation_service(checkpoint_config)
+    workflow = build_workflow_operation_service(store_config)
     with pytest.raises(WorkflowBoundaryError, match="unsupported wrapper operation"):
         assert status.external_id is not None
         workflow.begin_operation(
@@ -564,13 +499,10 @@ def test_invalid_wrapper_operation_is_rejected_without_any_mutation(
         )
 
     current = runs.status(run_id=status.id)
-    reloaded = checkpoints.get_active(status.id)
     assert (current.state, current.lifecycle_revision) == (
         status.state,
         status.lifecycle_revision,
     )
-    assert reloaded is not None
-    assert (reloaded.id, reloaded.status) == (checkpoint.id, "active")
     with connect(TEST_DSN) as connection, connection.cursor() as cursor:
         cursor.execute(
             """SELECT
@@ -579,3 +511,75 @@ def test_invalid_wrapper_operation_is_rejected_without_any_mutation(
             (status.id, status.id),
         )
         assert cursor.fetchone() == (transition_count, invocation_count)
+
+
+def test_terminal_transition_requires_decision_and_public_command_is_atomic(
+    store_config: StoreConfig,
+):
+    runs = build_run_service(store_config)
+    status = runs.create(
+        "terminal decision guard",
+        f"fr_terminal_guard_{uuid4().hex}",
+        execution_mode="autonomous_local",
+    )
+    runs.transition(
+        status.id,
+        "planning",
+        expected_revision=0,
+        idempotency_key=f"terminal:{status.id}:planning",
+        actor_type="integration-test",
+    )
+
+    with (
+        pytest.raises(Exception, match="terminal transition requires"),
+        runs.uow_factory() as uow,
+    ):
+        uow.runs.apply_run_transition(
+            status.id,
+            "failed",
+            1,
+            f"terminal:{status.id}:bypass",
+            "integration-test",
+            "run-state-v1",
+            permitted_prior_states=frozenset({"planning"}),
+            event_type="run.transitioned.failed",
+            reason="attempted decision bypass",
+            outcome="failed",
+            error="attempted decision bypass",
+        )
+
+    result = runs.fail(
+        status.id,
+        expected_revision=1,
+        idempotency_key=f"terminal:{status.id}:guarded",
+        actor_type="integration-test",
+        reason="structured terminal failure",
+        outcome="failed",
+        error="structured terminal failure",
+        completion={
+            "reason_code": "integration_test_failure",
+            "state_census": {
+                "schema_version": "terminal-state-census-v1",
+                "available": True,
+                "counts": {"failed": 1},
+            },
+        },
+    )
+    assert result.next_state == "failed"
+    assert runs.status(run_id=status.id).state == "failed"
+
+    with connect(TEST_DSN) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT count(*),min(reason_code),min(state_census->>'schema_version')
+                 FROM terminal_decisions
+                WHERE run_id=%s AND idempotency_key=%s""",
+            (status.id, f"terminal:{status.id}:guarded"),
+        )
+        row = cursor.fetchone()
+        assert row is not None
+        count, reason_code, schema_version = row
+        assert (count, reason_code, schema_version) == (
+            1,
+            "integration_test_failure",
+            "terminal-state-census-v1",
+        )

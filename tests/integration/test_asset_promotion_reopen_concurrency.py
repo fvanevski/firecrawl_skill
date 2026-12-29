@@ -22,9 +22,6 @@ from firecrawl_skill.research_store.asset_promotion_service import (
 )
 from firecrawl_skill.research_store.config import StoreConfig
 from firecrawl_skill.research_store.postgres import connect
-from firecrawl_skill.research_store.retrieval.projection.index_checkpoint_service import (
-    IndexCheckpointService,
-)
 
 pytest_plugins = ("asset_promotion_test_support",)
 
@@ -39,17 +36,10 @@ def test_post_seal_addition_requires_reopen_then_reseal_with_revision_cas(
     promotion_config: StoreConfig,
 ):
     corpus, runs, status, _manifest = _seed_retained_assets(promotion_config)
-    checkpoints = IndexCheckpointService(
-        runs.uow_factory, max_attempts=promotion_config.max_index_attempts
+    promotions = AssetPromotionService(runs.uow_factory)
+    first = promotions.prepare_for_indexing(
+        status.id, lifecycle_revision=status.lifecycle_revision
     )
-    checkpoint = checkpoints.ensure(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        fingerprint=checkpoints.active_fingerprint(status.id),
-        idempotency_key=f"promotion:{status.id}:checkpoint-1",
-    )
-    first = checkpoints.asset_promotions.get_active_seal(status.id)
-    assert first is not None
 
     late = corpus.ingest_batch(
         f"fc_late_{uuid4().hex}",
@@ -61,7 +51,7 @@ def test_post_seal_addition_requires_reopen_then_reseal_with_revision_cas(
     late_snapshot = UUID(str(late["assets"][0]["snapshot_id"]))
     late_subject = _subject_id_for_snapshot(status.id, late_snapshot)
     _promote(
-        checkpoints.asset_promotions,
+        promotions,
         late_subject,
         "evidence_eligible",
         status.lifecycle_revision,
@@ -71,14 +61,14 @@ def test_post_seal_addition_requires_reopen_then_reseal_with_revision_cas(
         match="reopen it before changing membership",
     ):
         _promote(
-            checkpoints.asset_promotions,
+            promotions,
             late_subject,
             "completion_critical",
             status.lifecycle_revision,
         )
 
     with pytest.raises(Exception, match="lifecycle revision is stale"):
-        checkpoints.asset_promotions.reopen_completion_membership(
+        promotions.reopen_completion_membership(
             status.id,
             expected_lifecycle_revision=status.lifecycle_revision + 1,
             actor_type="integration-test",
@@ -87,7 +77,7 @@ def test_post_seal_addition_requires_reopen_then_reseal_with_revision_cas(
             reason_code="late_asset",
             reason="wrong revision must fail",
         )
-    reopened = checkpoints.asset_promotions.reopen_completion_membership(
+    reopened = promotions.reopen_completion_membership(
         status.id,
         expected_lifecycle_revision=status.lifecycle_revision,
         actor_type="integration-test",
@@ -97,26 +87,18 @@ def test_post_seal_addition_requires_reopen_then_reseal_with_revision_cas(
         reason="explicitly reopen to add a late retained asset",
     )
     assert reopened.status == "reopened"
-    assert checkpoints.get_active(status.id) is None
-    with connect(_test_dsn()) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT status,invalidation_reason FROM indexing_checkpoints WHERE id=%s",
-            (checkpoint.id,),
-        )
-        assert cursor.fetchone() == ("invalidated", "asset_membership_reopened")
-
-    checkpoints.asset_promotions.candidate_policy_service.evaluate_completion_admission(
+    promotions.candidate_policy_service.evaluate_completion_admission(
         status.id,
         status.lifecycle_revision,
-        checkpoints.asset_promotions.candidate_budget,
+        promotions.candidate_budget,
     )
     _promote(
-        checkpoints.asset_promotions,
+        promotions,
         late_subject,
         "completion_critical",
         status.lifecycle_revision,
     )
-    second = checkpoints.asset_promotions.seal_completion_membership(
+    second = promotions.seal_completion_membership(
         status.id,
         lifecycle_revision=status.lifecycle_revision,
         actor_type="integration-test",
@@ -128,15 +110,6 @@ def test_post_seal_addition_requires_reopen_then_reseal_with_revision_cas(
     assert second.seal_revision == first.seal_revision + 1
     assert second.membership_sha256 != first.membership_sha256
     assert second.expected_asset_count == first.expected_asset_count + 1
-
-    replacement = checkpoints.ensure(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        fingerprint=checkpoints.active_fingerprint(status.id),
-        idempotency_key=f"promotion:{status.id}:checkpoint-1",
-    )
-    assert replacement.id != checkpoint.id
-    assert replacement.entity_ids == second.chunk_ids
 
 
 class _InterruptAfterOneStep(AssetPromotionService):

@@ -165,8 +165,6 @@ class ContextKeys:
     EXTRACTION_SUCCESS_COUNT = "extraction_success_count"
 
     # Indexing stage output
-    INDEX_BUILD_ID = "index_build_id"
-    INDEX_FINGERPRINT = "index_fingerprint"
 
     # Coverage stage output
     COVERAGE_LEDGER = "coverage_ledger"
@@ -191,7 +189,6 @@ class ContextKeys:
     REPORT_ID = "report_id"
 
     # Diagnostics
-    WALL_CLOCK_START = "wall_clock_start"
     DURATION_MS = "duration_ms"
     WAVE_COUNT = "wave_count"
 
@@ -220,7 +217,6 @@ _DECISION_TO_STATE: dict[str, str] = {
 def _coverage_decision(
     overall_status: str,
     budget_exhausted: bool = False,
-    no_progress: bool = False,
 ) -> tuple[str, str]:
     """Determine the next action based on coverage status.
 
@@ -231,8 +227,6 @@ def _coverage_decision(
         (``STRATEGY_DECISION_PARTIAL``, ...) |
         (``STRATEGY_DECISION_FAIL``, ...)
     """
-    if no_progress:
-        return (STRATEGY_DECISION_FAIL, "no_progress")
 
     if budget_exhausted:
         if overall_status == "sufficient":

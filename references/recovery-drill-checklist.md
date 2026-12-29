@@ -80,10 +80,10 @@ The drill is invalid if it activates without proving all PostgreSQL manifests/jo
 | 5 | Repeat identical input and identity | same idempotency key and invocation ID | [ ] |
 | 6 | Verify replay | no duplicate Firecrawl invocation; same authoritative IDs | [ ] |
 | 7 | Drain all jobs | `drain_index_jobs.py --batch-size 64` | [ ] |
-| 8 | Verify completion boundary | `run-status` shows no unfinished/dead run-scoped indexing | [ ] |
+| 8 | Verify completion boundary | `integrity` reports `index_membership_complete` | [ ] |
 | 9 | Finish | `frun finish`, then `frun status` | [ ] |
 
-Repeat with a failed preflight and prove the Firecrawl invocation count remains zero. Also prove that attempting a second acquisition or `frun finish` before step 7 fails closed.
+Repeat with a failed preflight and prove the Firecrawl invocation count remains zero.
 
 ## Drill 4: Endpoint Failure
 

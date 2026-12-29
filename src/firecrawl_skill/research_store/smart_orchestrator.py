@@ -17,17 +17,13 @@ from uuid import UUID
 from firecrawl_skill.research_domain import load_model, serialize_model
 from firecrawl_skill.research_domain.models import ResearchSpec, SearchPlan
 
-from .checkpoint_orchestrator import CheckpointResearchOrchestrator
 from .orchestration.resume_support import (
     NETWORK_ENTRY_STATES,
     PLANNING_STATES,
     TERMINAL_STATES,
     SmartResumeError,
-    coverage_context,
-    replay_extraction_inputs,
 )
-from .orchestrator import OrchestratorResult
-from .read_models import ExtractedAssetRecord
+from .orchestrator import OrchestratorResult, ResearchOrchestrator
 from .smart_result import SmartOrchestratorResult
 
 logger = logging.getLogger(__name__)
@@ -176,11 +172,6 @@ def persist_planning_bundle(
     )
 
 
-def _coverage_context(orchestrator: Any, run_id: UUID) -> dict[str, Any]:
-    """Compatibility wrapper over the canonical coverage reconstruction helper."""
-    return coverage_context(orchestrator, run_id)
-
-
 def _reader_for(orchestrator: Any):
     from .resume_state_repository import PostgresResumeStateReader
 
@@ -201,43 +192,8 @@ def with_attempt_census(
     return SmartOrchestratorResult.from_result(result, census)
 
 
-def _authorized_queries(orchestrator: Any, run_id: UUID) -> list[dict[str, Any]]:
-    return _reader_for(orchestrator).authorized_queries(run_id)
-
-
-def _completed_candidates(orchestrator: Any, run_id: UUID) -> set[str]:
-    return _reader_for(orchestrator).completed_candidates(run_id)
-
-
-def _replay_extraction_inputs(
-    orchestrator: Any,
-    run_id: UUID,
-    context: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Compatibility wrapper over the canonical resume reconstruction helper."""
-    return replay_extraction_inputs(
-        orchestrator,
-        run_id,
-        context,
-        completed_candidates=_completed_candidates(orchestrator, run_id),
-    )
-
-
-def _assets(orchestrator: Any, run_id: UUID) -> list[ExtractedAssetRecord]:
-    return _reader_for(orchestrator).assets(run_id)
-
-
-def _packet_revision(orchestrator: Any, run_id: UUID) -> int:
-    return _reader_for(orchestrator).packet_revision(run_id)
-
-
-class ResumableResearchOrchestrator(CheckpointResearchOrchestrator):
-    """Compatibility facade for the canonical resume use case.
-
-    Checkpoint semantics are explicit in the inheritance hierarchy rather than
-    arising from package-import rebinding. Production acquisition/extraction
-    classes are still supplied by the production composition/builder boundary.
-    """
+class ResumableResearchOrchestrator(ResearchOrchestrator):
+    """Drives every run, new or interrupted, from its saved state."""
 
     def _refresh(self, run_id: UUID) -> tuple[str, int]:
         status = self.run_service.status(run_id=run_id)
@@ -267,9 +223,19 @@ class ResumableResearchOrchestrator(CheckpointResearchOrchestrator):
         max_adaptive_cycles: int | None = None,
         context: dict[str, Any] | None = None,
     ) -> OrchestratorResult:
-        """Resume orchestration from persisted state through the canonical use case."""
+        """Carry a run on from its saved state, whether it is new or interrupted."""
         from .orchestration.commands import RunResearchCommand
         from .orchestration.resume import run_resume
+
+        if not (context or {}).get("search_plan_id"):
+            raise SmartResumeError("a run needs the ID of its saved search plan")
+        planned = [
+            text
+            for item in search_plan.get("queries", [])
+            if (text := str(item.get("query") or "").strip())
+        ]
+        if len(planned) != len(set(planned)):
+            raise SmartResumeError("the search plan contains the same search twice")
 
         command = RunResearchCommand(
             run_id=run_id,

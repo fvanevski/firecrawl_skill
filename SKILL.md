@@ -33,7 +33,7 @@ Do not reconstruct lifecycle commands, internal PostgreSQL UUIDs, revisions, Res
 
 Treat `schema_version`, `disposition`, and the associated typed fields as machine authority. Free-text diagnostics are explanatory only.
 
-- `continue_automatic`: continue the same public run with `fresearch continue`.
+- `continue_automatic`: continue the same public run with `fresearch continue`. If `action_kind` is `wait`, another process is already working on the run: check `fresearch status` later instead of starting another continue.
 - `operator_action_required`: obtain the requested human decision using the returned public `oa_<uuid>` action.
 - `terminal_completed`: objective is authoritatively satisfied.
 - `terminal_partial`: terminal, but `objective_satisfied=false`; report limitations rather than treating exit status as success.

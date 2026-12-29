@@ -63,10 +63,10 @@ members it is derived from the exact linked `extraction_attempts.exit_status`.
 This allows an ingestion row to remain `failed` while the outcome summary
 truthfully distinguishes `failed` from `cancelled` extraction outcomes.
 
-Bounded extraction waves retain terminal preflight attempts as exact batch
-members. A failed or cancelled preflight attempt therefore contributes to
-batch timing, outcome IDs, cancellation counts, and failure-class membership
-rather than disappearing before the corpus manifest is built.
+In a normal run each page is its own batch, saved in one transaction with its
+extraction attempt and coverage events. A page that failed or was cancelled before
+its text was stored still gets a batch with one failed member, so its timing,
+outcome ID and failure class are kept.
 
 ## Canonical reads and rolling compatibility
 

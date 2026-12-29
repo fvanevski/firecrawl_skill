@@ -1,7 +1,7 @@
 """PostgreSQL-authoritative reconciliation of Qdrant projections.
 
 Run reconciliation is read-only by default and is anchored to the persisted
-completed indexing checkpoint plus its asset-membership seal.
+evidence lock. Runs from before that lock use their completed indexing checkpoint.
 """
 
 from __future__ import annotations

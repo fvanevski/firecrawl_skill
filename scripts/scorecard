@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Ask the scorecard questions with the real web and models.
+
+    scripts/scorecard                    every question
+    scripts/scorecard redis saturn       only these
+
+Everything is stored in throwaway databases, never the live ones. Firecrawl and
+model settings come from .env unless they are already set. "look" means that a
+person has to compare the answer with an official source.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+LANES = 2
+QUESTION_SECONDS = 600
+
+
+def free_port() -> str:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        return str(server.getsockname()[1])
+
+
+def judge(question: dict, result: dict, answer: str) -> str:
+    settled = result.get("objective_satisfied") is True
+    if question.get("unanswerable"):
+        ended = result.get("lifecycle_state") == "partial"
+        return "wrong" if settled else "right" if ended else "failed"
+    if not settled:
+        return "partial" if result.get("lifecycle_state") == "partial" else "failed"
+    if "expect" not in question:
+        return "look"
+    found = all(re.search(p, answer, re.IGNORECASE) for p in question["expect"])
+    return "right" if found else "wrong"
+
+
+def main() -> int:
+    questions = json.loads((REPO / "tests/scorecard.json").read_text())
+    wanted = set(sys.argv[1:])
+    if unknown := wanted - {q["id"] for q in questions}:
+        sys.exit(f"unknown questions: {', '.join(sorted(unknown))}")
+    questions = [q for q in questions if not wanted or q["id"] in wanted]
+
+    out = Path(tempfile.mkdtemp(prefix="scorecard-"))
+    (out / "blobs").mkdir()
+    name = f"scorecard_{os.getpid()}"
+    services = [str(REPO / "scripts/disposable-test-services"), "--namespace", name]
+    try:
+        ports = ["--pg-port", free_port(), "--qdrant-port", free_port()]
+        started = subprocess.run(
+            [*services, *ports, "up"], check=True, stdout=subprocess.PIPE, text=True
+        )
+        made = dict(
+            word.split("=", 1)
+            for word in shlex.split(started.stdout.replace(";", " "))
+            if "=" in word
+        )
+        # research-env keeps values that are already set, so these win over .env.
+        env = {
+            **os.environ,
+            "DATABASE_URL": made["RESEARCH_STORE_TEST_DATABASE_URL"],
+            "QDRANT_URL": made["QDRANT_URL"],
+            "QDRANT_API_KEY": made.get("QDRANT_API_KEY", ""),
+            "VALKEY_URL": "redis://127.0.0.1:1/0",
+            "BLOB_ROOT": str(out / "blobs"),
+            "RESEARCH_POSTGRES_DIR": "/nonexistent",
+            "RESEARCH_QDRANT_DIR": "/nonexistent",
+            "RESEARCH_VALKEY_DIR": "/nonexistent",
+        }
+        for step in (["migrate"], ["index-build", "--current-config", "--all"]):
+            subprocess.run(
+                [str(REPO / "scripts/research-db"), *step],
+                env=env,
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+
+        def ask(question: dict) -> tuple[str, str, int]:
+            begun = time.monotonic()
+            try:
+                done = subprocess.run(
+                    [str(REPO / "scripts/fresearch"), "run", question["ask"]],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=QUESTION_SECONDS,
+                    check=False,
+                )
+                (out / f"{question['id']}.json").write_text(done.stdout)
+                (out / f"{question['id']}.err").write_text(done.stderr)
+                result = json.loads(done.stdout)
+            except subprocess.TimeoutExpired:
+                result = {"diagnostics": ["took too long"]}
+            except json.JSONDecodeError:
+                result = {"diagnostics": ["no result was printed"]}
+            ready = (result.get("handoff") or {}).get("citation_ready") or {}
+            answer = " ".join(claim["statement"] for claim in ready.get("claims", []))
+            verdict = judge(question, result, answer)
+            text = answer or "; ".join(result.get("diagnostics") or ["no answer"])
+            return verdict, text, round(time.monotonic() - begun)
+
+        with ThreadPoolExecutor(LANES) as lanes:
+            rows = list(lanes.map(ask, questions))
+    finally:
+        subprocess.run([*services, "down"], check=False, stdout=subprocess.DEVNULL)
+
+    for question, (verdict, text, seconds) in zip(questions, rows, strict=True):
+        print(f"{verdict:8} {seconds:4}s {question['id']:14} {text[:200]}")
+        if verdict == "look":
+            print(f"{'':28} check: {question['check']}")
+    verdicts = [row[0] for row in rows]
+    print({verdict: verdicts.count(verdict) for verdict in sorted(set(verdicts))})
+    print(f"full results: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

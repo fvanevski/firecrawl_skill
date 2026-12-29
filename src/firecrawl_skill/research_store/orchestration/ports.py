@@ -13,6 +13,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from ..read_models import ExtractedAssetRecord
+from ..selected_pages import PagesToRead
 
 
 @dataclass(frozen=True)
@@ -35,8 +36,12 @@ class ResumeStatePort(Protocol):
         """Return the list of authorized search queries for this run."""
         ...
 
-    def completed_candidates(self, run_id: UUID) -> set[str]:
-        """Return candidate IDs that already have completed extraction."""
+    def pages_to_read(self, run_id: UUID) -> PagesToRead:
+        """Return the pages this round chose and has not read yet."""
+        ...
+
+    def evidence_is_due(self, run_id: UUID) -> bool:
+        """Return whether the newest evidence lock still needs its evidence."""
         ...
 
     def assets(self, run_id: UUID) -> list[ExtractedAssetRecord]:
