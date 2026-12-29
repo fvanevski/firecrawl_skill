@@ -837,6 +837,56 @@ def test_status_blocks_completed_semantic_attempt_without_stage_checkpoint() -> 
     )
 
 
+@pytest.mark.parametrize(("rejected_drafts", "blocked"), [(4, False), (5, True)])
+def test_status_reports_why_the_citation_check_keeps_rejecting_the_report(
+    rejected_drafts: int, blocked: bool
+) -> None:
+    status = _status("synthesizing", 5)
+    repository = _Issue389StageRepository()
+    repository.record.update(
+        {
+            "stage_name": "citation_pass",
+            "stage_status": "failed",
+            "attempts": 4,
+            "evidence_packet_revision": 7,
+        }
+    )
+    checks = [
+        {
+            "draft_revision": draft,
+            "validation_results": [
+                {
+                    "section_id": "history",
+                    "claim_id": "c1",
+                    "status": "entailment_mismatch",
+                    "issue": f"Draft {draft} invents a date.",
+                }
+            ],
+        }
+        # The first draft was checked twice; that is still one rejected draft.
+        for draft in (1, *range(1, rejected_drafts + 1))
+    ]
+    setattr(
+        repository,
+        "list_rejected_citation_checks",
+        lambda _run_id, revision: checks if revision == 7 else [],
+    )
+    controller: Any = object.__new__(ResearchWorkflowController)
+    controller.run_service = SimpleNamespace(
+        uow_factory=_Issue389StageUowFactory(repository)
+    )
+
+    blocker = controller._synthesis_recoverability_blocker(status)
+
+    if blocked:
+        assert blocker == (
+            "the citation check rejected 5 drafts of the report; "
+            "last objections: history: Draft 5 invents a date."
+        )
+    else:
+        assert blocker is None
+
+
 def test_status_blocks_running_semantic_attempt_without_stage_checkpoint() -> None:
     status = _status("synthesizing", 5)
     repository = _Issue389StageRepository()

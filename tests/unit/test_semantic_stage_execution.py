@@ -395,6 +395,32 @@ def _guard_with_captured_commit():
     return service, captured
 
 
+def test_local_model_objections_reach_the_caller(monkeypatch):
+    run_id = uuid4()
+    objection = {"status": "entailment_mismatch", "issue": "Invented date."}
+    monkeypatch.setattr(
+        model_gateway,
+        "call_structured",
+        lambda **_kwargs: StructuredResult({"validation_results": [objection]}, {}, ()),
+    )
+
+    result = call_authorized_structured(
+        semantic_service=_SemanticRecorder(),
+        semantic_context={"run_id": str(run_id), "stage": "citation_pass"},
+        deterministic_fixture=_citation_fixture(run_id),
+        actor_identifier="test",
+        provider="local",
+        schema=_citation_schema(),
+        system_prompt="check",
+        user_prompt="{}",
+    )
+
+    assert result.error is not None
+    assert result.provenance["rejected_citations"] == [
+        {"section_id": "section-1", "claim_id": "claim-1", "issue": "Invented date."}
+    ]
+
+
 def test_terminal_stage_completion_hydrates_authoritative_provenance(monkeypatch):
     service, captured = _guard_with_captured_commit()
     calls = []

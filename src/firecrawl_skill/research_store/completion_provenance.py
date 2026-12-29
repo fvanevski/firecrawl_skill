@@ -998,6 +998,28 @@ def resolve_completion_assertions(
     return provenance
 
 
+# How many versions of a report the citation check may reject before a person
+# has to look at it.
+MAX_SYNTHESIS_DRAFTS = 5
+
+_CITATION_REJECTIONS = frozenset({"invented", "unsupported", "entailment_mismatch"})
+
+
+def rejected_citations(citation_payload: Any) -> list[dict[str, str]]:
+    """Return the checker's objections to a draft; empty if it raised none."""
+    if not isinstance(citation_payload, dict):
+        return []
+    return [
+        {
+            "section_id": str(result.get("section_id") or ""),
+            "claim_id": str(result.get("claim_id") or ""),
+            "issue": str(result.get("issue") or result["status"]),
+        }
+        for result in citation_payload.get("validation_results") or ()
+        if isinstance(result, dict) and result.get("status") in _CITATION_REJECTIONS
+    ]
+
+
 def validate_citation_artifact(
     citation_payload: dict[str, Any],
     draft_citations: set[tuple[str, str, tuple[str, ...]]],
@@ -1054,11 +1076,13 @@ def validate_citation_artifact(
 
 
 __all__ = [
+    "MAX_SYNTHESIS_DRAFTS",
     "CompletionProvenance",
     "CompletionProvenanceError",
     "HostHandoffCompletionProvenance",
     "load_authoritative_completion_provenance",
     "normalize_sha256",
+    "rejected_citations",
     "resolve_completion_assertions",
     "validate_citation_artifact",
 ]

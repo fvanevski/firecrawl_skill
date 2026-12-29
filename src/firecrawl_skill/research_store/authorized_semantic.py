@@ -11,7 +11,11 @@ from uuid import UUID
 from firecrawl_skill import model_gateway
 from firecrawl_skill.model_gateway import StructuredResult
 
-from .completion_provenance import CompletionProvenanceError, validate_citation_artifact
+from .completion_provenance import (
+    CompletionProvenanceError,
+    rejected_citations,
+    validate_citation_artifact,
+)
 from .execution_policy import ExecutionModeError
 from .semantic_service import (
     LOCAL_QUERY_PLANNER_AUTHORITY,
@@ -233,6 +237,7 @@ def _call_autonomous_citation(
     if result.error:
         return result
 
+    rebound: dict[str, Any] = {}
     try:
         rebound = _bind_citation_verdicts(deterministic_fixture, result.value or {})
         validate_citation_artifact(
@@ -249,6 +254,7 @@ def _call_autonomous_citation(
             {
                 **dict(result.provenance),
                 "citation_identity_binding": "deterministic",
+                "rejected_citations": rejected_citations(rebound),
             },
             result.attempts,
             message,
