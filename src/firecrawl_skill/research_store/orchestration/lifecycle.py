@@ -309,60 +309,53 @@ def run_research(
                 # single PostgreSQL transaction.
                 TERMINAL_STATES = ("completed", "partial", "failed", "cancelled")
                 if current_state not in TERMINAL_STATES:
-                    try:
-                        idempotency_key = f"terminal:{run_id}:r{current_revision}:c{coverage_revision_num}"
-                        if terminal_decision.outcome == TerminalDecisionOutcome.FAILED:
-                            next_state = "failed"
-                        elif terminal_decision.outcome in (
-                            TerminalDecisionOutcome.PARTIAL,
-                            TerminalDecisionOutcome.BLOCKED,
-                        ):
-                            next_state = "partial"
-                        else:
-                            next_state = "completed"
+                    idempotency_key = f"terminal:{run_id}:r{current_revision}:c{coverage_revision_num}"
+                    if terminal_decision.outcome == TerminalDecisionOutcome.FAILED:
+                        next_state = "failed"
+                    elif terminal_decision.outcome in (
+                        TerminalDecisionOutcome.PARTIAL,
+                        TerminalDecisionOutcome.BLOCKED,
+                    ):
+                        next_state = "partial"
+                    else:
+                        next_state = "completed"
 
-                        result = orchestrator.run_service.commit_terminal_decision(
-                            run_id,
-                            decision_id=terminal_decision.decision_id,
-                            run_revision=current_revision,
-                            coverage_revision=coverage_revision_num,
-                            outcome=terminal_decision.outcome.value,
-                            no_progress_signals=tuple(
-                                s.value for s in terminal_decision.no_progress_signals
-                            ),
-                            unresolved_gap=terminal_decision.unresolved_gap,
-                            policy_version=terminal_decision.policy_version,
-                            idempotency_key=idempotency_key,
-                            created_at=terminal_decision.created_at,
-                            next_state=next_state,
-                            expected_revision=current_revision,
-                            actor_type="orchestrator",
-                            actor_identifier="ResearchOrchestrator",
-                            reason=ctx.get(
-                                "_terminal_reason",
-                                "terminal decision policy triggered",
-                            ),
-                        )
-
-                        # Update context after successful atomic commit
-                        ctx["_terminal_signals"] = [
+                    result = orchestrator.run_service.commit_terminal_decision(
+                        run_id,
+                        decision_id=terminal_decision.decision_id,
+                        run_revision=current_revision,
+                        coverage_revision=coverage_revision_num,
+                        outcome=terminal_decision.outcome.value,
+                        no_progress_signals=tuple(
                             s.value for s in terminal_decision.no_progress_signals
-                        ]
-                        ctx["_terminal_outcome"] = terminal_decision.outcome.value
-                        ctx["_terminal_reason"] = (
-                            terminal_decision.unresolved_gap
-                            or ctx.get("_terminal_reason", "")
-                        )
+                        ),
+                        unresolved_gap=terminal_decision.unresolved_gap,
+                        policy_version=terminal_decision.policy_version,
+                        idempotency_key=idempotency_key,
+                        created_at=terminal_decision.created_at,
+                        next_state=next_state,
+                        expected_revision=current_revision,
+                        actor_type="orchestrator",
+                        actor_identifier="ResearchOrchestrator",
+                        reason=ctx.get(
+                            "_terminal_reason",
+                            "terminal decision policy triggered",
+                        ),
+                    )
 
-                        run_status = orchestrator.run_service.status(run_id=run_id)
-                        current_revision = run_status.lifecycle_revision
-                        current_state = run_status.state
-                    except (RunStateError, StaleRunRevisionError) as exc:
-                        logger.warning(
-                            "terminal decision atomic commit failed: %s",
-                            exc,
-                        )
-                        raise
+                    # Update context after successful atomic commit
+                    ctx["_terminal_signals"] = [
+                        s.value for s in terminal_decision.no_progress_signals
+                    ]
+                    ctx["_terminal_outcome"] = terminal_decision.outcome.value
+                    ctx["_terminal_reason"] = (
+                        terminal_decision.unresolved_gap
+                        or ctx.get("_terminal_reason", "")
+                    )
+
+                    run_status = orchestrator.run_service.status(run_id=run_id)
+                    current_revision = run_status.lifecycle_revision
+                    current_state = run_status.state
                 break
 
             # Fix: Update revision dynamically after cycle
@@ -392,7 +385,7 @@ def run_research(
                     reason=ctx.get("_terminal_reason", "budget exhausted"),
                     outcome="partial",
                 )
-            except (RunStateError, StaleRunRevisionError) as exc:
+            except RunStateError as exc:
                 logger.warning("budget exhaustion partial transition failed: %s", exc)
             # Update revision after explicit partial transition
             run_status = orchestrator.run_service.status(run_id=run_id)
@@ -453,6 +446,9 @@ def run_research(
             strategy_decisions=strategy_decisions,
         )
 
+    except StaleRunRevisionError:
+        # Someone else changed the run. That is not a reason to fail it.
+        raise
     except Exception as exc:
         logger.exception("orchestration failed: %s", exc)  # noqa: TRY401
         return orchestrator._failed_result(run_id, str(exc))

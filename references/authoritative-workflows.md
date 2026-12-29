@@ -24,6 +24,21 @@ A terminal partial result remains partial and has `objective_satisfied=false`. P
 
 Passages selected in the retained review stay in play after acquisition: the final evidence step ranks them together with the newly fetched pages. A retained copy is left out when the run fetched the same page again or when a person rejected it.
 
+## One process at a time
+
+`fresearch` holds a run while it works on it (`run_hold.py`). A second `continue`
+waits up to 2 seconds, then changes nothing and returns `continue_automatic` with
+`action_kind` `wait`; `status` says the same.
+
+- **The holder is killed.** The hold is a PostgreSQL session lock, so it ends with the
+  process and the next `continue` takes over at once. If the holder's machine vanished
+  from the network, PostgreSQL drops the hold after about a minute.
+- **The holder loses its database connection.** It can no longer change the run's
+  state, and it also returns `wait`.
+- **Another command changes the run meanwhile**, such as `frun cancel`. The holder stops
+  and returns `blocked`, or the result if the run has ended. It does not mark the run
+  failed.
+
 ## Canonical final delivery
 
 `host_handoff` is the default normal-agent delivery mode:

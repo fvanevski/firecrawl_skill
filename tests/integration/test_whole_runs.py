@@ -85,6 +85,15 @@ class World:
     def wait_until_stopped(self) -> bool:
         return self._reached.wait(REACH_SECONDS)
 
+    def pause_next(self, event: str) -> None:
+        """Let the held request go once another process is held at ``event``."""
+        released = self._release
+        with self._lock:
+            self._reached, self._release = threading.Event(), threading.Event()
+            self._stop_at = (event, self.events[event] + 1)
+        assert self.wait_until_stopped()
+        released.set()
+
     def release(self) -> None:
         self._stop_at = None
         self._release.set()
@@ -93,9 +102,10 @@ class World:
         with self._lock:
             self.events[event] += 1
             held = self._stop_at == (event, self.events[event])
+            reached, release = self._reached, self._release
         if held:
-            self._reached.set()
-            self._release.wait(RUN_SECONDS)
+            reached.set()
+            release.wait(RUN_SECONDS)
 
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
         if self.firecrawl_down:
@@ -583,30 +593,119 @@ def test_a_killed_run_with_an_unreadable_page_can_be_continued(
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
 
 
-@pytest.mark.parametrize("event", ["search", "scrape", "claims"])
-def test_a_second_continue_does_not_harm_the_run(lab: Any, event: str) -> None:
+def _killed_in_search(lab: Any) -> tuple[World, Lab, str]:
     world = _two_questions()
     run = lab(world)
     world.stop_at("search")
-    run_id = run.kill(run.start("run", BOTH))
+    return world, run, run.kill(run.start("run", BOTH))
+
+
+def _assert_told_to_wait(result: dict[str, Any]) -> None:
+    assert result["disposition"] == "continue_automatic", result
+    assert result["action_kind"] == "wait", result
+    assert "another process is already working" in result["diagnostics"][0]
+
+
+@pytest.mark.parametrize("event", ["plan", "search", "scrape", "claims"])
+def test_a_second_continue_leaves_the_run_to_the_first(lab: Any, event: str) -> None:
+    world = _two_questions()
+    run = lab(world)
     world.stop_at(event)
-    first = run.start("continue", run_id)
+    first = run.start("run", BOTH)
     assert world.wait_until_stopped()
-    second = run.run("continue", run_id)
+    run_id = run.sql("SELECT external_run_id FROM research_runs")[0][0]
+    before = dict(world.events)
+    _assert_told_to_wait(run.run("status", run_id))
+    _assert_told_to_wait(run.run("continue", run_id))
+    assert dict(world.events) == before
     world.release()
-    results = [run.finish(first), second]
-    assert "failed" not in [r.get("lifecycle_state") for r in results], results
-    _assert_completed(run.run("result", run_id), world, ANSWER, SECOND_ANSWER)
+    _assert_completed(run.finish(first), world, ANSWER, SECOND_ANSWER)
 
 
 def test_five_continues_at_once_leave_one_good_result(lab: Any) -> None:
-    world = _two_questions()
-    run = lab(world)
+    world, run, run_id = _killed_in_search(lab)
+    world.stop_at("scrape")
+    processes = [run.start("continue", run_id) for _ in range(5)]
+    deadline = time.monotonic() + REACH_SECONDS
+    while sum(p.poll() is None for p in processes) > 1:
+        assert time.monotonic() < deadline, "more than one process kept the run"
+        time.sleep(0.05)
+    world.release()
+    results = [run.finish(p) for p in processes]
+    winner = [r for r in results if r["action_kind"] != "wait"]
+    assert len(winner) == 1, results
+    _assert_completed(winner[0], world, ANSWER, SECOND_ANSWER)
+
+
+def _drop_hold(run: Lab) -> None:
+    dropped = run.sql(
+        "SELECT pg_terminate_backend(pid) FROM pg_locks JOIN pg_database d "
+        "ON d.oid = database WHERE locktype = 'advisory' AND granted "
+        "AND datname = current_database() AND pid IN (SELECT pid FROM "
+        "pg_stat_activity WHERE query LIKE '%research-run:%' AND state = 'idle')"
+    )
+    assert dropped == [(True,)]
+
+
+@pytest.mark.parametrize("second_is_at", ["finished", "claims"])
+def test_a_process_that_lost_its_hold_cannot_harm_the_run(
+    lab: Any, second_is_at: str
+) -> None:
+    world, run, run_id = _killed_in_search(lab)
     world.stop_at("search")
-    run_id = run.kill(run.start("run", BOTH))
-    results = [run.finish(p) for p in [run.start("continue", run_id) for _ in range(5)]]
-    assert "failed" not in [r.get("lifecycle_state") for r in results], results
-    _assert_completed(run.run("result", run_id), world, ANSWER, SECOND_ANSWER)
+    first = run.start("continue", run_id)
+    assert world.wait_until_stopped()
+    _drop_hold(run)
+    if second_is_at == "finished":
+        second = run.finish(run.start("continue", run_id))
+        world.release()
+        loser = run.finish(first)
+    else:
+        process = run.start("continue", run_id)
+        world.pause_next(second_is_at)
+        loser = run.finish(first)
+        _assert_told_to_wait(loser)
+        world.release()
+        second = run.finish(process)
+    assert loser["lifecycle_state"] != "failed", loser
+    _assert_completed(second, world, ANSWER, SECOND_ANSWER)
+
+
+def test_an_outside_change_does_not_fail_the_run(lab: Any) -> None:
+    world, run, run_id = _killed_in_search(lab)
+    world.stop_at("search")
+    process = run.start("continue", run_id)
+    assert world.wait_until_stopped()
+    with connect(run.dsn) as connection:
+        connection.execute(
+            "UPDATE research_runs SET lifecycle_revision = lifecycle_revision + 1"
+        )
+    world.release()
+    result = run.finish(process)
+    assert result["disposition"] == "blocked", result
+    assert "revision" in result["diagnostics"][0], result
+    assert run.sql("SELECT state FROM research_runs") != [("failed",)]
+
+
+def test_a_run_ended_by_someone_else_stays_ended(lab: Any) -> None:
+    world, run, run_id = _killed_in_search(lab)
+    world.stop_at("search")
+    process = run.start("continue", run_id)
+    assert world.wait_until_stopped()
+    ended = subprocess.run(
+        [str(REPO / "scripts/frun"), "cancel", run_id],
+        env=run.env,
+        cwd=REPO,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=RUN_SECONDS,
+    )
+    assert ended.returncode == 0, ended.stdout + ended.stderr
+    world.release()
+    result = run.finish(process)
+    assert result["lifecycle_state"] == "cancelled", result
+    assert run.sql("SELECT state FROM research_runs") == [("cancelled",)]
 
 
 @pytest.mark.parametrize("bad_plans", [1, 3])

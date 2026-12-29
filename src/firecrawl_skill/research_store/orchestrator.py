@@ -49,8 +49,6 @@ from .query_policy import (
 from .read_models import ExtractedAssetRecord, extracted_asset_to_dict
 from .run_service import (
     ResearchRunService,
-    RunStateError,
-    StaleRunRevisionError,
 )
 from .semantic_service import SemanticCallService
 from .stages import (
@@ -169,19 +167,16 @@ class PlanningStage:
                 "planning",
                 f"planning stage requires created/planning state, got {run_state}",
             )
-        try:
-            self.run_service.transition(
-                run_id,
-                "planning",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:planning:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="PlanningStage",
-                triggering_event="run.planning",
-                reason="coverage-led planning",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("planning", str(exc))
+        self.run_service.transition(
+            run_id,
+            "planning",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:planning:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="PlanningStage",
+            triggering_event="run.planning",
+            reason="coverage-led planning",
+        )
         spec = context.get("spec")
         search_plan = context.get("search_plan")
         if spec is None:
@@ -216,19 +211,16 @@ class PlanningStage:
             )
             context[ContextKeys.SPEC_ID] = spec_id
             context[ContextKeys.SPEC_REVISION] = spec_revision
-        try:
-            self.run_service.transition(
-                run_id,
-                "corpus_review",
-                expected_revision=run_revision + 1,
-                idempotency_key=f"stage:planning_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="PlanningStage",
-                triggering_event="run.corpus_review",
-                reason="planning complete, ready for corpus review",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("planning", str(exc))
+        self.run_service.transition(
+            run_id,
+            "corpus_review",
+            expected_revision=run_revision + 1,
+            idempotency_key=f"stage:planning_done:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="PlanningStage",
+            triggering_event="run.corpus_review",
+            reason="planning complete, ready for corpus review",
+        )
         return StageResult.ok(
             "planning",
             "spec and search plan recorded, transitioned to corpus_review",
@@ -325,19 +317,16 @@ class CorpusReviewStage:
             return StageResult.failed(
                 "corpus_review", f"snapshot creation failed: {exc}"
             )
-        try:
-            self.run_service.transition(
-                run_id,
-                "acquiring",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:corpus_review_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="CorpusReviewStage",
-                triggering_event="run.acquiring",
-                reason=f"coverage items created ({len(items)} items, revision 1)",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("corpus_review", str(exc))
+        self.run_service.transition(
+            run_id,
+            "acquiring",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:corpus_review_done:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="CorpusReviewStage",
+            triggering_event="run.acquiring",
+            reason=f"coverage items created ({len(items)} items, revision 1)",
+        )
         return StageResult.ok(
             "corpus_review",
             f"created {len(items)} coverage items, transitioned to acquiring",
@@ -567,19 +556,16 @@ class AcquisitionStage:
         context["extraction_attempt_count"] = extraction_attempt_count
         context["successful_extraction_count"] = successful_extraction_count
         if raw_ingest_requests:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "extracting",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="AcquisitionStage",
-                    triggering_event="run.extracting",
-                    reason=f"acquired {candidate_count} candidates",
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("acquisition", str(exc))
+            self.run_service.transition(
+                run_id,
+                "extracting",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="AcquisitionStage",
+                triggering_event="run.extracting",
+                reason=f"acquired {candidate_count} candidates",
+            )
             return StageResult.ok(
                 "acquisition",
                 f"executed {len(queries)} queries, {candidate_count} candidates",
@@ -589,19 +575,16 @@ class AcquisitionStage:
                     ContextKeys.SUCCESSFUL_URLS: successful_urls,
                 },
             )
-        try:
-            self.run_service.transition(
-                run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="AcquisitionStage",
-                triggering_event="run.coverage_review",
-                reason="no candidates acquired, reviewing coverage",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("acquisition", str(exc))
+        self.run_service.transition(
+            run_id,
+            "coverage_review",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="AcquisitionStage",
+            triggering_event="run.coverage_review",
+            reason="no candidates acquired, reviewing coverage",
+        )
         return StageResult.ok(
             "acquisition",
             f"executed {len(queries)} queries, 0 candidates (empty)",
@@ -786,33 +769,27 @@ class ExtractionStage:
         context[ContextKeys.EXTRACTION_SUCCESS_COUNT] = extraction_success_count
         context[ContextKeys.EXTRACTION_ATTEMPTS] = len(raw_requests)
         if extraction_success_count > 0:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "indexing",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="ExtractionStage",
-                    triggering_event="run.indexing",
-                    reason=f"extraction succeeded for {extraction_success_count} sources",
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("extraction", str(exc))
+            self.run_service.transition(
+                run_id,
+                "indexing",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="ExtractionStage",
+                triggering_event="run.indexing",
+                reason=f"extraction succeeded for {extraction_success_count} sources",
+            )
         else:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "coverage_review",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="ExtractionStage",
-                    triggering_event="run.coverage_review",
-                    reason="no successful extractions, reviewing coverage",
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("extraction", str(exc))
+            self.run_service.transition(
+                run_id,
+                "coverage_review",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="ExtractionStage",
+                triggering_event="run.coverage_review",
+                reason="no successful extractions, reviewing coverage",
+            )
         return StageResult.ok(
             "extraction",
             f"{extraction_success_count} successful extractions",
@@ -857,7 +834,7 @@ class IndexingStage:
         except CandidateBudgetAdmissionBoundaryError:
             # The resume layer turns this into a question for the operator.
             raise
-        except (AssetPromotionError, RunStateError, StaleRunRevisionError) as exc:
+        except AssetPromotionError as exc:
             return StageResult.failed("indexing", f"evidence lock failed: {exc}")
         # Locking may have dropped pages; evidence must use only the locked ones.
         if "extracted_assets" in context:
@@ -1114,29 +1091,26 @@ class CoverageReviewStage:
                 )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):
-            try:
-                if state_name == "failed":
-                    self.run_service.fail(
-                        run_id,
-                        expected_revision=run_revision,
-                        idempotency_key=f"stage:coverage_review:failed:{run_id}:{uuid4()}",
-                        actor_type="orchestrator",
-                        actor_identifier="CoverageReviewStage",
-                        reason=f"coverage {overall_status} -> failed ({reason})",
-                        outcome="failed",
-                    )
-                else:
-                    self.run_service.partial(
-                        run_id,
-                        expected_revision=run_revision,
-                        idempotency_key=f"stage:coverage_review:partial:{run_id}:{uuid4()}",
-                        actor_type="orchestrator",
-                        actor_identifier="CoverageReviewStage",
-                        reason=f"coverage {overall_status} -> partial ({reason})",
-                        outcome="partial",
-                    )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("coverage_review", str(exc))
+            if state_name == "failed":
+                self.run_service.fail(
+                    run_id,
+                    expected_revision=run_revision,
+                    idempotency_key=f"stage:coverage_review:failed:{run_id}:{uuid4()}",
+                    actor_type="orchestrator",
+                    actor_identifier="CoverageReviewStage",
+                    reason=f"coverage {overall_status} -> failed ({reason})",
+                    outcome="failed",
+                )
+            else:
+                self.run_service.partial(
+                    run_id,
+                    expected_revision=run_revision,
+                    idempotency_key=f"stage:coverage_review:partial:{run_id}:{uuid4()}",
+                    actor_type="orchestrator",
+                    actor_identifier="CoverageReviewStage",
+                    reason=f"coverage {overall_status} -> partial ({reason})",
+                    outcome="partial",
+                )
             return StageResult.terminal(
                 "coverage_review",
                 f"coverage {overall_status}, next action: {state_name} ({reason})",
@@ -1154,23 +1128,20 @@ class CoverageReviewStage:
             return StageResult.failed(
                 "coverage_review", "strategy authorization rejected — cannot proceed"
             )
-        try:
-            self.run_service.transition(
-                run_id,
-                state_name,
-                expected_revision=run_revision,
-                idempotency_key=f"stage:coverage_review:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="CoverageReviewStage",
-                triggering_event="run.coverage_review_decision",
-                reason=f"coverage {overall_status} -> {state_name} ({reason})",
-                completion={
-                    "coverage_status": overall_status,
-                    "next_action": state_name,
-                },
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("coverage_review", str(exc))
+        self.run_service.transition(
+            run_id,
+            state_name,
+            expected_revision=run_revision,
+            idempotency_key=f"stage:coverage_review:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="CoverageReviewStage",
+            triggering_event="run.coverage_review_decision",
+            reason=f"coverage {overall_status} -> {state_name} ({reason})",
+            completion={
+                "coverage_status": overall_status,
+                "next_action": state_name,
+            },
+        )
         result = StageResult.ok(
             "coverage_review",
             f"coverage {overall_status}, next action: {state_name} ({reason})",
@@ -1520,19 +1491,16 @@ class SynthesisStage:
                 "synthesis", f"unsupported delivery mode: {delivery_mode}"
             )
         if delivery_mode == "host_handoff":
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "validating",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:host_handoff_ready:{run_id}:{packet_revision}",
-                    actor_type="orchestrator",
-                    actor_identifier="SynthesisStage",
-                    triggering_event="run.validating",
-                    reason="validated evidence packet ready for bounded host handoff",
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("synthesis", str(exc))
+            self.run_service.transition(
+                run_id,
+                "validating",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:host_handoff_ready:{run_id}:{packet_revision}",
+                actor_type="orchestrator",
+                actor_identifier="SynthesisStage",
+                triggering_event="run.validating",
+                reason="validated evidence packet ready for bounded host handoff",
+            )
             return StageResult.ok(
                 "synthesis",
                 "host handoff ready; skipped redundant full-prose synthesis",
@@ -1573,19 +1541,16 @@ class SynthesisStage:
             return StageResult.failed("synthesis", str(exc))
         overall_status = summary.get("overall_status", "failed")
         if overall_status == "completed":
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "validating",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:synthesis_done:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="SynthesisStage",
-                    triggering_event="run.validating",
-                    reason="synthesis complete, entering validation",
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("synthesis", str(exc))
+            self.run_service.transition(
+                run_id,
+                "validating",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:synthesis_done:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="SynthesisStage",
+                triggering_event="run.validating",
+                reason="synthesis complete, entering validation",
+            )
             return StageResult.ok(
                 "synthesis",
                 "synthesis complete, transitioned to validating",
@@ -1633,39 +1598,36 @@ class TerminalStage:
                 f"terminal stage requires validating/partial/failed state, got {run_state}",
             )
         if run_state == "validating":
-            try:
-                if outcome == "completed":
-                    self.run_service.complete(
-                        run_id,
-                        expected_revision=run_revision,
-                        idempotency_key=f"terminal:completed:{run_id}:{uuid4()}",
-                        actor_type="orchestrator",
-                        actor_identifier="TerminalStage",
-                        reason=context.get("_terminal_reason", "sufficient coverage"),
-                        outcome="completed",
-                    )
-                elif outcome == "partial":
-                    self.run_service.partial(
-                        run_id,
-                        expected_revision=run_revision,
-                        idempotency_key=f"terminal:partial:{run_id}:{uuid4()}",
-                        actor_type="orchestrator",
-                        actor_identifier="TerminalStage",
-                        reason=context.get("_terminal_reason", "partial coverage"),
-                        outcome="partial",
-                    )
-                else:
-                    self.run_service.fail(
-                        run_id,
-                        expected_revision=run_revision,
-                        idempotency_key=f"terminal:failed:{run_id}:{uuid4()}",
-                        actor_type="orchestrator",
-                        actor_identifier="TerminalStage",
-                        reason=context.get("_terminal_reason", "research failed"),
-                        outcome="failed",
-                    )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("terminal", str(exc))
+            if outcome == "completed":
+                self.run_service.complete(
+                    run_id,
+                    expected_revision=run_revision,
+                    idempotency_key=f"terminal:completed:{run_id}:{uuid4()}",
+                    actor_type="orchestrator",
+                    actor_identifier="TerminalStage",
+                    reason=context.get("_terminal_reason", "sufficient coverage"),
+                    outcome="completed",
+                )
+            elif outcome == "partial":
+                self.run_service.partial(
+                    run_id,
+                    expected_revision=run_revision,
+                    idempotency_key=f"terminal:partial:{run_id}:{uuid4()}",
+                    actor_type="orchestrator",
+                    actor_identifier="TerminalStage",
+                    reason=context.get("_terminal_reason", "partial coverage"),
+                    outcome="partial",
+                )
+            else:
+                self.run_service.fail(
+                    run_id,
+                    expected_revision=run_revision,
+                    idempotency_key=f"terminal:failed:{run_id}:{uuid4()}",
+                    actor_type="orchestrator",
+                    actor_identifier="TerminalStage",
+                    reason=context.get("_terminal_reason", "research failed"),
+                    outcome="failed",
+                )
         return StageResult.terminal(
             "terminal",
             f"run ended in {run_state} state",

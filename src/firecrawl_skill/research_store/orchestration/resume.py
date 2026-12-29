@@ -649,6 +649,9 @@ def run_resume(
     except CandidateBudgetHardRejected as exc:
         logger.error("smart-run candidate budget rejected: %s", exc)
         return orchestrator._failed_result(run_id, str(exc))
-    except (RunStateError, StaleRunRevisionError, SmartResumeError) as exc:
+    except StaleRunRevisionError:
+        # Someone else changed the run. That is not a reason to fail it.
+        raise
+    except (RunStateError, SmartResumeError) as exc:
         logger.error("smart-run resume failed: %s", exc)
         return orchestrator._failed_result(run_id, str(exc))

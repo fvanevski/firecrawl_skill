@@ -36,7 +36,6 @@ from .provider_preflight import (
     redact_error_text,
     validate_candidate_url,
 )
-from .run_service import RunStateError, StaleRunRevisionError
 from .stages import ContextKeys, StageResult
 
 logger = logging.getLogger(__name__)
@@ -430,21 +429,18 @@ class BoundedAcquisitionStage(AcquisitionStage):
         context["extraction_attempt_count"] = extraction_attempt_count
 
         if raw_ingest_requests:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "extracting",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="BoundedAcquisitionStage",
-                    triggering_event="run.extracting",
-                    reason=(
-                        f"acquired {candidate_count} candidates for bounded extraction"
-                    ),
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("acquisition", str(exc))
+            self.run_service.transition(
+                run_id,
+                "extracting",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="BoundedAcquisitionStage",
+                triggering_event="run.extracting",
+                reason=(
+                    f"acquired {candidate_count} candidates for bounded extraction"
+                ),
+            )
             return StageResult.ok(
                 "acquisition",
                 f"executed {len(queries)} queries, {candidate_count} candidates",
@@ -455,19 +451,16 @@ class BoundedAcquisitionStage(AcquisitionStage):
                 },
             )
 
-        try:
-            self.run_service.transition(
-                run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="BoundedAcquisitionStage",
-                triggering_event="run.coverage_review",
-                reason="no candidates acquired, reviewing coverage",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("acquisition", str(exc))
+        self.run_service.transition(
+            run_id,
+            "coverage_review",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="BoundedAcquisitionStage",
+            triggering_event="run.coverage_review",
+            reason="no candidates acquired, reviewing coverage",
+        )
         return StageResult.ok(
             "acquisition",
             f"executed {len(queries)} queries, 0 candidates (empty)",
@@ -857,35 +850,27 @@ class BoundedExtractionStage(ExtractionStage):
         )
 
         if extraction_success_count > 0:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "indexing",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="BoundedExtractionStage",
-                    triggering_event="run.indexing",
-                    reason=(
-                        f"extraction succeeded for {extraction_success_count} sources"
-                    ),
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("extraction", str(exc))
+            self.run_service.transition(
+                run_id,
+                "indexing",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="BoundedExtractionStage",
+                triggering_event="run.indexing",
+                reason=(f"extraction succeeded for {extraction_success_count} sources"),
+            )
         else:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "coverage_review",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="BoundedExtractionStage",
-                    triggering_event="run.coverage_review",
-                    reason="no successful bounded extractions, reviewing coverage",
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("extraction", str(exc))
+            self.run_service.transition(
+                run_id,
+                "coverage_review",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="BoundedExtractionStage",
+                triggering_event="run.coverage_review",
+                reason="no successful bounded extractions, reviewing coverage",
+            )
 
         return StageResult.ok(
             "extraction",

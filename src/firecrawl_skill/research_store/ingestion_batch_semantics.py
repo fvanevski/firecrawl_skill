@@ -860,7 +860,6 @@ def _bounded_extraction_execute(
         extract_response_metadata,
         redact_error_text,
     )
-    from .run_service import RunStateError, StaleRunRevisionError
     from .stages import ContextKeys, StageResult
 
     if run_state not in ("extracting", "coverage_review"):
@@ -1213,33 +1212,27 @@ def _bounded_extraction_execute(
     )
 
     if extraction_success_count > 0:
-        try:
-            self.run_service.transition(
-                run_id,
-                "indexing",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="BoundedExtractionStage",
-                triggering_event="run.indexing",
-                reason=f"extraction succeeded for {extraction_success_count} sources",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("extraction", str(exc))
+        self.run_service.transition(
+            run_id,
+            "indexing",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:extraction_done:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="BoundedExtractionStage",
+            triggering_event="run.indexing",
+            reason=f"extraction succeeded for {extraction_success_count} sources",
+        )
     else:
-        try:
-            self.run_service.transition(
-                run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="BoundedExtractionStage",
-                triggering_event="run.coverage_review",
-                reason="no successful bounded extractions, reviewing coverage",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("extraction", str(exc))
+        self.run_service.transition(
+            run_id,
+            "coverage_review",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:extraction_empty:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="BoundedExtractionStage",
+            triggering_event="run.coverage_review",
+            reason="no successful bounded extractions, reviewing coverage",
+        )
 
     return StageResult.ok(
         "extraction",

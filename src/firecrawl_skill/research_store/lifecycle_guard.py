@@ -89,6 +89,7 @@ class GuardedResearchRunService(ResearchRunService):
         transition_outcome = declared_outcome or outcome
         created = created_at or datetime.now(timezone.utc)
         permitted_prior_states = self._terminal_permitted_prior_states(next_state)
+        self._require_hold()
 
         try:
             with self.uow_factory() as uow:

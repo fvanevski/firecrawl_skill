@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import json
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Self
@@ -54,6 +55,16 @@ from datetime import datetime, timezone
 
 
 PUBLIC_ID = "fr_00000000000000000000000000000001"
+
+
+@pytest.fixture(autouse=True)
+def _no_other_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These controllers have no database; test_whole_runs.py covers the real hold."""
+    hold = nullcontext(SimpleNamespace(alive=lambda: True, check=lambda: None))
+    config = SimpleNamespace(database_url="")
+    monkeypatch.setattr(ResearchWorkflowController, "config", config, raising=False)
+    monkeypatch.setattr(controller_module, "hold_run", lambda *_args: hold)
+    monkeypatch.setattr(controller_module, "run_is_held", lambda *_args: False)
 
 
 def _status(state: str, revision: int = 3) -> RunStatus:

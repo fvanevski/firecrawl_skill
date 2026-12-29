@@ -69,13 +69,13 @@ from .research_controller_contract import (
 from .resume_state_repository import PostgresResumeStateReader
 from .retained_completion_service import RetainedCompletionPromotionService
 from .retained_review_service import RetainedEvaluation, RetainedReviewService
+from .run_hold import hold_run, run_is_held
 from .run_service import (
     PERMITTED_TRANSITIONS,
     TERMINAL_STATES,
     ResearchRunService,
     RunStateError,
     RunStatus,
-    StaleRunRevisionError,
 )
 from .semantic_service import SemanticCallService
 from .smart_objective_intent import (
@@ -187,9 +187,27 @@ class ResearchWorkflowController:
         return self.continue_run(external_id)
 
     def continue_run(self, external_id: str) -> WorkflowDirective | ResearchResult:
+        """Advance the run, unless another process is already doing so."""
         external_id = validate_public_run_id(external_id)
         status = self.run_service.status(external_id=external_id)
+        if status.state in TERMINAL_STATES:
+            return self.result(external_id)
+        with hold_run(self.config.database_url, status.id) as hold:
+            if hold is not None:
+                self.run_service.hold = hold
+                try:
+                    response = self._advance(external_id)
+                finally:
+                    self.run_service.hold = None
+                if hold.alive():
+                    return response
+        status = self.run_service.status(external_id=external_id)
+        if status.state in TERMINAL_STATES:
+            return self.result(external_id)
+        return self._wait_directive(status)
 
+    def _advance(self, external_id: str) -> WorkflowDirective | ResearchResult:
+        status = self.run_service.status(external_id=external_id)
         try:
             policy = self._load_policy(status)
             guard = ProgressGuard(self.controller_config)
@@ -418,7 +436,6 @@ class ResearchWorkflowController:
             OperatorActionError,
             RunStateError,
             SmartResumeError,
-            StaleRunRevisionError,
         ) as exc:
             latest = self.run_service.status(external_id=external_id)
             if latest.state in TERMINAL_STATES:
@@ -459,6 +476,10 @@ class ResearchWorkflowController:
             # the same canonical controller policy required by continue_run().
             self._load_policy(status)
 
+            with self.run_service.uow_factory() as uow:
+                held = run_is_held(uow, status.id)
+            if held:
+                return self._wait_directive(status)
             operator_action = self.operator_actions.active_for_run(status)
             if operator_action is not None:
                 return self._directive(
@@ -524,7 +545,9 @@ class ResearchWorkflowController:
                 "terminal partial result does not establish objective satisfaction"
             )
         if not terminal:
-            if directive.disposition == DISPOSITION_CONTINUE:
+            if directive.action_kind == "wait":
+                limitations.append("run is nonterminal; another process has it")
+            elif directive.disposition == DISPOSITION_CONTINUE:
                 limitations.append("run is nonterminal; continue the same public run")
             elif directive.disposition == DISPOSITION_OPERATOR:
                 limitations.append(
@@ -1001,13 +1024,6 @@ class ResearchWorkflowController:
                 outcome="failed",
                 error=reason,
             )
-        except StaleRunRevisionError:
-            latest = self.run_service.status(run_id=status.id)
-            if latest.state != "failed":
-                raise ControllerBlockedError(
-                    "failed planning run could not be terminalized authoritatively"
-                )
-            return latest
         except RunStateError as exc:
             raise ControllerBlockedError(
                 "failed planning run could not be terminalized authoritatively"
@@ -1222,44 +1238,34 @@ class ResearchWorkflowController:
             raise ControllerBlockedError(
                 f"cannot terminalize retained-only run from {status.state}"
             )
-        try:
-            self.run_service.partial(
-                status.id,
-                expected_revision=status.lifecycle_revision,
-                idempotency_key=f"controller:retained-only-partial:{status.id}",
-                actor_type="controller",
-                actor_identifier="ResearchWorkflowController",
-                triggering_event="run.retained_only_partial",
-                reason="retained-only policy forbids provider acquisition",
-                outcome="partial",
-            )
-        except StaleRunRevisionError:
-            latest = self.run_service.status(run_id=status.id)
-            if latest.state != "partial":
-                raise
-            return latest
+        self.run_service.partial(
+            status.id,
+            expected_revision=status.lifecycle_revision,
+            idempotency_key=f"controller:retained-only-partial:{status.id}",
+            actor_type="controller",
+            actor_identifier="ResearchWorkflowController",
+            triggering_event="run.retained_only_partial",
+            reason="retained-only policy forbids provider acquisition",
+            outcome="partial",
+        )
         return self.run_service.status(run_id=status.id)
 
     def _close_retained_only_escape(self, status: RunStatus) -> RunStatus:
         if status.state == "indexing":
-            try:
-                self.run_service.partial(
-                    status.id,
-                    expected_revision=status.lifecycle_revision,
-                    idempotency_key=(
-                        f"controller:retained-only-indexing-escape:{status.id}"
-                    ),
-                    actor_type="controller",
-                    actor_identifier="ResearchWorkflowController",
-                    triggering_event="run.retained_only_partial",
-                    reason=(
-                        "retained-only policy encountered provider-derived "
-                        "indexing state"
-                    ),
-                    outcome="partial",
-                )
-            except StaleRunRevisionError:
-                pass
+            self.run_service.partial(
+                status.id,
+                expected_revision=status.lifecycle_revision,
+                idempotency_key=(
+                    f"controller:retained-only-indexing-escape:{status.id}"
+                ),
+                actor_type="controller",
+                actor_identifier="ResearchWorkflowController",
+                triggering_event="run.retained_only_partial",
+                reason=(
+                    "retained-only policy encountered provider-derived indexing state"
+                ),
+                outcome="partial",
+            )
             return self.run_service.status(run_id=status.id)
         if status.state == "extracting":
             status = self._transition(
@@ -1269,21 +1275,18 @@ class ResearchWorkflowController:
                 reason="retained-only policy forbids provider scrape continuation",
             )
         if status.state == "acquiring":
-            try:
-                self.run_service.partial(
-                    status.id,
-                    expected_revision=status.lifecycle_revision,
-                    idempotency_key=(
-                        f"controller:retained-only-acquisition-escape:{status.id}"
-                    ),
-                    actor_type="controller",
-                    actor_identifier="ResearchWorkflowController",
-                    triggering_event="run.retained_only_partial",
-                    reason="retained-only policy forbids provider acquisition",
-                    outcome="partial",
-                )
-            except StaleRunRevisionError:
-                pass
+            self.run_service.partial(
+                status.id,
+                expected_revision=status.lifecycle_revision,
+                idempotency_key=(
+                    f"controller:retained-only-acquisition-escape:{status.id}"
+                ),
+                actor_type="controller",
+                actor_identifier="ResearchWorkflowController",
+                triggering_event="run.retained_only_partial",
+                reason="retained-only policy forbids provider acquisition",
+                outcome="partial",
+            )
             return self.run_service.status(run_id=status.id)
         if status.state == "coverage_review":
             return self._terminalize_retained_only(status)
@@ -1313,6 +1316,7 @@ class ResearchWorkflowController:
                 max_adaptive_cycles=cycles,
             )
         )
+        orchestrator.run_service.hold = self.run_service.hold
         return orchestrator.run_from_external_id(
             external_id,
             spec=serialize_model(bundle.spec),
@@ -1499,22 +1503,16 @@ class ResearchWorkflowController:
     ) -> RunStatus:
         if next_state == status.state:
             return status
-        try:
-            self.run_service.transition(
-                status.id,
-                next_state,
-                expected_revision=status.lifecycle_revision,
-                idempotency_key=key,
-                actor_type="controller",
-                actor_identifier="ResearchWorkflowController",
-                triggering_event=f"run.{next_state}",
-                reason=reason,
-            )
-        except StaleRunRevisionError:
-            latest = self.run_service.status(run_id=status.id)
-            if latest.state != next_state:
-                raise
-            return latest
+        self.run_service.transition(
+            status.id,
+            next_state,
+            expected_revision=status.lifecycle_revision,
+            idempotency_key=key,
+            actor_type="controller",
+            actor_identifier="ResearchWorkflowController",
+            triggering_event=f"run.{next_state}",
+            reason=reason,
+        )
         return self.run_service.status(run_id=status.id)
 
     def _fail_closed(self, status: RunStatus, reason: str) -> RunStatus:
@@ -1536,7 +1534,7 @@ class ResearchWorkflowController:
                 outcome="failed",
                 error=reason,
             )
-        except (RunStateError, StaleRunRevisionError):
+        except RunStateError:
             return self.run_service.status(run_id=status.id)
         return self.run_service.status(run_id=status.id)
 
@@ -2163,6 +2161,14 @@ class ResearchWorkflowController:
         ):
             return False
         return True
+
+    def _wait_directive(self, status: RunStatus) -> WorkflowDirective:
+        return self._directive(
+            status,
+            DISPOSITION_CONTINUE,
+            action_kind="wait",
+            diagnostics=["another process is already working on this run"],
+        )
 
     def _directive(
         self,

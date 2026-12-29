@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from .candidate_temporal_policy import assess_candidate_temporal
@@ -17,6 +17,9 @@ from .read_models import (
 )
 from .temporal_candidate import parse_provider_datetime
 from .terminal_decision_service import TerminalDecisionError
+
+if TYPE_CHECKING:
+    from .run_hold import RunHold
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +167,9 @@ def is_transition_permitted(prior_state: str, next_state: str) -> bool:
 class ResearchRunService:
     """Authoritative run lifecycle policy over a transactional repository."""
 
+    # Set while one process works on a run; every state change then requires it.
+    hold: RunHold | None = None
+
     def __init__(
         self,
         uow_factory: Callable,
@@ -178,6 +184,10 @@ class ResearchRunService:
         self.execution_policy = ExecutionModePolicy()
         # Lazily initialized event service to avoid circular imports
         self._event_service = None
+
+    def _require_hold(self) -> None:
+        if self.hold is not None:
+            self.hold.check()
 
     @property
     def event_service(self):
@@ -406,6 +416,7 @@ class ResearchRunService:
             Dict with ``transition_id``, ``event_id``, ``lifecycle_revision``,
             ``prior_state``, ``next_state``, ``reused``.
         """
+        self._require_hold()
         permitted_prior_states = frozenset(
             state
             for state, destinations in PERMITTED_TRANSITIONS.items()
@@ -523,6 +534,7 @@ class ResearchRunService:
             raise ValueError("expected revision must be non-negative")
         if not idempotency_key.strip():
             raise ValueError("idempotency key is required")
+        self._require_hold()
         with self.uow_factory() as uow:
             try:
                 result = uow.runs.apply_run_transition(

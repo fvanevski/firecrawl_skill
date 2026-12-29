@@ -53,7 +53,6 @@ from .run_budget_authority import (
     load_planned_extraction_attempt_limit,
 )
 from .resume_state_repository import PostgresResumeStateReader
-from .run_service import RunStateError, StaleRunRevisionError
 from .stages import ContextKeys, StageResult
 
 logger = logging.getLogger(__name__)
@@ -994,21 +993,18 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
         context["successful_extraction_count"] = successful_extraction_count
 
         if raw_ingest_requests:
-            try:
-                self.run_service.transition(
-                    run_id,
-                    "extracting",
-                    expected_revision=run_revision,
-                    idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
-                    actor_type="orchestrator",
-                    actor_identifier="DeterministicPlannedAcquisitionStage",
-                    triggering_event="run.extracting",
-                    reason=(
-                        f"acquired {candidate_count} candidates for bounded extraction"
-                    ),
-                )
-            except (RunStateError, StaleRunRevisionError) as exc:
-                return StageResult.failed("acquisition", str(exc))
+            self.run_service.transition(
+                run_id,
+                "extracting",
+                expected_revision=run_revision,
+                idempotency_key=f"stage:acquisition_done:{run_id}:{uuid4()}",
+                actor_type="orchestrator",
+                actor_identifier="DeterministicPlannedAcquisitionStage",
+                triggering_event="run.extracting",
+                reason=(
+                    f"acquired {candidate_count} candidates for bounded extraction"
+                ),
+            )
             return StageResult.ok(
                 "acquisition",
                 f"executed {len(response_ids)} new queries, {candidate_count} candidates",
@@ -1019,19 +1015,16 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                 },
             )
 
-        try:
-            self.run_service.transition(
-                run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="DeterministicPlannedAcquisitionStage",
-                triggering_event="run.coverage_review",
-                reason="no candidates admitted within persisted acquisition budget",
-            )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("acquisition", str(exc))
+        self.run_service.transition(
+            run_id,
+            "coverage_review",
+            expected_revision=run_revision,
+            idempotency_key=f"stage:acquisition_empty:{run_id}:{uuid4()}",
+            actor_type="orchestrator",
+            actor_identifier="DeterministicPlannedAcquisitionStage",
+            triggering_event="run.coverage_review",
+            reason="no candidates admitted within persisted acquisition budget",
+        )
         return StageResult.ok(
             "acquisition",
             f"executed {len(response_ids)} new queries, 0 candidates (empty)",
