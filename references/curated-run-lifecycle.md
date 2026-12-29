@@ -151,14 +151,24 @@ For a curated run, `frun resume` is mode- and seal-aware:
 The index checkpoint remains independent of synthesis. `frun synthesize` is
 accepted only after indexing has reached the supported post-index states and an
 active non-empty completion membership seal exists. The command owns the legal
-lifecycle progression: it enters `synthesizing` before evidence/semantic work,
-keeps a failed or interrupted run in `synthesizing` for explicit retry, and
+lifecycle progression: it prepares evidence in `coverage_review`, enters
+`synthesizing` only when at least one research question is answered, keeps a
+failed or interrupted synthesis in `synthesizing` for explicit retry, and
 advances to `validating` only after all five synthesis stages (including the
 deterministic validation stage) complete. A satisfied `frun finish` is rejected
 until the curated run is in `validating`; there is no `coverage_review ->
 completed` shortcut.
 
 ## Curated EvidencePacket preparation
+
+Every passage of the retained pages is ranked against the research questions, and
+the best ones (at most 50 passages or 16,000 tokens, with a place for each page
+where space allows) are offered to the model. For each question the model either
+cites the one passage that answers it or reports that none does. A question counts
+as satisfied only when it was answered and the separate binding check agrees that
+the cited passage supports the answer. Otherwise it stays `acquired`, its
+`remaining_gap` says what is missing, and it is listed in the packet's
+`unresolved_items`.
 
 `frun synthesize` composes the existing `EvidencePreparationService` rather
 than duplicating evidence logic in the CLI. Its inputs are derived solely from
@@ -228,7 +238,9 @@ immutable artifacts remain historical provenance. Current-stage pointers are
 never silently reused across evidence or execution-configuration changes.
 
 A successful `frun synthesize` reports `frun finish <fr_id> --outcome satisfied`
-as the next action. A failed/incomplete synthesis reports `frun synthesize
+as the next action when every coverage item is satisfied, and `--outcome partial`
+when some are not; a satisfied finish is refused in that case. If no question is
+answered, it writes no report and leaves the run in `coverage_review`. A failed/incomplete synthesis reports `frun synthesize
 <fr_id>` for explicit retry. It does not terminalize the run.
 
 ## Exact recency and temporal provenance

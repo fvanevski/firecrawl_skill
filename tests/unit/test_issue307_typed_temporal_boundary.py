@@ -26,6 +26,9 @@ class _Corpus:
     def __init__(self, passages):
         self.passages = passages
 
+    def load_run_passages(self, *_args):
+        return self.passages
+
     def select_run_passages(self, *_args, **_kwargs):
         return (
             SimpleNamespace(mechanical_status=MechanicalStatus.SUCCEEDED),

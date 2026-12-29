@@ -37,6 +37,7 @@ from .exact_source_authority import (
     exact_source_binding_is_authoritative,
     requirement_candidate_groups,
 )
+from .passage_ranking import rank_passages
 from .read_models import ExtractedAssetRecord
 from .semantic_service import SemanticCallService
 from .temporal_coverage import (
@@ -123,7 +124,17 @@ def _evidence_candidate_row(
 class EvidencePreparationService:
     """Build claims, bindings, and a validated packet from exact run assets."""
 
-    PROMPT_VERSION = "claim-extraction-v1"
+    PROMPT_VERSION = "claim-extraction-v2"
+
+    # Passages offered to the model for the whole run, and how many of those are
+    # chosen purely on relevance before every page is given one place.
+    MAX_POOL_PASSAGES = 50
+    MAX_POOL_TOKENS = 16000
+    RELEVANCE_FIRST = 24
+
+    # Uncited passages kept in the packet as context.
+    MAX_CONTEXT_PASSAGES = 20
+    MAX_CONTEXT_TOKENS = 3000
 
     def __init__(
         self,
@@ -143,7 +154,7 @@ class EvidencePreparationService:
             Path(__file__).resolve().parents[3]
             / "schemas"
             / "research-workflow"
-            / "claim-extraction-v1.json"
+            / "claim-extraction-v2.json"
         )
         self.schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
@@ -416,6 +427,62 @@ class EvidencePreparationService:
             )
         return selected_by_item
 
+    def _rank_run_chunks(
+        self,
+        *,
+        run_id: UUID,
+        ordered_assets: list[ExtractedAssetRecord],
+        questions: list[str],
+        spec: dict[str, Any],
+        now: datetime,
+    ) -> list[tuple[UUID, UUID]]:
+        """Order every chunk of the run as ``(chunk_id, candidate_id)``, best first.
+
+        Passages that meet the run's temporal obligations come before those that
+        do not, because only the former can support a claim.
+        """
+        owner: dict[UUID, UUID] = {}
+        position: dict[UUID, int] = {}
+        for index, asset in enumerate(ordered_assets):
+            for chunk_id in asset.chunk_ids:
+                if owner.setdefault(chunk_id, asset.candidate_id) == asset.candidate_id:
+                    position.setdefault(chunk_id, index)
+        if not owner:
+            return []
+        # Asset chunk lists are not always in page order (a membership seal sorts
+        # them by identifier), so order by the persisted ordinal instead.
+        passages = sorted(
+            self.corpus.load_run_passages(run_id, list(owner)),
+            key=lambda passage: (
+                position[UUID(str(passage["chunk_id"]))],
+                passage.get("ordinal", 0),
+            ),
+        )
+        qualifying, context_only = partition_temporal_passages(passages, spec, now=now)
+        ranked: list[tuple[UUID, UUID]] = []
+        for group in (qualifying, context_only):
+            for index in rank_passages(
+                questions, [str(passage.get("text", "")) for passage in group]
+            ):
+                chunk_id = UUID(str(group[index]["chunk_id"]))
+                ranked.append((chunk_id, owner[chunk_id]))
+        return ranked
+
+    def _passage_pool(self, ranked: list[tuple[UUID, UUID]]) -> list[UUID]:
+        """Take the best passages, then each page's best, then the remainder."""
+
+        best_of_page: dict[UUID, UUID] = {}
+        for chunk_id, candidate_id in ranked:
+            best_of_page.setdefault(candidate_id, chunk_id)
+        pool = dict.fromkeys(
+            [
+                *(chunk_id for chunk_id, _ in ranked[: self.RELEVANCE_FIRST]),
+                *best_of_page.values(),
+                *(chunk_id for chunk_id, _ in ranked),
+            ]
+        )
+        return list(pool)[: self.MAX_POOL_PASSAGES]
+
     def prepare(
         self,
         *,
@@ -461,6 +528,26 @@ class EvidencePreparationService:
             ),
         )
 
+        try:
+            semantic_items = [
+                semantic_coverage_item(spec, item)
+                for item in coverage_items
+                if item.get("item_type") in {"question", "claim"}
+            ]
+        except CoverageTargetAuthorityError as exc:
+            raise EvidencePreparationError(
+                f"coverage semantic target is not bound to ResearchSpec: {exc}"
+            ) from exc
+
+        temporal_required = has_temporal_obligations(spec)
+        temporal_reference = datetime.now(timezone.utc)
+        ranked_chunks = self._rank_run_chunks(
+            run_id=run_id,
+            ordered_assets=ordered_assets,
+            questions=[str(item.get("text", "")) for item in semantic_items],
+            spec=spec,
+            now=temporal_reference,
+        )
         chunk_to_candidate: dict[UUID, UUID] = {}
         chunk_ids: list[UUID] = []
         if exact_requirements:
@@ -468,8 +555,10 @@ class EvidencePreparationService:
             # first-chunk representative. Interleave exact-source chunks so one
             # large document cannot starve another required exact source, then
             # use any remaining capacity for one contextual chunk per substitute.
-            max_run_passages = 50
-            max_run_tokens = 16000
+            max_run_passages = self.MAX_POOL_PASSAGES
+            chunks_by_candidate: dict[UUID, list[UUID]] = {}
+            for chunk_id, candidate_id in ranked_chunks:
+                chunks_by_candidate.setdefault(candidate_id, []).append(chunk_id)
             exact_assets = [
                 asset
                 for asset in ordered_assets
@@ -483,7 +572,7 @@ class EvidencePreparationService:
             exact_chunks = [
                 (
                     asset.candidate_id,
-                    list(asset.chunk_ids),
+                    chunks_by_candidate.get(asset.candidate_id, []),
                 )
                 for asset in exact_assets
             ]
@@ -505,28 +594,23 @@ class EvidencePreparationService:
                 if len(chunk_ids) >= max_run_passages:
                     break
                 candidate_id = asset.candidate_id
-                for chunk_id in asset.chunk_ids[:1]:
+                for chunk_id in chunks_by_candidate.get(candidate_id, [])[:1]:
                     if chunk_id in chunk_to_candidate:
                         continue
                     chunk_ids.append(chunk_id)
                     chunk_to_candidate[chunk_id] = candidate_id
         else:
-            max_run_passages = 20
-            max_run_tokens = 3000
-            for asset in ordered_assets:
-                candidate_id = asset.candidate_id
-                # Preserve the established no-exact-source representative path.
-                for chunk_id in asset.chunk_ids[:1]:
-                    chunk_ids.append(chunk_id)
-                    chunk_to_candidate[chunk_id] = candidate_id
+            chunk_ids = self._passage_pool(ranked_chunks)
+            owner = dict(ranked_chunks)
+            chunk_to_candidate = {chunk_id: owner[chunk_id] for chunk_id in chunk_ids}
         if not chunk_ids:
             raise EvidencePreparationError("extracted assets contain no chunks")
 
         execution, passages = self.corpus.select_run_passages(
             run_id,
             chunk_ids,
-            max_tokens=max_run_tokens,
-            max_passages=min(max_run_passages, len(chunk_ids)),
+            max_tokens=self.MAX_POOL_TOKENS,
+            max_passages=len(chunk_ids),
         )
         if (
             execution.mechanical_status is not MechanicalStatus.SUCCEEDED
@@ -534,24 +618,12 @@ class EvidencePreparationService:
         ):
             raise EvidencePreparationError("run-scoped passage retrieval failed")
 
-        temporal_required = has_temporal_obligations(spec)
-        temporal_reference = datetime.now(timezone.utc)
         qualifying_passages, _context_only_passages = partition_temporal_passages(
             passages,
             spec,
             now=temporal_reference,
         )
         semantic_passages = qualifying_passages if temporal_required else passages
-        try:
-            semantic_items = [
-                semantic_coverage_item(spec, item)
-                for item in coverage_items
-                if item.get("item_type") in {"question", "claim"}
-            ]
-        except CoverageTargetAuthorityError as exc:
-            raise EvidencePreparationError(
-                f"coverage semantic target is not bound to ResearchSpec: {exc}"
-            ) from exc
 
         exact_groups: dict[str, frozenset[UUID]] = {}
         exact_passages: dict[str, list[dict[str, Any]]] = {}
@@ -681,6 +753,10 @@ class EvidencePreparationService:
             semantic_passages = required_exact_passages
 
         allowed_item_ids = [str(item["coverage_item_id"]) for item in semantic_items]
+        # Exact-source items arrive with their passage already selected. Other items
+        # choose from the whole pool, and either kind may turn out unanswered.
+        assigned_passage_by_item: dict[str, dict[str, Any]] = {}
+        required_exact_passage_ids_by_item: dict[str, list[str]] = {}
         if exact_requirements:
             assigned_passage_by_item = {
                 item_id: selected_exact_by_item[item_id][0]
@@ -693,14 +769,17 @@ class EvidencePreparationService:
                 ]
                 for item_id in allowed_item_ids
             }
-        else:
-            assigned_passage_by_item = {
-                str(item["coverage_item_id"]): semantic_passages[
-                    index % len(semantic_passages)
-                ]
-                for index, item in enumerate(semantic_items)
-            }
-            required_exact_passage_ids_by_item = {}
+        offered_passages = (
+            list(
+                {
+                    str(passage["chunk_id"]): passage
+                    for passage in assigned_passage_by_item.values()
+                }.values()
+            )
+            if exact_requirements
+            else semantic_passages
+        )
+        offered_ids = [str(passage["chunk_id"]) for passage in offered_passages]
         required_exact_passage_ids = [
             str(passage["chunk_id"]) for passage in required_exact_passages
         ]
@@ -717,17 +796,23 @@ class EvidencePreparationService:
             "enum"
         ] = sorted(set(required_authority_classes + ["unclassified"]))
         schema["properties"]["claims"]["items"]["properties"]["source_passage_id"][
-            "enum"
-        ] = [str(passage["chunk_id"]) for passage in assigned_passage_by_item.values()]
+            "anyOf"
+        ][0]["enum"] = offered_ids
+        schema["properties"]["claims"]["minItems"] = len(allowed_item_ids)
+        schema["properties"]["claims"]["maxItems"] = len(allowed_item_ids)
         prompt_payload = {
             "objective": spec.get("objective", ""),
             "coverage_items": [
                 {
                     **item,
-                    "source_passage_id": str(
-                        assigned_passage_by_item[str(item["coverage_item_id"])][
-                            "chunk_id"
-                        ]
+                    **(
+                        {"source_passage_id": str(assigned["chunk_id"])}
+                        if (
+                            assigned := assigned_passage_by_item.get(
+                                str(item["coverage_item_id"])
+                            )
+                        )
+                        else {}
                     ),
                 }
                 for item in semantic_items
@@ -754,22 +839,22 @@ class EvidencePreparationService:
                     "retrieved_at": passage["retrieved_at"].isoformat(),
                     "text": passage["text"],
                 }
-                for passage_id in dict.fromkeys(
-                    passage["chunk_id"] for passage in assigned_passage_by_item.values()
-                )
-                for passage in [
-                    next(p for p in passages if p["chunk_id"] == passage_id)
-                ]
+                for passage in offered_passages
             ],
         }
         deterministic_claims = []
         for item in semantic_items:
-            passage = assigned_passage_by_item[str(item["coverage_item_id"])]
+            passage = (
+                assigned_passage_by_item.get(str(item["coverage_item_id"]))
+                or offered_passages[0]
+            )
             excerpt = " ".join(str(passage["text"]).split())[:600]
             deterministic_claims.append(
                 {
                     "coverage_item_id": str(item["coverage_item_id"]),
+                    "answered": True,
                     "source_passage_id": str(passage["chunk_id"]),
+                    "gap": "",
                     "statement": (
                         "The authoritative source evidence for "
                         f"{item.get('text', 'the research item')} states: {excerpt}"
@@ -790,8 +875,8 @@ class EvidencePreparationService:
                 "run_id": str(run_id),
                 "run_revision": run_revision,
                 "stage": "claim_extraction",
-                "schema_name": "claim-extraction-v1",
-                "schema_version": 1,
+                "schema_name": "claim-extraction-v2",
+                "schema_version": 2,
                 "idempotency_key": (f"{run_id}-c{coverage_revision}-claim-extraction"),
                 "input_artifact_ids": [str(p["chunk_id"]) for p in passages],
             },
@@ -802,14 +887,20 @@ class EvidencePreparationService:
             model=self.config.generative_model,
             schema=schema,
             system_prompt=(
-                "Generate exactly one substantive, source-grounded answer claim for "
-                "each supplied question or claim coverage item. For each item, use only "
-                "its assigned source_passage_id; do not combine facts from another "
-                "passage into that claim. Return that exact source_passage_id with the "
-                "claim. Write a concise quote-like paraphrase of facts explicitly stated "
-                "in that passage; do not infer operational consequences or append a "
-                "clause that the passage does not state. Classify source authority and "
-                "freshness. Do not invent facts, identifiers, sources, or missing coverage."
+                "Return exactly one entry for each supplied question or claim coverage "
+                "item. Choose the one supplied passage that most directly answers the "
+                "item; when the item already names a source_passage_id, consider only "
+                "that passage. If the passage answers it, set answered=true, return its "
+                "source_passage_id, leave gap empty, and write the statement as a "
+                "concise quote-like paraphrase of facts explicitly stated in that "
+                "passage. Do not combine facts from another passage, infer operational "
+                "consequences, or append a clause that the passage does not state. If no "
+                "supplied passage states an answer, set answered=false, "
+                "source_passage_id=null and an empty statement, and say in gap what "
+                "information is missing. Never write a statement saying that the answer "
+                "is unavailable: that is answered=false. A passage that is merely on the "
+                "same topic is not an answer. Classify source authority and freshness. "
+                "Do not invent facts, identifiers, sources, or missing coverage."
             ),
             user_prompt=json.dumps(prompt_payload, indent=2, default=str),
             prompt_version=self.PROMPT_VERSION,
@@ -825,16 +916,54 @@ class EvidencePreparationService:
             raise EvidencePreparationError(
                 "claim extraction did not return exactly one claim per coverage item"
             )
-        for item_id, generated in by_item.items():
-            expected_passage_id = str(assigned_passage_by_item[item_id]["chunk_id"])
-            if generated.get("source_passage_id") != expected_passage_id:
+        answered_ids = [
+            item_id for item_id in allowed_item_ids if by_item[item_id]["answered"]
+        ]
+        gaps = {
+            item_id: str(by_item[item_id]["gap"]).strip()
+            or "the acquired sources do not answer this item"
+            for item_id in allowed_item_ids
+            if item_id not in answered_ids
+        }
+        for item_id in answered_ids:
+            generated = by_item[item_id]
+            allowed_passage_ids = (
+                [str(assigned_passage_by_item[item_id]["chunk_id"])]
+                if item_id in assigned_passage_by_item
+                else offered_ids
+            )
+            if generated["source_passage_id"] not in allowed_passage_ids:
                 raise EvidencePreparationError(
                     "claim extraction did not preserve its assigned passage provenance"
                 )
+            if not str(generated["statement"]).strip():
+                raise EvidencePreparationError(
+                    "claim extraction returned an answer without a statement"
+                )
+        if exact_requirements and gaps:
+            raise ExactSourceCoverageUnsatisfied(
+                tuple(
+                    ExactSourceRequirementState(
+                        requirement_id=str(requirement["requirement_id"]),
+                        canonical_url=str(requirement["canonical_url"]),
+                        candidate_ids=tuple(
+                            sorted(
+                                str(value)
+                                for value in exact_groups[
+                                    str(requirement["requirement_id"])
+                                ]
+                            )
+                        ),
+                        acquired=True,
+                        reason="required_exact_source_not_evidentially_usable",
+                    )
+                    for requirement in exact_requirements
+                )
+            )
 
         claim_to_item: dict[UUID, UUID] = {}
         claims: list[EvidenceClaim] = []
-        for item_id in allowed_item_ids:
+        for item_id in answered_ids:
             generated = by_item[item_id]
             statement = str(generated["statement"]).strip()
             claim_id = uuid5(run_id, f"{item_id}:{statement}")
@@ -848,6 +977,14 @@ class EvidencePreparationService:
                 )
             )
 
+        if not exact_requirements:
+            passages = self._packet_passages(
+                passages,
+                cited_ids={
+                    str(by_item[item_id]["source_passage_id"])
+                    for item_id in answered_ids
+                },
+            )
         candidate_rows = [
             _evidence_candidate_row(
                 passage,
@@ -908,34 +1045,27 @@ class EvidencePreparationService:
                 )
         initial_revision = self.evidence.persist_packet(packet)
 
-        from .assessment.binding import ClaimBindingService
+        bound_revision = initial_revision
+        if claims:
+            from .assessment.binding import ClaimBindingService
 
-        binding_service = ClaimBindingService(self.semantic, self.evidence)
-        bound_revision = binding_service.evaluate_claims(
-            run_id=run_id,
-            packet_revision=initial_revision,
-            prompt_version="claim-binding-v1",
-            model_name=self.config.generative_model,
-            provider="local",
-            required_passage_ids_by_claim={
-                str(claim.claim_id): (
-                    list(
-                        required_exact_passage_ids_by_item[
-                            str(claim_to_item[claim.claim_id])
-                        ]
-                    )
-                    if required_exact_passage_ids_by_item
-                    else [
-                        str(
-                            assigned_passage_by_item[
-                                str(claim_to_item[claim.claim_id])
-                            ]["chunk_id"]
+            binding_service = ClaimBindingService(self.semantic, self.evidence)
+            bound_revision = binding_service.evaluate_claims(
+                run_id=run_id,
+                packet_revision=initial_revision,
+                prompt_version="claim-binding-v1",
+                model_name=self.config.generative_model,
+                provider="local",
+                required_passage_ids_by_claim={
+                    str(claim_id): list(
+                        required_exact_passage_ids_by_item.get(
+                            str(item_id),
+                            [str(by_item[str(item_id)]["source_passage_id"])],
                         )
-                    ]
-                )
-                for claim in claims
-            },
-        )
+                    )
+                    for claim_id, item_id in claim_to_item.items()
+                },
+            )
         final_revision = self.evidence.group_evidence(run_id, bound_revision)
         packet_record = self.evidence.export_packet(run_id, final_revision)
         if packet_record is None:
@@ -1029,8 +1159,10 @@ class EvidencePreparationService:
                 f"packet is valid but incomplete ({len(blocking_warnings)} warnings)"
             )
 
-        self._apply_coverage(
+        unresolved_item_ids = self._apply_coverage(
             run_id=run_id,
+            coverage_revision=coverage_revision,
+            gaps=gaps,
             final_packet=final_packet,
             claim_to_item=claim_to_item,
             output_claims=by_item,
@@ -1069,6 +1201,7 @@ class EvidencePreparationService:
         final_packet = replace(
             final_packet,
             coverage_revision=terminal_coverage_revision,
+            unresolved_items=unresolved_item_ids,
         )
         rebound_validation = EvidencePacketValidator().validate(
             final_packet,
@@ -1120,10 +1253,33 @@ class EvidencePreparationService:
             passage_count=len(final_packet.passages),
         )
 
+    def _packet_passages(
+        self, passages: list[dict[str, Any]], *, cited_ids: set[str]
+    ) -> list[dict[str, Any]]:
+        """Keep every cited passage plus a small allowance of the best others."""
+
+        kept: list[dict[str, Any]] = []
+        context_count = context_tokens = 0
+        for passage in passages:
+            if str(passage["chunk_id"]) in cited_ids:
+                kept.append(passage)
+                continue
+            tokens = int(passage.get("token_count") or 0)
+            if (
+                context_count < self.MAX_CONTEXT_PASSAGES
+                and context_tokens + tokens <= self.MAX_CONTEXT_TOKENS
+            ):
+                kept.append(passage)
+                context_count += 1
+                context_tokens += tokens
+        return kept or passages[:1]
+
     def _apply_coverage(
         self,
         *,
         run_id: UUID,
+        coverage_revision: int,
+        gaps: dict[str, str],
         final_packet: Any,
         claim_to_item: dict[UUID, UUID],
         output_claims: dict[str, dict[str, Any]],
@@ -1133,7 +1289,10 @@ class EvidencePreparationService:
         exact_candidate_groups: dict[str, frozenset[UUID]],
         freshness_requirements: list[dict[str, Any]],
         corpus_passages: dict[UUID, dict[str, Any]],
-    ) -> None:
+    ) -> tuple[UUID, ...]:
+        """Record what the evidence settled and return the items it did not."""
+
+        gaps = dict(gaps)
         bindings: dict[UUID, list[Any]] = {}
         for binding in final_packet.claim_evidence_bindings:
             bindings.setdefault(binding.claim_id, []).append(binding)
@@ -1150,6 +1309,19 @@ class EvidencePreparationService:
                 raise EvidencePreparationError(
                     f"claim {claim.claim_id} has no authoritative evidence binding"
                 )
+            claim_bindings = [
+                binding
+                for binding in claim_bindings
+                if exact_source_binding_is_authoritative(
+                    claim.semantic_status, binding.relationship
+                )
+            ]
+            if not claim_bindings:
+                gaps[str(item_id)] = (
+                    "the cited passage does not support the proposed answer "
+                    f"({claim.semantic_status.value})"
+                )
+                continue
             bound_ids = list(
                 dict.fromkeys(
                     passage_id
@@ -1191,6 +1363,16 @@ class EvidencePreparationService:
                     "remaining_gap": "",
                 },
                 idempotency_key=f"support:{run_id}:{item_id}:{final_packet.coverage_revision}",
+            )
+
+        for unresolved_id, gap in gaps.items():
+            self.coverage.apply_event(
+                run_id,
+                "item_status_changed",
+                item_id=UUID(unresolved_id),
+                new_status="acquired",
+                payload={"confidence": 0.0, "remaining_gap": gap},
+                idempotency_key=f"unanswered:{run_id}:{unresolved_id}:{coverage_revision}",
             )
 
         for item in coverage_items:
@@ -1374,3 +1556,4 @@ class EvidencePreparationService:
                     f"{final_packet.coverage_revision}"
                 ),
             )
+        return tuple(UUID(value) for value in gaps)

@@ -418,9 +418,10 @@ class WorkflowOperationService:
             )
 
         if outcome == "partial":
-            if current.state != "coverage_review":
+            if current.state not in {"coverage_review", "validating"}:
                 raise WorkflowBoundaryError(
-                    f"partial completion requires coverage_review, got {current.state}"
+                    "partial completion requires coverage_review or validating, "
+                    f"got {current.state}"
                 )
             return self._transition(
                 current,

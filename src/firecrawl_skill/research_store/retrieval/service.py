@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -266,6 +267,18 @@ class RetrievalService:
         with self.uow_factory() as uow:
             return uow.documents.fetch_passages(
                 candidate_ids, max_tokens, max_passages, include_neighboring_blocks
+            )
+
+    def load_run_passages(
+        self, run_id: UUID, chunk_ids: list[UUID]
+    ) -> list[dict[str, Any]]:
+        """Load every given passage of the run so that callers can rank them.
+
+        Nothing is selected or recorded here; ``select_run_passages`` does that.
+        """
+        with self.uow_factory() as uow:
+            return uow.documents.fetch_run_passages(
+                run_id, chunk_ids, sys.maxsize, sys.maxsize
             )
 
     def select_run_passages(

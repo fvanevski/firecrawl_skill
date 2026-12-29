@@ -59,6 +59,9 @@ class _Corpus:
     def __init__(self, passages: list[dict[str, Any]]) -> None:
         self.passages = passages
 
+    def load_run_passages(self, _run_id: UUID, chunk_ids: list[UUID]):
+        return [p for p in self.passages if UUID(str(p["chunk_id"])) in chunk_ids]
+
     def select_run_passages(self, _run_id: UUID, chunk_ids: list[UUID], **_kwargs: Any):
         by_chunk = {UUID(str(item["chunk_id"])): item for item in self.passages}
         return (

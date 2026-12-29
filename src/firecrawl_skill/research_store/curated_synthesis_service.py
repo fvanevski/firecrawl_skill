@@ -151,8 +151,8 @@ class CuratedSynthesisService:
         coverage_items = self._coverage_items(status.id, spec, status.execution_mode)
         extracted_assets = self._sealed_assets(status.id, seal)
 
-        status = self._ensure_synthesizing(external_run_id, status)
-
+        # Stay in coverage_review until there is something to write up: from there
+        # the operator can still add sources or finish the run as partial.
         packet_revision, evidence_mode = self._current_packet(
             status.id,
             research_spec_id=research_spec_id,
@@ -195,6 +195,16 @@ class CuratedSynthesisService:
                 membership_sha256=seal.membership_sha256,
             )
 
+        coverage_status, claim_count = self._packet_coverage(status.id, packet_revision)
+        if claim_count == 0 or coverage_status == "insufficient":
+            raise CuratedSynthesisError(
+                "none of the research questions is answered by the retained sources, "
+                "so no report was written; finish with "
+                f"'frun finish {external_run_id} --outcome partial' and start a run "
+                "with better sources"
+            )
+
+        status = self._ensure_synthesizing(external_run_id, status)
         stale_reset_count = self._reset_stale_stages(
             status.id,
             packet_revision=packet_revision,
@@ -221,8 +231,9 @@ class CuratedSynthesisService:
             )
         else:
             status = self._status(external_run_id)
+        outcome = "satisfied" if coverage_status == "sufficient" else "partial"
         next_action = (
-            f"frun finish {external_run_id} --outcome satisfied"
+            f"frun finish {external_run_id} --outcome {outcome}"
             if completed and status.state == "validating"
             else f"frun synthesize {external_run_id}"
         )
@@ -238,6 +249,7 @@ class CuratedSynthesisService:
                 "mode": evidence_mode,
                 "packet_revision": packet_revision,
                 "research_spec_id": str(research_spec_id),
+                "coverage_status": coverage_status,
             },
             "stale_stage_reset_count": stale_reset_count,
             "synthesis": synthesis,
@@ -463,6 +475,22 @@ class CuratedSynthesisService:
         ):
             return None, "stale_marker"
         return int(packet.packet_revision), "reused"
+
+    def _packet_coverage(self, run_id: UUID, packet_revision: int) -> tuple[str, int]:
+        """Return the packet's sealed coverage status and its number of claims."""
+
+        with self.uow_factory() as uow:
+            packet = uow.evidence_packets.get_evidence_packet(run_id, packet_revision)
+            if packet is None:
+                raise CuratedSynthesisError(
+                    f"evidence packet revision {packet_revision} is unavailable"
+                )
+            snapshot = uow.coverage.get_snapshot(run_id, packet.coverage_revision)
+        ledger = (snapshot or {}).get("ledger") or {}
+        return (
+            str(ledger.get("overall_status") or "unassessed"),
+            len(packet.payload.get("claims", ())),
+        )
 
     def _record_prepared_packet(
         self,
