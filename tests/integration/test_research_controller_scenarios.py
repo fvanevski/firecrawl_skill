@@ -539,3 +539,41 @@ def test_retained_evidence_stays_in_play_after_new_pages_are_fetched(
     assert kept_url in {passage["source_url"] for passage in passages}
     assert "Minimal-agent orchestration authority" in texts
     assert "An older copy" not in texts
+
+
+def test_a_claim_can_cite_the_same_retained_passage_before_and_after_a_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objective = "repeated claim citation"
+    workflow, adapter = _provider_controller(tmp_path, monkeypatch, label="repeat")
+    kept_url = "https://retained.example/cited-twice"
+    workflow.corpus_service.ingest(
+        IngestRequest(
+            requested_url=kept_url,
+            content=f"{objective} is answered by this page.".encode(),
+            title=objective,
+        )
+    )
+    prepare = RetainedReviewService._prepare_evidence
+
+    def evaluated_but_not_enough(
+        self: RetainedReviewService, *args: Any
+    ) -> RetainedEvaluation:
+        return replace(prepare(self, *args), outcome="insufficient")
+
+    monkeypatch.setattr(
+        RetainedReviewService, "_prepare_evidence", evaluated_but_not_enough
+    )
+
+    result = workflow.run(objective, execution_mode="deterministic_debug")
+
+    assert isinstance(result, ResearchResult)
+    assert result.lifecycle_state == "completed"
+    assert adapter.calls
+    assert result.handoff is not None
+    cited = result.handoff["citation_ready"]
+    passages = {row["passage_ref"]: row["source_url"] for row in cited["passages"]}
+    assert {
+        passages[ref] for row in cited["bindings"] for ref in row["passage_refs"]
+    } == {kept_url}
