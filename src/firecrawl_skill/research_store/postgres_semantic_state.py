@@ -12,6 +12,7 @@ import json
 from typing import Any
 from uuid import UUID
 
+from .completion_provenance import rejected_citations
 from .domain import SynthesisAttemptClaimConflict
 
 
@@ -502,6 +503,21 @@ class PostgresSynthesisStageRepository:
             )
             if cur.fetchone() is None:
                 raise KeyError((record["run_id"], record["stage_name"]))
+
+    def list_rejected_citation_checks(
+        self, run_id: UUID, packet_revision: int
+    ) -> list[dict[str, Any]]:
+        """Return the citation checks that objected to a draft, oldest first."""
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT payload FROM semantic_artifacts
+                    WHERE run_id=%s AND schema_name='synthesis-citation-pass-v1'
+                      AND validation_status='valid'
+                      AND payload->>'evidence_packet_revision'=%s
+                    ORDER BY created_at,id""",
+                (str(run_id), str(packet_revision)),
+            )
+            return [row[0] for row in cur.fetchall() if rejected_citations(row[0])]
 
     def advance_failed_attempt_after_semantic_call(
         self,

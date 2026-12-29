@@ -15,6 +15,8 @@ For a completed run, the completion gate derives authority from persisted Postgr
 
 Qdrant is not lifecycle authority and is not consulted to establish exact completion membership. It remains a projection/index surface.
 
+The citation check reads the text of every cited passage and rejects a section that states something its passages do not say. A rejected draft is never edited: the objections go back to the `draft` stage, which writes a new version, and that version is checked in full. After five rejected drafts (`MAX_SYNTHESIS_DRAFTS`) for one EvidencePacket revision no more are written, and `fresearch status` reports the run as blocked with the last objections.
+
 The completed transition records a `completion_provenance` object containing the exact membership seal, EvidencePacket, draft/citation/validation stage IDs, semantic call/artifact IDs, provider/model/prompt/schema identities, and hashes. `research_runs.source_manifest_sha256` is derived from the sealed source membership. `research_runs.answer_sha256` is derived from the immutable final draft semantic artifact. Neither field is accepted from the caller as authority.
 
 ## Terminal service wiring

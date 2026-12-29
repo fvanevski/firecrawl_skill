@@ -20,8 +20,10 @@ from .candidate_budget_outcomes import (
     CandidateBudgetOverrideRequired,
 )
 from .completion_provenance import (
+    MAX_SYNTHESIS_DRAFTS,
     CompletionProvenanceError,
     load_authoritative_completion_provenance,
+    rejected_citations,
 )
 from .exact_source_authority import (
     candidate_identity_map,
@@ -1340,6 +1342,23 @@ class ResearchWorkflowController:
                 return None
             records = synthesis_stages.get_synthesis_stages(status.id)
             for record in records:
+                if (
+                    record.get("stage_name") == "citation_pass"
+                    and record.get("stage_status") == "failed"
+                ):
+                    rejected = synthesis_stages.list_rejected_citation_checks(
+                        status.id, int(record.get("evidence_packet_revision") or 0)
+                    )
+                    drafts = {item["draft_revision"] for item in rejected}
+                    if len(drafts) >= MAX_SYNTHESIS_DRAFTS:
+                        issues = "; ".join(
+                            f"{item['section_id']}: {item['issue']}"
+                            for item in rejected_citations(rejected[-1])
+                        )
+                        return (
+                            f"the citation check rejected {len(drafts)} drafts of "
+                            f"the report; last objections: {issues}"
+                        )
                 if record.get("stage_status") == "completed":
                     continue
                 stage_name = str(record.get("stage_name") or "")

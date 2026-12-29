@@ -668,3 +668,104 @@ def test_answer_the_evidence_does_not_support_is_not_counted(promotion_config) -
     _packet, ledger = _packet_and_ledger(curated, started.run.id)
     assert _question_statuses(ledger) == ["acquired"]
     assert ledger["overall_status"] != "sufficient"
+
+
+class _DraftingHost(_SchemaValidHostSupplier):
+    """Overstate in the first drafts, and judge drafts by the supplied passages."""
+
+    SUPPORTED = "The persisted source explicitly states the issue 300 integration fact."
+    INVENTED = "The fact was first published in 1986."
+
+    def __init__(self, *, bad_drafts: int) -> None:
+        super().__init__()
+        self.bad_drafts = bad_drafts
+        self.drafts: list[dict] = []
+        self.checks: list[dict] = []
+
+    def supply(self, *, semantic_context, schema, **call_kwargs):
+        stage = str(semantic_context["stage"])
+        data = json.loads(call_kwargs["user_prompt"])
+        result = super().supply(
+            semantic_context=semantic_context, schema=schema, **call_kwargs
+        )
+        if stage == "draft":
+            self.drafts.append(data)
+            body = self.SUPPORTED
+            if len(self.drafts) <= self.bad_drafts:
+                body = f"{body} {self.INVENTED}"
+            result.value["report_sections"][0]["body"] = body
+        elif stage == "citation_pass":
+            self.checks.append(data)
+            result.value["draft_revision"] = data["draft_revision"]
+            texts = {
+                item["passage_id"]: " ".join(item["text"].split())
+                for item in data["passages"]
+            }
+            for section in data["draft_sections"]:
+                for verdict in result.value["validation_results"]:
+                    cited = " ".join(texts[item] for item in verdict["passage_ids"])
+                    if self.INVENTED in section["body"] and self.INVENTED not in cited:
+                        verdict["status"] = "entailment_mismatch"
+                        verdict["issue"] = f"Not in the passage: {self.INVENTED}"
+        return result
+
+
+def test_rejected_draft_is_rewritten_with_the_objections_and_then_finishes(
+    promotion_config,
+) -> None:
+    supplier = _DraftingHost(bad_drafts=1)
+    curated, started, external_id = _prepare_sealed_coverage_review(
+        replace(
+            promotion_config,
+            host_artifact_supplier=supplier,
+            generative_model="host-model-placeholder",
+        ),
+        execution_mode="agent_led",
+    )
+
+    result = curated.synthesize(external_id)
+
+    assert result["synthesis"]["overall_status"] == "completed"
+    first, second = supplier.drafts
+    assert "citation_issues" not in first
+    (issue,) = second["citation_issues"]
+    assert issue["section_id"] == "findings"
+    assert supplier.INVENTED in issue["issue"]
+    assert supplier.INVENTED in second["previous_draft_sections"][0]["body"]
+    assert [item["draft_revision"] for item in supplier.checks] == [1, 2]
+    finished = curated.finish(external_id, outcome="satisfied")
+    assert finished.run.state == "completed"
+
+
+def test_drafting_stops_after_the_last_allowed_draft_is_rejected(
+    promotion_config,
+) -> None:
+    supplier = _DraftingHost(bad_drafts=99)
+    curated, started, external_id = _prepare_sealed_coverage_review(
+        replace(
+            promotion_config,
+            host_artifact_supplier=supplier,
+            generative_model="host-model-placeholder",
+        ),
+        execution_mode="agent_led",
+    )
+
+    result = curated.synthesize(external_id)
+    assert result["synthesis"]["overall_status"] == "failed"
+    assert "unresolved validation results" in result["synthesis"]["error"]
+    assert result["state"] == "synthesizing"
+    assert len(supplier.drafts) == 5
+    assert len(supplier.checks) == 5
+
+    # Trying again may re-check the last draft, but must not start writing anew.
+    again = curated.synthesize(external_id)
+    assert again["synthesis"]["overall_status"] == "failed"
+    assert len(supplier.drafts) == 5
+    with curated.uow_factory() as uow:
+        rejected = uow.synthesis_stages.list_rejected_citation_checks(
+            started.run.id,
+            uow.synthesis_stages.get_synthesis_stage(started.run.id, "draft")[
+                "evidence_packet_revision"
+            ],
+        )
+    assert {item["draft_revision"] for item in rejected} == {1, 2, 3, 4, 5}

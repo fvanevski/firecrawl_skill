@@ -49,7 +49,7 @@ import logging
 import pathlib
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID, uuid4
 
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
@@ -57,7 +57,9 @@ from firecrawl_skill.research_store.authorized_semantic import (
     call_authorized_structured,
 )
 from firecrawl_skill.research_store.completion_provenance import (
+    MAX_SYNTHESIS_DRAFTS,
     CompletionProvenanceError,
+    rejected_citations,
     validate_citation_artifact,
 )
 from firecrawl_skill.research_store.config import StoreConfig
@@ -95,13 +97,29 @@ DRAFT_SYSTEM_PROMPT = (
     "EvidencePacket. "
     "Unsupported claims must be explicitly listed in the unsupported_claims "
     "section. "
-    "Do not invent passage IDs."
+    "Do not invent passage IDs. "
+    "State only what the passages a section cites say: leave out anything they "
+    "do not contain, even if you know it to be true."
+)
+
+REDRAFT_SYSTEM_PROMPT = (
+    " An earlier draft was rejected. previous_draft_sections is that draft and "
+    "citation_issues lists what the citation check objected to. Write the draft "
+    "again: remove or correct every statement objected to, and drop a section "
+    "that has nothing supported left to say. Keep what was not objected to, and "
+    "still cite every claim at least once."
 )
 
 CITATION_PASS_SYSTEM_PROMPT = (
     "You are a rigorous citation validator. "
     "Given an EvidencePacket and a draft report, validate every claim "
     "reference in the draft. "
+    "passages holds the full text of every passage the draft cites. Judge each "
+    "section by that text and nothing else: every factual statement in the "
+    "section body must be stated in, or follow directly from, the passages the "
+    "section cites. Rewording, summarizing and plain linking sentences are fine. "
+    "If any statement is not supported, use 'entailment_mismatch' and quote every "
+    "such statement in the issue, not only the first. "
     "Check that: "
     "1. Every cited passage_id exists in the EvidencePacket. "
     "2. No invented citations exist. "
@@ -124,6 +142,10 @@ def _utcnow() -> datetime:
 
 class ReportServiceError(RuntimeError):
     """Base exception for ReportService errors."""
+
+
+class CitationRejectedError(ReportServiceError):
+    """The citation check objected to a draft, and a new draft may be written."""
 
 
 class CommercialFallbackError(ReportServiceError):
@@ -955,6 +977,15 @@ class LocalSynthesisService:
                             prompt_version=prompt_version,
                             allow_commercial_fallback=allow_commercial_fallback,
                         )
+            except CitationRejectedError as exc:
+                logger.info("rewriting the draft for run %s: %s", run_id, exc)
+                return self.run_synthesis(
+                    run_id=run_id,
+                    packet_revision=packet_revision,
+                    model_name=model_name,
+                    prompt_version=prompt_version,
+                    allow_commercial_fallback=allow_commercial_fallback,
+                )
             except ReportServiceError as exc:
                 overall_status = "failed"
                 last_error = str(exc)
@@ -1514,10 +1545,28 @@ class LocalSynthesisService:
             outline_record = uow.synthesis_stages.get_synthesis_stage(run_id, "outline")
             outline_artifact = outline_record.get("artifact") or {}
             outline_sections = outline_artifact.get("outline_sections", [])
+            draft_record = uow.synthesis_stages.get_synthesis_stage(run_id, "draft")
+            rejections = (
+                uow.synthesis_stages.list_rejected_citation_checks(
+                    run_id, packet_revision
+                )
+                if int(draft_record.get("attempts") or 1) > 1
+                else []
+            )
 
         system_prompt = DRAFT_SYSTEM_PROMPT
+        redraft: dict[str, Any] = {}
+        if rejections:
+            system_prompt += REDRAFT_SYSTEM_PROMPT
+            redraft = {
+                "previous_draft_sections": (draft_record.get("artifact") or {}).get(
+                    "report_sections", []
+                ),
+                "citation_issues": rejected_citations(rejections[-1]),
+            }
         user_prompt = json.dumps(
             {
+                **redraft,
                 "run_id": str(run_id),
                 "evidence_packet_revision": packet_revision,
                 "research_spec": packet.get("research_spec", {}),
@@ -1750,6 +1799,8 @@ class LocalSynthesisService:
             draft_record = uow.synthesis_stages.get_synthesis_stage(run_id, "draft")
             draft_artifact = draft_record.get("artifact") or {}
             draft_sections = draft_artifact.get("report_sections", [])
+            draft_revision = int(draft_record.get("attempts") or 1)
+        schema["properties"]["draft_revision"]["enum"] = [draft_revision]
 
         packet_passage_ids = {
             passage["passage_id"] for passage in packet.get("passages", [])
@@ -1835,11 +1886,22 @@ class LocalSynthesisService:
                 draft_references
             )
 
+        cited_passage_ids = {
+            passage_id
+            for _, reference in draft_references
+            for passage_id in reference["passage_ids"]
+        }
         system_prompt = CITATION_PASS_SYSTEM_PROMPT
         user_prompt = json.dumps(
             {
                 "run_id": str(run_id),
                 "evidence_packet_revision": packet_revision,
+                "draft_revision": draft_revision,
+                "passages": [
+                    {"passage_id": p["passage_id"], "text": p["text"]}
+                    for p in packet.get("passages", [])
+                    if p["passage_id"] in cited_passage_ids
+                ],
                 "passage_ids": [p["passage_id"] for p in packet.get("passages", [])],
                 "claim_bindings": [
                     {
@@ -1970,7 +2032,7 @@ class LocalSynthesisService:
                 "schema_version": "synthesis-citation-pass-v1",
                 "run_id": str(run_id),
                 "evidence_packet_revision": packet_revision,
-                "draft_revision": 1,
+                "draft_revision": draft_revision,
                 "pass_status": "passed",
                 "validation_results": validation_results,
                 "invented_citations": [],
@@ -2020,10 +2082,21 @@ class LocalSynthesisService:
         citation_error: CompletionProvenanceError | None = None
 
         if result.error:
+            message = f"citation pass stage failed: {result.error}"
+            provenance = result.provenance
+            if isinstance(provenance, dict) and provenance.get("rejected_citations"):
+                self._reject_draft(
+                    uow_factory,
+                    run_id,
+                    packet_revision,
+                    draft_revision,
+                    result.error,
+                    message,
+                )
             self._commit_stage_failure(
                 uow_factory, run_id, "citation_pass", result.error
             )
-            raise ReportServiceError(f"citation pass stage failed: {result.error}")
+            raise ReportServiceError(message)
 
         # ------------------------------------------------------------------
         # Stage-time acceptance: enforce terminal-grade citation validation
@@ -2043,6 +2116,15 @@ class LocalSynthesisService:
         try:
             validate_citation_artifact(result.value, draft_citations)
         except CompletionProvenanceError as exc:
+            if rejected_citations(result.value):
+                self._reject_draft(
+                    uow_factory,
+                    run_id,
+                    packet_revision,
+                    draft_revision,
+                    str(exc),
+                    f"citation-pass semantic validation failed: {exc}",
+                )
             self._commit_stage_failure(uow_factory, run_id, "citation_pass", str(exc))
             citation_error = exc
 
@@ -2095,6 +2177,40 @@ class LocalSynthesisService:
             "unsupported_claims_count": unsupported_count,
             "cache_hit": False,
         }
+
+    def _reject_draft(
+        self,
+        uow_factory: Any,
+        run_id: UUID,
+        packet_revision: int,
+        draft_revision: int,
+        error: str,
+        message: str,
+    ) -> NoReturn:
+        """Record a rejected draft and reopen drafting while versions remain.
+
+        The stored draft is immutable evidence of what the model wrote, so an
+        unsupported section is never cut out of it. A new draft is written
+        instead, and checked in full.
+        """
+        with uow_factory() as uow:
+            stages = uow.synthesis_stages
+            rejected = {
+                int(item["draft_revision"])
+                for item in stages.list_rejected_citation_checks(
+                    run_id, packet_revision
+                )
+            }
+            rewrite = len(rejected | {draft_revision}) < MAX_SYNTHESIS_DRAFTS
+            for name in ("citation_pass", "draft") if rewrite else ("citation_pass",):
+                self._update_stage(
+                    uow,
+                    stages.get_synthesis_stage(run_id, name),
+                    status=SynthesisStageStatus.FAILED.value,
+                    error=error,
+                    increment_attempts=True,
+                )
+        raise (CitationRejectedError if rewrite else ReportServiceError)(message)
 
     def _run_validation_stage(
         self,
