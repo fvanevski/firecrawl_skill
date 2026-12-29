@@ -242,6 +242,8 @@ def call_structured(
             schema=schema,
             input_token_estimate=estimate_tokens(system_prompt + user_prompt),
             system_prompt_hash=system_prompt_hash,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
         )
     capability = (
         probe_local(config["base_url"], config["api_key"])
@@ -254,6 +256,7 @@ def call_structured(
     last_error = ""
     unanswered = False
     for attempt_number in range(1, max_attempts + 1):
+        repair = ""
         started = time.monotonic()
         structured_mode = "json_schema"
         if config["api_surface"] == "responses":
@@ -294,7 +297,6 @@ def call_structured(
                     "schema": schema,
                 },
             }
-            repair = ""
             if attempt_number > 1:
                 prior = attempts[-1] if attempts else {}
                 prior_errors = (
@@ -344,6 +346,7 @@ def call_structured(
                 attempts.append(
                     {
                         "attempt": attempt_number,
+                        "prompt_addition": repair,
                         "api_surface": config["api_surface"],
                         "structured_mode": structured_mode,
                         "thinking_enabled": (
@@ -391,6 +394,7 @@ def call_structured(
                     validation_errors = [f"post_validate failed: {exc}"]
             attempt = {
                 "attempt": attempt_number,
+                "prompt_addition": repair,
                 "api_surface": config["api_surface"],
                 "structured_mode": structured_mode,
                 "thinking_enabled": (
@@ -494,6 +498,7 @@ def call_structured(
             attempts.append(
                 {
                     "attempt": attempt_number,
+                    "prompt_addition": repair,
                     "api_surface": config["api_surface"],
                     "structured_mode": structured_mode,
                     "thinking_enabled": (

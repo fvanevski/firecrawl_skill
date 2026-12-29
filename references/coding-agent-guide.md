@@ -159,7 +159,7 @@ rtk proxy "<skill-root>/scripts/research-db" inspect-asset "<candidate-id>"
 rtk proxy "<skill-root>/scripts/research-db" fetch-passages "<candidate-id>" --max-tokens 2000
 ```
 
-History and retained provider replay use `finspect`. Candidate selection uses stable candidate UUIDs. Bounded outputs enforce record, byte, character, and tokenizer limits with scope-bound opaque cursors.
+History and retained provider replay use `finspect`. `finspect prompts --run <fr_id>` shows what each model call was asked and answered. Candidate selection uses stable candidate UUIDs. Bounded outputs enforce record, byte, character, and tokenizer limits with scope-bound opaque cursors.
 
 Evidence packets are the exclusive report evidence input. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
 

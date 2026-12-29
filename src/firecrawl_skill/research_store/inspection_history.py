@@ -90,6 +90,66 @@ def list_runs(service, page: PageRequest | None = None) -> dict[str, Any]:
     )
 
 
+def list_prompts(
+    service, run: UUID | str, *, stage: str | None = None
+) -> dict[str, Any]:
+    """Show what each model call of the run was sent, and what it answered."""
+    run_id, external_id = service._resolve_run(run)
+    with service.connection_factory() as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT id,stage,status,model,prompt_version,request,
+                      response_metadata->'attempts',error,created_at,
+                      (SELECT coalesce(jsonb_agg(payload ORDER BY created_at,id),'[]')
+                         FROM semantic_artifacts WHERE semantic_call_id=call.id)
+                 FROM semantic_calls call
+                WHERE run_id=%s AND (%s::text IS NULL OR stage=%s)
+                ORDER BY created_at,id""",
+            (run_id, stage, stage),
+        )
+        rows = cursor.fetchall()
+    return {
+        "schema_version": _SCHEMA_VERSION,
+        "kind": "prompts",
+        "run_id": str(run_id),
+        "external_run_id": external_id,
+        "items": [_prompt_item(row) for row in rows],
+    }
+
+
+def _prompt_item(row: Sequence[Any]) -> dict[str, Any]:
+    request = row[5]
+    # Calls from before prompts were stored have only the hash.
+    known = "user_prompt" in request
+    system, user = request.get("system_prompt"), request.get("user_prompt")
+    digest = hashlib.sha256(f"{system}\n{user}".encode()).hexdigest()
+    return {
+        "call_id": str(row[0]),
+        "stage": row[1],
+        "status": row[2],
+        "model": row[3],
+        "prompt_version": row[4],
+        "created_at": row[8].isoformat(),
+        "matches_recorded_hash": (
+            digest == request.get("prompt_hash") if known else None
+        ),
+        "attempts": [
+            {
+                "attempt": attempt["attempt"],
+                "system_prompt": system,
+                "user_prompt": (
+                    user + attempt.get("prompt_addition", "") if known else None
+                ),
+                "errors": attempt.get("schema_errors")
+                or attempt.get("validation_errors")
+                or [attempt[key] for key in ("error",) if key in attempt],
+            }
+            for attempt in row[6] or [{"attempt": 1}]
+        ],
+        "answers": row[9],
+        "error": row[7],
+    }
+
+
 def list_invocations(
     service, run: UUID | str, page: PageRequest | None = None
 ) -> dict[str, Any]:

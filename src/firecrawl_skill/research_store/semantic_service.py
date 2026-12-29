@@ -22,6 +22,7 @@ _BEARER = re.compile(r"(?i)(\bbearer\s+)[^\s,;]+")
 _QUERY_SECRET = re.compile(
     r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|key)=)[^&#\s]+"
 )
+_URL_PASSWORD = re.compile(r"(://[^/@:\s]*:)[^/@\s]+(?=@)")
 _ASSIGNMENT_SECRET = re.compile(
     r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|secret|key)\s*[:=]\s*)[^\s,;&]+"
 )
@@ -47,6 +48,7 @@ def redact_sensitive(value: Any) -> Any:
     if isinstance(value, str):
         text = _BEARER.sub(r"\1[REDACTED]", value)
         text = _QUERY_SECRET.sub(r"\1[REDACTED]", text)
+        text = _URL_PASSWORD.sub(r"\1[REDACTED]", text)
         return _ASSIGNMENT_SECRET.sub(r"\1[REDACTED]", text)
     if value is None or isinstance(value, (bool, int, float)):
         return value
@@ -313,6 +315,8 @@ class SemanticCallService:
         schema: Mapping[str, Any],
         input_token_estimate: int,
         system_prompt_hash: str = "",
+        system_prompt: str = "",
+        user_prompt: str = "",
     ) -> UUID:
         run_id, stage, schema_name, schema_version, idempotency_key = (
             self._required_context(context)
@@ -335,6 +339,10 @@ class SemanticCallService:
             }
         )
         request["schema"] = _redact_schema(schema)
+        # The gateway removes secrets before it sends and hashes a prompt, so this
+        # is the text that the model got.
+        request["system_prompt"] = redact_sensitive(system_prompt)
+        request["user_prompt"] = redact_sensitive(user_prompt)
         with self.uow_factory() as uow:
             return uow.semantic_calls.record_semantic_call(
                 run_id,
@@ -364,6 +372,8 @@ class SemanticCallService:
         schema: Mapping[str, Any],
         input_token_estimate: int,
         system_prompt_hash: str = "",
+        system_prompt: str = "",
+        user_prompt: str = "",
     ) -> UUID:
         _run_id, status = self._authorize(context, SemanticAuthority.LOCAL_MODEL)
         return self._record_model_call(
@@ -378,6 +388,8 @@ class SemanticCallService:
             schema=schema,
             input_token_estimate=input_token_estimate,
             system_prompt_hash=system_prompt_hash,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
         )
 
     def start_local_query_planner_call(
@@ -393,6 +405,8 @@ class SemanticCallService:
         schema: Mapping[str, Any],
         input_token_estimate: int,
         system_prompt_hash: str = "",
+        system_prompt: str = "",
+        user_prompt: str = "",
     ) -> UUID:
         _run_id, status = self._authorize_local_query_planner(
             context,
@@ -414,6 +428,8 @@ class SemanticCallService:
             schema=schema,
             input_token_estimate=input_token_estimate,
             system_prompt_hash=system_prompt_hash,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
         )
 
     def finish_model_call(

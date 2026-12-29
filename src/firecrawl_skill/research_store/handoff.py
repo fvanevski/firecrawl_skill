@@ -16,7 +16,7 @@ from .assessment.coverage import summarize_coverage
 from .assessment.validation import bounded_citation_ready_output
 from .completion_provenance import (
     json_sha256,
-    load_authoritative_completion_provenance,
+    check_ended_run,
 )
 from .coverage_target_authority import coverage_target_text
 from .research_controller_contract import HANDOFF_SCHEMA_VERSION
@@ -57,11 +57,7 @@ def build_handoff(
             if snapshot is not None
             else uow.coverage.current_ledger(status.id)
         )
-        completion = (
-            load_authoritative_completion_provenance(uow, status.id)
-            if status.state == "completed"
-            else None
-        )
+        completion = check_ended_run(uow, status.id)
 
     authority: dict[str, Any] = {}
     if record is not None:

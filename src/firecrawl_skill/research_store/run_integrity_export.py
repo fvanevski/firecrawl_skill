@@ -1,4 +1,4 @@
-"""Bounded, secret-safe, one-snapshot run exports for ARC-15 / issue #221."""
+"""The stored record of one run: a bounded export, and whether it can be trusted."""
 
 from __future__ import annotations
 
@@ -6,11 +6,15 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+
 from firecrawl_skill.research_store.export_serialization import json_default
 
+from .completion_provenance import CompletionProvenanceError, check_ended_run
+from .composition import build_run_service
 from .index_census import (
     CENSUS_CLASSES,
     PENDING_CLASSES,
@@ -18,8 +22,7 @@ from .index_census import (
     fingerprint_of_chunks,
 )
 
-EXPORT_RUN_SCHEMA_VERSIONS = ("export-run-v1", "export-run-v2")
-INTEGRITY_SCHEMA_VERSIONS = ("integrity-v1",)
+ENDED_WITHOUT_ANSWER = frozenset({"partial", "failed", "cancelled"})
 SECTION_ITEM_LIMIT = 50
 NESTED_ITEM_LIMIT = 25
 MAPPING_ITEM_LIMIT = 100
@@ -507,11 +510,21 @@ def _diagnostics(
     census: Mapping[str, Any] | None,
     timing: Mapping[str, Any],
     unresolved_search: int,
-    completion_counts: Mapping[str, int],
+    completion: Mapping[str, Any],
 ) -> dict[str, Any]:
     domains: dict[str, dict[str, Any]] = {}
     seal = membership.get("active_seal")
-    if seal is None:
+    # A run can end before it has any page to protect or index.
+    nothing_sealed = (
+        run.get("state") in ENDED_WITHOUT_ANSWER and seal is None and checkpoint is None
+    )
+    not_applicable = {
+        "status": "not_applicable",
+        "reason_code": "run_ended_before_pages_were_sealed",
+    }
+    if nothing_sealed:
+        domains["membership"] = dict(not_applicable)
+    elif seal is None:
         domains["membership"] = {
             "status": "inconclusive",
             "reason_code": (
@@ -541,7 +554,9 @@ def _diagnostics(
             "observed_chunk_count": membership["exact_chunk_count"],
         }
 
-    if census is None:
+    if nothing_sealed:
+        domains["indexing"] = dict(not_applicable)
+    elif census is None:
         domains["indexing"] = {
             "status": "inconclusive",
             "reason_code": "exact_index_census_unavailable",
@@ -553,7 +568,7 @@ def _diagnostics(
         waiting = checkpoint is None and set(noncomplete) <= set(PENDING_CLASSES)
         domains["indexing"] = {
             "status": (
-                "pass" if not noncomplete else "inconclusive" if waiting else "failure"
+                "pass" if not noncomplete else "pending" if waiting else "failure"
             ),
             "reason_code": (
                 "index_membership_complete"
@@ -574,7 +589,9 @@ def _diagnostics(
         }
     else:
         counts = _terminal_counts(terminal)
-        if counts is None and checkpoint is None and seal is not None:
+        if counts is None and nothing_sealed:
+            domains["terminal_decision"] = dict(not_applicable)
+        elif counts is None and checkpoint is None and seal is not None:
             domains["terminal_decision"] = {
                 "status": "pass",
                 "reason_code": "terminal_decision_did_not_wait_for_the_index",
@@ -612,38 +629,35 @@ def _diagnostics(
         "unresolved_response_count": unresolved_search,
     }
 
-    if run.get("state") == "completed":
-        required = (
-            "evidence_packets",
-            "research_claims",
-            "claim_evidence_links",
-        )
-        missing = [name for name in required if completion_counts.get(name, 0) <= 0]
-        domains["completion"] = {
-            "status": "failure" if missing else "pass",
-            "reason_code": (
-                "completed_run_missing_persisted_completion_provenance"
-                if missing
-                else "completed_run_has_persisted_completion_provenance"
-            ),
-            "missing_evidence_domains": missing,
-            "note": "The production completion guard remains the semantic authority.",
-        }
-    else:
-        domains["completion"] = {
-            "status": "inconclusive",
-            "reason_code": "noncompleted_run_has_no_required_authoritative_completion",
-        }
+    domains["completion"] = dict(completion)
+    return {"overall_status": _overall_status(domains), "domains": domains}
 
+
+def _overall_status(domains: Mapping[str, Mapping[str, Any]]) -> str:
+    """The index can be rebuilt, so unfinished index work is not a fault."""
     statuses = {domain["status"] for domain in domains.values()}
-    overall = (
-        "failure"
-        if "failure" in statuses
-        else "inconclusive"
-        if "inconclusive" in statuses
-        else "pass"
+    return next(
+        (status for status in ("failure", "inconclusive") if status in statuses),
+        "pass",
     )
-    return {"overall_status": overall, "domains": domains}
+
+
+def _completion_domain(
+    connection: Any, run_id: UUID, run: Mapping[str, Any]
+) -> dict[str, Any]:
+    if run.get("state") not in {"completed", *ENDED_WITHOUT_ANSWER}:
+        return {"status": "inconclusive", "reason_code": "run_has_not_ended"}
+    try:
+        # The savepoint keeps the export's transaction usable after a rejection.
+        with connection.transaction():
+            check_ended_run(SimpleNamespace(connection=connection), run_id)
+    except CompletionProvenanceError as exc:
+        return {
+            "status": "failure",
+            "reason_code": "stored_evidence_does_not_verify",
+            "detail": _safe(str(exc)),
+        }
+    return {"status": "pass", "reason_code": "stored_evidence_verifies"}
 
 
 def _core_sections(cursor: Any, run_id: UUID) -> dict[str, dict[str, Any]]:
@@ -853,18 +867,12 @@ def _connect(config: Any):
     return connect(config.database_url)
 
 
-def _build_v2(
-    config: Any,
-    identifier: str,
-    *,
-    schema_version: str,
-    artifact_kind: str,
-) -> dict[str, Any]:
+def build_run_export(config: Any, identifier: str) -> dict[str, Any]:
+    """Return the whole stored record of a run, bounded and without secrets."""
     with _connect(config) as connection, connection.cursor() as cursor:
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         transaction = _transaction(cursor)
-        if artifact_kind == "run-export":
-            transaction.pop("observed_at")
+        transaction.pop("observed_at")
         run = _resolve_run(cursor, identifier)
         run_id = UUID(str(run["id"]))
         database_schema = _schema_version(cursor)
@@ -899,17 +907,6 @@ def _build_v2(
         unresolved_search = int(cursor.fetchone()[0])
         timing = _terminal_timing(cursor, run_id, census_ids, fingerprint)
         projection = _projection(cursor, census_ids, fingerprint)
-        completion_counts = {
-            name: sections[name]["exact_count"]
-            for name in (
-                "evidence_packets",
-                "semantic_calls",
-                "semantic_artifacts",
-                "synthesis_stages",
-                "research_claims",
-                "claim_evidence_links",
-            )
-        }
         diagnostics = _diagnostics(
             run,
             membership,
@@ -919,11 +916,11 @@ def _build_v2(
             index["census"],
             timing,
             unresolved_search,
-            completion_counts,
+            _completion_domain(connection, run_id, run),
         )
         return {
-            "artifact_kind": artifact_kind,
-            "schema_version": schema_version,
+            "artifact_kind": "run-export",
+            "schema_version": "export-run-v2",
             "database_schema_version": database_schema,
             "snapshot_transaction": transaction,
             "run": _safe(run),
@@ -949,42 +946,37 @@ def _build_v2(
         }
 
 
-def build_run_export(
-    config: Any, identifier: str, schema_version: str
-) -> dict[str, Any]:
-    if schema_version not in EXPORT_RUN_SCHEMA_VERSIONS:
-        raise ValueError(f"unsupported export-run schema version: {schema_version}")
-    if schema_version == "export-run-v1":
-        with _connect(config) as connection, connection.cursor() as cursor:
-            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            run = _resolve_run(cursor, identifier)
-            run_id = UUID(str(run["id"]))
-            cursor.execute(
-                """SELECT row_to_json(e) FROM retrieval_events e
-                   WHERE e.run_id=%s ORDER BY e.created_at,e.id""",
-                (run_id,),
-            )
-            return {
-                "schema_version": "export-run-v1",
-                "run": _safe(run),
-                "retrieval_events": [_safe(row[0]) for row in cursor.fetchall()],
-            }
-    return _build_v2(
-        config,
-        identifier,
-        schema_version="export-run-v2",
-        artifact_kind="run-export",
+def build_integrity_report(config: Any, identifier: str) -> dict[str, Any]:
+    """Say whether the stored records of a run can be trusted."""
+    export = build_run_export(config, identifier)
+    domains = dict(export["diagnostics"]["domains"])
+    run_id = UUID(str(export["run"]["id"]))
+    domains["stored_pages"] = _stored_pages_domain(
+        build_run_service(config).verify(run_id)
     )
+    return {
+        "schema_version": "integrity-v2",
+        "run_id": export["run"]["external_run_id"],
+        "state": export["run"]["state"],
+        "overall_status": _overall_status(domains),
+        "domains": domains,
+    }
 
 
-def build_integrity_report(
-    config: Any, identifier: str, schema_version: str
-) -> dict[str, Any]:
-    if schema_version not in INTEGRITY_SCHEMA_VERSIONS:
-        raise ValueError(f"unsupported integrity schema version: {schema_version}")
-    return _build_v2(
-        config,
-        identifier,
-        schema_version="integrity-v1",
-        artifact_kind="run-integrity",
-    )
+def _stored_pages_domain(report: Mapping[str, Any]) -> dict[str, Any]:
+    if not report["total"]:
+        return {"status": "not_applicable", "reason_code": "run_stored_no_pages"}
+    damaged = [
+        {key: item[key] for key in ("source", "record_id", "sha256", "state")}
+        for item in report["artifacts"]
+        if item["state"] in {"missing", "hash_mismatch"}
+    ]
+    return {
+        "status": "failure" if damaged else "pass",
+        "reason_code": (
+            "stored_page_missing_or_changed" if damaged else "stored_pages_verify"
+        ),
+        "checked": report["total"],
+        "damaged_count": len(damaged),
+        "damaged": damaged[:NESTED_ITEM_LIMIT],
+    }

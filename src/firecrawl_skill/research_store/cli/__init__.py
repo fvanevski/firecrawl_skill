@@ -42,12 +42,6 @@ from ..reconciliation import (
 )
 from ..retrieval.projection.reconciliation import reconcile_projection_compat
 from ..run_integrity_export import (
-    EXPORT_RUN_SCHEMA_VERSIONS as EXPORT_RUN_SCHEMA_VERSIONS,
-)
-from ..run_integrity_export import (
-    INTEGRITY_SCHEMA_VERSIONS as INTEGRITY_SCHEMA_VERSIONS,
-)
-from ..run_integrity_export import (
     build_integrity_report as build_integrity_report,
 )
 from ..run_integrity_export import (

@@ -153,19 +153,10 @@ def parser():
     export_run = sub.add_parser("export-run")
     export_run.add_argument("id")
     export_run.add_argument("--output", required=True)
-    export_run.add_argument(
-        "--schema-version",
-        default="export-run-v2",
-        help="Export schema version",
+    integrity = sub.add_parser(
+        "integrity", help="Say whether the stored records of a run can be trusted"
     )
-    integrity = sub.add_parser("integrity")
     integrity.add_argument("id")
-    integrity.add_argument("--output", required=True)
-    integrity.add_argument(
-        "--schema-version",
-        default="integrity-v1",
-        help="Integrity report schema version",
-    )
 
     run_start = sub.add_parser("run-start")
     run_start.add_argument("external_id")
@@ -247,15 +238,6 @@ def parser():
     run_annotate.add_argument("--expected-revision", type=int)
     run_annotate.add_argument("--idempotency-key")
     run_annotate.add_argument("--actor", default="cli")
-    run_verify = sub.add_parser("run-verify")
-    run_verify.add_argument("external_id")
-    run_verify.add_argument("--output", default="-")
-    run_verify.add_argument(
-        "--allow-empty",
-        action="store_true",
-        default=False,
-        help="Exit 0 even when verification is inconclusive (no eligible objects)",
-    )
     run_audit = sub.add_parser("run-audit")
     run_audit.add_argument("external_id")
     run_audit.add_argument("--target-hash")

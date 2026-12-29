@@ -223,37 +223,7 @@ def test_export_invocation_is_byte_reproducible_and_read_only(
 
 
 @requires_postgres
-def test_export_run_v1_remains_byte_reproducible(
-    tmp_path, monkeypatch, prepared_export_database
-):
-    config = _config(tmp_path)
-    external_id = f"fr_export_v1_{uuid4().hex}"
-    run = build_run_service(config).create(
-        "v1 compatibility", external_id, execution_mode="autonomous_local"
-    )
-    same_time = datetime(2026, 8, 3, 12, 0, tzinfo=timezone.utc)
-    with connect(TEST_DSN) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            """INSERT INTO retrieval_events(id,run_id,stage,query,created_at)
-                 VALUES (%s,%s,'semantic','second',%s),(%s,%s,'lexical','first',%s)""",
-            (UUID(int=2), run.id, same_time, UUID(int=1), run.id, same_time),
-        )
-    _configure_env(monkeypatch, config)
-    first, second = tmp_path / "v1-a.json", tmp_path / "v1-b.json"
-    args = ["export-run", external_id, "--schema-version", "export-run-v1"]
-    assert store_cli.main([*args, "--output", str(first)]) == 0
-    assert store_cli.main([*args, "--output", str(second)]) == 0
-    assert first.read_bytes() == second.read_bytes()
-    payload = _assert_canonical_file(first)
-    assert payload["schema_version"] == "export-run-v1"
-    assert [event["id"] for event in payload["retrieval_events"]] == [
-        str(UUID(int=1)),
-        str(UUID(int=2)),
-    ]
-
-
-@requires_postgres
-def test_export_run_v2_is_bounded_snapshot_read_only_and_rejects_fake_versions(
+def test_export_run_is_a_bounded_read_only_snapshot(
     tmp_path, monkeypatch, prepared_export_database
 ):
     config = _config(tmp_path)
@@ -283,22 +253,10 @@ def test_export_run_v2_is_bounded_snapshot_read_only_and_rejects_fake_versions(
     assert section["truncated"] is True
     assert len(section["sha256"]) == 64
     assert first.read_bytes() == second.read_bytes()
-    with pytest.raises(SystemExit) as exc:
-        store_cli.main(
-            [
-                "export-run",
-                external_id,
-                "--output",
-                str(tmp_path / "bad.json"),
-                "--schema-version",
-                "export-run-custom",
-            ]
-        )
-    assert exc.value.code == 2
 
 
 @requires_postgres
-def test_integrity_is_run_scoped_and_ignores_other_run_leases(
+def test_export_run_is_run_scoped_and_ignores_other_run_leases(
     tmp_path, monkeypatch, prepared_export_database
 ):
     config = _config(tmp_path)
@@ -322,7 +280,7 @@ def test_integrity_is_run_scoped_and_ignores_other_run_leases(
         )
     _configure_env(monkeypatch, config)
     output = tmp_path / "scoped.json"
-    assert store_cli.main(["integrity", target_external, "--output", str(output)]) == 0
+    assert store_cli.main(["export-run", target_external, "--output", str(output)]) == 0
     payload = _assert_canonical_file(output)
     assert payload["index_job_census"]["expected"] == len(target_rows)
     assert payload["sections"]["index_jobs"]["exact_count"] == len(target_rows)
@@ -339,7 +297,7 @@ def test_integrity_is_run_scoped_and_ignores_other_run_leases(
 
 
 @requires_postgres
-def test_integrity_redacts_entire_artifact_and_stdout(
+def test_export_run_redacts_entire_artifact_and_stdout(
     tmp_path, monkeypatch, capsys, prepared_export_database
 ):
     config = _config(tmp_path)
@@ -361,18 +319,17 @@ def test_integrity_redacts_entire_artifact_and_stdout(
         )
     _configure_env(monkeypatch, config)
     output = tmp_path / "redacted.json"
-    assert store_cli.main(["integrity", external_id, "--output", str(output)]) == 0
+    assert store_cli.main(["export-run", external_id, "--output", str(output)]) == 0
     stdout = capsys.readouterr().out
     text = output.read_text(encoding="utf-8")
     for secret in (access_key, signature, "top-secret-token"):
         assert secret not in text
         assert secret not in stdout
     assert "***REDACTED***" in text
-    assert '"status":"written"' in stdout.replace(" ", "")
 
 
 @requires_postgres
-def test_integrity_reports_running_live_at_terminal_then_later_completion(
+def test_export_run_reports_running_live_at_terminal_then_later_completion(
     tmp_path, monkeypatch, prepared_export_database
 ):
     config = _config(tmp_path)
@@ -425,7 +382,7 @@ def test_integrity_reports_running_live_at_terminal_then_later_completion(
         )
     _configure_env(monkeypatch, config)
     output = tmp_path / "late.json"
-    assert store_cli.main(["integrity", external_id, "--output", str(output)]) == 0
+    assert store_cli.main(["export-run", external_id, "--output", str(output)]) == 0
     payload = _assert_canonical_file(output)
     timing = payload["terminal_index_timing"]
     assert timing["terminal_census_running_live_count"] == 1
@@ -436,7 +393,7 @@ def test_integrity_reports_running_live_at_terminal_then_later_completion(
 
 
 @requires_postgres
-def test_integrity_golden_preserves_audited_1344_complete_plus_32_live_census(
+def test_export_run_golden_preserves_audited_1344_complete_plus_32_live_census(
     tmp_path, monkeypatch, prepared_export_database
 ):
     config = _config(tmp_path)
@@ -471,7 +428,7 @@ def test_integrity_golden_preserves_audited_1344_complete_plus_32_live_census(
     )
     _configure_env(monkeypatch, config)
     output = tmp_path / "golden.json"
-    assert store_cli.main(["integrity", external_id, "--output", str(output)]) == 0
+    assert store_cli.main(["export-run", external_id, "--output", str(output)]) == 0
     payload = _assert_canonical_file(output)
     persisted = payload["terminal_index_timing"]["terminal_decision"]["state_census"]
     assert persisted["expected"] == 1376
@@ -482,7 +439,7 @@ def test_integrity_golden_preserves_audited_1344_complete_plus_32_live_census(
 
 
 @requires_postgres
-def test_integrity_exports_execution_mode_history(
+def test_export_run_exports_execution_mode_history(
     tmp_path, monkeypatch, prepared_export_database
 ):
     config = _config(tmp_path)
@@ -501,10 +458,27 @@ def test_integrity_exports_execution_mode_history(
     )
     _configure_env(monkeypatch, config)
     output = tmp_path / "mode.json"
-    assert store_cli.main(["integrity", external_id, "--output", str(output)]) == 0
+    assert store_cli.main(["export-run", external_id, "--output", str(output)]) == 0
     payload = _assert_canonical_file(output)
     history = payload["sections"]["run_mode_history"]
     assert history["exact_count"] == 1
     event = history["items"][0]
     assert event["event_type"] == "run.execution_mode_changed"
     assert event["payload"]["next_mode"] == "agent_led"
+
+
+@requires_postgres
+def test_integrity_gives_no_verdict_on_a_run_that_has_not_ended(
+    tmp_path, monkeypatch, capsys, prepared_export_database
+):
+    config = _config(tmp_path)
+    external_id = f"fr_open_{uuid4().hex}"
+    build_run_service(config).create(
+        "not ended", external_id, execution_mode="autonomous_local"
+    )
+    _configure_env(monkeypatch, config)
+    assert store_cli.main(["integrity", external_id]) == 0
+    verdict = json.loads(capsys.readouterr().out)
+    assert verdict["overall_status"] == "inconclusive"
+    assert verdict["domains"]["completion"]["reason_code"] == "run_has_not_ended"
+    assert verdict["domains"]["stored_pages"]["status"] == "not_applicable"

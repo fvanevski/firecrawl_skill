@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sys
-import tempfile
 from pathlib import Path
 from uuid import UUID
 
@@ -17,7 +16,8 @@ COMMANDS = {
     "run-reopen",
     "run-cancel",
     "run-annotate",
-    "run-verify",
+    "export-run",
+    "integrity",
     "run-audit",
     "run-compare",
 }
@@ -177,22 +177,13 @@ def run(args, config, deps) -> int:
         )
         print(deps.dumps(result))
         return 0
-    if command == "run-verify":
-        run_service = deps.build_run_service(config)
-        status = run_service.status(external_id=args.external_id)
-        result = run_service.verify(status.id)
-        if args.output == "-":
-            print(deps.dumps(result))
-        else:
-            with tempfile.NamedTemporaryFile(
-                "w", suffix=".json", delete=False, dir=str(Path(args.output).parent)
-            ) as file:
-                json.dump(result, file, indent=2, sort_keys=True)
-                file.write("\n")
-            print(deps.dumps({"status": "written", "path": file.name}))
-        if result["status"] == "inconclusive" and not args.allow_empty:
-            return 1
+    if command == "export-run":
+        deps._export_json(Path(args.output), deps.build_run_export(config, args.id))
         return 0
+    if command == "integrity":
+        verdict = deps.build_integrity_report(config, args.id)
+        print(deps.dumps(verdict))
+        return 1 if verdict["overall_status"] == "failure" else 0
     if command == "run-audit":
         run_service = deps.build_run_service(config)
         status = run_service.status(external_id=args.external_id)

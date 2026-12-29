@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from psycopg import IntegrityError
+
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -189,6 +191,78 @@ def _require_sha256(value: Any, label: str) -> str:
     return normalized
 
 
+def _check_stored_claims(
+    cur: Any,
+    run_id: UUID,
+    packet_revision: int,
+    claims: list[dict[str, Any]],
+    suffix: str = "",
+) -> None:
+    """Require every claim of the packet to be stored as the packet has it."""
+    cur.execute(
+        """SELECT claim_id,statement,semantic_status,evidence_packet_revision
+             FROM research_claims
+            WHERE run_id=%s"""
+        + suffix,
+        (run_id,),
+    )
+    stored = {str(row[0]): (row[1], str(row[2]), int(row[3])) for row in cur.fetchall()}
+    for claim in claims:
+        found = stored.get(str(claim["claim_id"]))
+        if found is None:
+            raise CompletionProvenanceError(
+                "EvidencePacket claim is not backed by a persisted research_claim"
+            )
+        if found != (
+            claim.get("statement"),
+            str(claim.get("semantic_status")),
+            packet_revision,
+        ):
+            raise CompletionProvenanceError(
+                "EvidencePacket claim does not match current persisted claim provenance"
+            )
+
+
+def check_ended_run(uow: Any, run_id: UUID) -> CompletionProvenance | None:
+    """Check the stored evidence of an ended run again.
+
+    A completed run must still give the digests that were stored when it completed.
+    A run that ended without completing makes no such promise, but the claims it
+    returns must be the ones that were checked.
+    """
+    with uow.connection.cursor() as cur:
+        cur.execute(
+            """SELECT state::text,source_manifest_sha256,answer_sha256,
+                      EXISTS(SELECT 1 FROM synthesis_stages WHERE run_id=run.id)
+                 FROM research_runs run WHERE id=%s""",
+            (run_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            raise CompletionProvenanceError("research run was not found")
+        state, source_sha256, answer_sha256, wrote_report = row
+        if state != "completed":
+            cur.execute(
+                """SELECT packet_revision,payload FROM evidence_packets
+                    WHERE run_id=%s ORDER BY packet_revision DESC LIMIT 1""",
+                (run_id,),
+            )
+            packet = cur.fetchone()
+            if packet is not None:
+                claims = packet[1].get("claims") or []
+                _check_stored_claims(cur, run_id, int(packet[0]), claims)
+            return None
+    provenance = load_authoritative_completion_provenance(uow, run_id)
+    # Older runs that wrote a report stored the digest of that report.
+    if source_sha256 != provenance.source_manifest_sha256 or (
+        not wrote_report and answer_sha256 != provenance.answer_sha256
+    ):
+        raise CompletionProvenanceError(
+            "the evidence no longer matches the digests stored at completion"
+        )
+    return provenance
+
+
 def load_authoritative_completion_provenance(
     uow: Any,
     run_id: UUID,
@@ -227,8 +301,12 @@ def load_authoritative_completion_provenance(
                 "completion requires an active exact PostgreSQL membership seal"
             )
         seal_id = _require_uuid(seal[0], "membership seal id")
-        cur.execute("SELECT validate_run_asset_membership_seal(%s)", (seal_id,))
-        cur.fetchone()
+        try:
+            cur.execute("SELECT validate_run_asset_membership_seal(%s)", (seal_id,))
+        except IntegrityError as exc:
+            raise CompletionProvenanceError(
+                f"the membership seal does not verify: {exc.diag.message_primary}"
+            ) from exc
         seal_revision = int(seal[1])
         source_hash = _require_sha256(seal[2], "membership seal hash")
         expected_asset_count = int(seal[3])
@@ -409,33 +487,7 @@ def load_authoritative_completion_provenance(
                 "completed research requires persisted evidence links for every claim"
             )
 
-        cur.execute(
-            """SELECT claim_id,statement,semantic_status,evidence_packet_revision
-                 FROM research_claims
-                WHERE run_id=%s"""
-            + (" FOR UPDATE" if for_update else ""),
-            (run_id,),
-        )
-        persisted_claims = {
-            str(row[0]): (row[1], str(row[2]), int(row[3])) for row in cur.fetchall()
-        }
-        for claim in claims:
-            claim_id = str(claim["claim_id"])
-            persisted = persisted_claims.get(claim_id)
-            if persisted is None:
-                raise CompletionProvenanceError(
-                    "EvidencePacket claim is not backed by a persisted research_claim"
-                )
-            statement, semantic_status, persisted_revision = persisted
-            if (
-                statement != claim.get("statement")
-                or semantic_status != str(claim.get("semantic_status"))
-                or persisted_revision != packet_revision
-            ):
-                raise CompletionProvenanceError(
-                    "EvidencePacket claim does not match current persisted claim "
-                    "provenance"
-                )
+        _check_stored_claims(cur, run_id, packet_revision, claims, suffix)
 
         cur.execute(
             """SELECT claim_id,passage_id,snapshot_id,relationship
@@ -512,6 +564,7 @@ def resolve_completion_assertions(
 __all__ = [
     "CompletionProvenance",
     "CompletionProvenanceError",
+    "check_ended_run",
     "json_sha256",
     "load_authoritative_completion_provenance",
     "normalize_sha256",

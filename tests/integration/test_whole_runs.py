@@ -68,6 +68,7 @@ class World:
         self.rounds = rounds
         self.pages = {url: text for found in rounds for url, text in found.items()}
         self.events: Counter[str] = Counter()
+        self.prompts: list[tuple[str, str]] = []
         self.bad_plans = 0
         self.official_rounds = 99
         self.down: set[str] = set()
@@ -151,6 +152,7 @@ class World:
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
         prompt = body["messages"][-1]["content"]
+        self.prompts.append((body["messages"][0]["content"], prompt))
         for field, step in (
             ("research_questions", self._intent),
             ("queries", self._plan),
@@ -420,8 +422,8 @@ class Lab:
             )
         return {**result, "exit": process.returncode, "stderr": err}
 
-    def run(self, *args: str, **env: str) -> dict[str, Any]:
-        return self.finish(self.start(*args, **env))
+    def run(self, *args: str, script: str = "fresearch", **env: str) -> dict[str, Any]:
+        return self.finish(self.start(*args, script=script, **env))
 
     def kill(self, process: subprocess.Popen[str]) -> str:
         """Kill the run at the point it is held, and return its public ID."""
@@ -1192,3 +1194,129 @@ def test_finding_nothing_is_not_an_outage(lab: Any) -> None:
     result = lab(World({QUESTION: ANSWER}, [{}])).run("run", QUESTION)
     assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
     assert "could not" not in " ".join(result["limitations"]), result
+
+
+def _integrity(run: Lab, run_id: str) -> tuple[int, dict[str, Any]]:
+    verdict = run.run("integrity", run_id, script="research-db")
+    return verdict["exit"], verdict
+
+
+def _faults(verdict: dict[str, Any]) -> set[str]:
+    return {
+        name
+        for name, domain in verdict["domains"].items()
+        if domain["status"] not in {"pass", "pending", "not_applicable"}
+    }
+
+
+@pytest.mark.parametrize(
+    "case", ["answered", "half answered", "nothing found", "nothing kept", "curated"]
+)
+def test_the_integrity_check_passes_every_kind_of_good_run(lab: Any, case: str) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    if case == "half answered":
+        world = _half_answered()
+    elif case == "nothing found":
+        world.rounds = [{}]
+    if case == "curated":
+        run, run_id = _curated(lab, _two_questions())
+        code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+        assert code == 0, said
+    else:
+        run = lab(world)
+        options = ["--retained-only"] if case == "nothing kept" else []
+        objective = BOTH if case == "half answered" else QUESTION
+        run_id = run.run("run", *options, objective)["run_id"]
+    code, verdict = _integrity(run, run_id)
+    assert not _faults(verdict), verdict
+    assert (code, verdict["overall_status"]) == (0, "pass")
+
+
+def _damage(run: Lab, *statements: str) -> None:
+    """Change stored records behind the back of the rules that protect them."""
+    with connect(run.dsn) as connection:
+        connection.execute("SET session_replication_role=replica")
+        for statement in statements:
+            assert connection.execute(statement).rowcount > 0, statement
+
+
+_NEW_CLAIM = "UPDATE research_claims SET statement='Port 1 is used.'"
+_NEW_PACKET_CLAIM = (
+    "UPDATE evidence_packets SET payload="
+    "jsonb_set(payload,'{claims,0,statement}','\"Port 1 is used.\"')"
+)
+
+
+@pytest.mark.parametrize(
+    ("damage", "domain"),
+    [
+        ([_NEW_CLAIM], "completion"),
+        ([_NEW_CLAIM, _NEW_PACKET_CLAIM], "completion"),
+        (["DELETE FROM claim_evidence_links"], "completion"),
+        (["UPDATE research_runs SET answer_sha256=repeat('0',64)"], "completion"),
+        (
+            ["UPDATE research_runs SET source_manifest_sha256=repeat('0',64)"],
+            "completion",
+        ),
+        (
+            [
+                "UPDATE run_asset_membership_members SET chunk_ids=ARRAY[gen_random_uuid()]"
+            ],
+            "completion",
+        ),
+        ([], "stored_pages"),
+    ],
+    ids=[
+        "claim",
+        "claim everywhere",
+        "link",
+        "digest",
+        "page list",
+        "membership",
+        "page",
+    ],
+)
+def test_the_integrity_check_fails_a_damaged_run(
+    lab: Any, damage: list[str], domain: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.run("run", QUESTION)["run_id"]
+    if damage:
+        _damage(run, *damage)
+    else:
+        ((digest,),) = run.sql("SELECT content_sha256 FROM asset_snapshots")
+        (page,) = Path(run.env["BLOB_ROOT"]).rglob(f"*{digest[8:]}*")
+        page.chmod(0o600)
+        page.write_bytes(b"something else")
+    code, verdict = _integrity(run, run_id)
+    assert domain in _faults(verdict), verdict
+    assert (code, verdict["overall_status"]) == (1, "failure")
+    if damage:
+        assert run.run("result", run_id).get("handoff") is None
+
+
+def test_the_integrity_check_fails_a_damaged_partial_run(lab: Any) -> None:
+    run = lab(_half_answered())
+    run_id = run.run("run", BOTH)["run_id"]
+    _damage(run, _NEW_CLAIM)
+    code, verdict = _integrity(run, run_id)
+    assert (code, _faults(verdict)) == (1, {"completion"}), verdict
+
+
+def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.bad_plans = 1
+    run_id = run.run("run", QUESTION)["run_id"]
+    shown = run.run("prompts", "--run", run_id, script="finspect")["items"]
+    sent = [
+        (attempt["system_prompt"], attempt["user_prompt"])
+        for call in shown
+        for attempt in call["attempts"]
+    ]
+    assert sorted(sent) == sorted(run.world.prompts)
+    assert all(call["matches_recorded_hash"] for call in shown)
+    assert any(len(call["attempts"]) == 2 for call in shown), "no retry was shown"
+    (claims,) = run.run(
+        "prompts", "--run", run_id, "--stage", "claim_extraction", script="finspect"
+    )["items"]
+    assert ANSWER in json.dumps(claims["answers"])

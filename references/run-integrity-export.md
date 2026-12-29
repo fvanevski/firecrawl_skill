@@ -1,25 +1,28 @@
 <!-- @format -->
 
-# Run Integrity and Offline Export Contract
+# Checking and exporting one run
 
-Issue #221 / ARC-15 defines the supported offline audit surface for one research run. PostgreSQL remains authoritative for lifecycle, acquisition provenance, immutable artifacts, staged promotion, exact completion membership, durable index jobs, synthesis provenance, and terminal decisions. Qdrant is a rebuildable projection and is never used by this export as lifecycle or exact-membership authority.
+PostgreSQL holds the record of a run and `BLOB_ROOT` holds the page bytes. Two commands read them offline. Neither changes anything, and Qdrant is not consulted.
 
 ## Commands
 
 ```bash
-scripts/research-db export-run 'fr_<uuid>' --output run.json
-scripts/research-db export-run 'fr_<uuid>' --schema-version export-run-v1 --output legacy-run.json
-scripts/research-db integrity 'fr_<uuid>' --output integrity.json
-scripts/frun integrity 'fr_<uuid>' --output integrity.json
+scripts/research-db integrity 'fr_<uuid>'                      # can the records be trusted?
+scripts/research-db export-run 'fr_<uuid>' --output run.json   # the whole record, bounded
+scripts/finspect prompts --run 'fr_<uuid>' [--stage NAME]      # what the model was asked and answered
 ```
 
-`export-run` defaults to `export-run-v2`; the only supported compatibility version is `export-run-v1`. `integrity` supports `integrity-v1`. Unknown schema labels are rejected by argument parsing rather than copied into an artifact.
+`integrity` (also `scripts/frun integrity`) prints its verdict as `integrity-v2` JSON. It exits 1 for `failure`, otherwise 0. `export-run` writes `export-run-v2`. It leaves out the transaction time, so the same stored state gives the same bytes.
 
-`export-run-v1` preserves the historical minimal `{schema_version, run, retrieval_events}` presentation contract. `export-run-v2` and `integrity-v1` use the complete bounded contract below. Presentation exports omit the transaction timestamp so a fixed PostgreSQL state remains byte reproducible. Integrity artifacts retain the snapshot observation timestamp because it is audit evidence.
+## Model prompts
+
+Each row in `semantic_calls` keeps the system and user prompt that were sent, in `request`. A retry adds a correction to the user prompt; that text is kept with the attempt. `finspect prompts` puts them together for each attempt, next to the answers and errors. `matches_recorded_hash` compares the prompt with the hash taken when it was sent. It is `null` for calls from before prompts were stored.
+
+Secrets are removed before a prompt is sent, so the stored text is both exact and free of them: Bearer tokens, passwords in addresses, and values that follow names such as `password` or `api_key`.
 
 ## One PostgreSQL snapshot
 
-Every v2/integrity artifact is assembled inside one `REPEATABLE READ, READ ONLY` PostgreSQL transaction. The artifact reports the transaction isolation/read-only mode. All lifecycle, provenance, membership, job, synthesis, and terminal-decision sections therefore describe one consistent database snapshot rather than a sequence of independently changing observations.
+Every export is assembled inside one `REPEATABLE READ, READ ONLY` PostgreSQL transaction. The artifact reports the transaction isolation/read-only mode. All lifecycle, provenance, membership, job, synthesis, and terminal-decision sections therefore describe one consistent database snapshot rather than a sequence of independently changing observations.
 
 The exact index census additionally uses the existing single-statement `census_index_jobs()` production seam. It is supplied only the checkpoint/sealed completion membership and persisted index-definition fingerprint. The census never uses Qdrant point counts to classify completion.
 
@@ -45,7 +48,7 @@ The artifact includes bounded run-scoped sections for lifecycle transitions, ter
 
 Redaction is recursive across the complete artifact, not limited to duplicate blob-reference fields. Common credential-bearing mapping keys, query parameters, assignments, Bearer tokens, URI user-info passwords, and user home-directory paths are sanitized before hashing or serialization. This includes `asset_snapshots.raw_blob_uri`, nested JSON metadata, error/diagnostic text, lease-related metadata, and semantic/search records.
 
-`integrity` never prints the artifact to stdout. Stdout contains only a bounded write acknowledgement with the output path, schema version, run ID, and overall diagnostic status. Tests seed presigned-URI credentials and nested authorization data and assert that neither the full file nor stdout contains the secrets.
+Tests seed credentials in addresses and in nested data, and assert that the file does not contain them.
 
 ## Exact run membership and indexing
 
@@ -65,29 +68,28 @@ The historical terminal census stores class counts and bounded representatives, 
 
 The audited 1,376-member scenario is covered at both layers: the exact census regression constructs 1,344 `complete` plus 32 `running_live` members with zero `claimable`; the integrity regression persists that exact terminal census and proves the offline artifact preserves it. A separate PostgreSQL production-seam regression demonstrates a real running-live member at terminal decision that later completes.
 
-## Diagnostic domains and fail-closed semantics
+## What `integrity` checks
 
-`integrity-v1` reports an overall status derived from structured domains. Each domain emits `pass`, `failure`, or `inconclusive` plus a machine-readable `reason_code`.
+Each domain has a `status`, a machine-readable `reason_code`, and details. `export-run` contains the same domains, except `stored_pages`.
 
-- `membership`: validates active seal counts and checkpoint/set binding; legacy/no-membership history is inconclusive.
-- `indexing`: uses the exact PostgreSQL census. Work the worker will still finish is inconclusive (`index_work_pending`); dead, missing or inconsistent work is a failure. For an old run with an index checkpoint, any non-complete class is a failure. Unavailable exact census is inconclusive.
-- `terminal_decision`: fails when the persisted terminal census contains non-complete index work; passes for a locked run without a checkpoint, because it did not wait for the index; absent/unstructured historical census is inconclusive.
-- `search_provenance`: persisted `historical_unresolved` or `unresolved_compatibility` responses are reported as inconclusive rather than reconstructed.
-- `completion`: a `completed` run must have persisted evidence packets, claims and claim/evidence links. A missing one is a failure. Presence is diagnostic evidence only; the production completion guard decides whether they are valid.
+- `completion`: runs the check that a run must pass to complete again, on the stored evidence. A completed run must also still give the digests stored when it completed. For a run that ended without completing, the stored claims must equal the checked ones. A run that has not ended is `inconclusive`. `fresearch result` uses the same check and returns no result if it fails.
+- `stored_pages`: every page and provider response must exist in `BLOB_ROOT` with the right hash.
+- `membership`: the locked set of pages has the recorded counts and agrees with its index checkpoint. An old checkpoint without a lock is `inconclusive`.
+- `indexing`: uses the exact PostgreSQL census. Work that the worker will still finish is `pending`; dead, missing or inconsistent work is a `failure`. For an old run with an index checkpoint, any unfinished work is a `failure`.
+- `terminal_decision`: a `failure` if the census stored with the decision has unfinished index work. A locked run without a checkpoint did not wait for the index, and passes.
+- `search_provenance`: searches from old versions with an unresolved origin are `inconclusive`.
 
-A failure outranks inconclusive; inconclusive outranks pass. The export itself never mutates lifecycle state or satisfies a completion gate.
+`not_applicable` means that the run ended before it had anything to check there. The overall status is `failure` if any domain failed, else `inconclusive` if any is, else `pass`. `pending` index work does not change it, because an answer does not depend on the index.
+
+Old runs that wrote a report stored the digest of that report, so only their page digest is compared.
 
 ## Qdrant reconciliation boundary
 
 The offline export records the persisted index definition, PostgreSQL manifest totals, and cached point-count observations when available. Its reconciliation status is intentionally `inconclusive` with `authoritative_for_completion=false` because it does not perform a live Qdrant read. Operators may run the normal reconciliation tooling separately, but neither live nor cached Qdrant point counts become lifecycle or exact-membership authority.
 
-## Compatibility and rollback
-
-This change adds no database schema migration. It consumes the existing through-0044 persisted authority model. Source rollback does not require a database downgrade. `export-run-v1` remains available for consumers that require the prior minimal schema; v2/integrity consumers must honor bounded section envelopes and diagnostic reason codes.
-
 ## Verification matrix
 
-Issue-specific validation is in `tests/integration/test_explicit_export_reproducibility.py`, with exact census classification in `tests/unit/test_index_census.py`. Required repository validation remains:
+Issue-specific validation is in `tests/integration/test_whole_runs.py` (good and damaged runs, prompts) and `tests/integration/test_explicit_export_reproducibility.py`, with exact census classification in `tests/unit/test_index_census.py`. Required repository validation remains:
 
 ```bash
 rtk proxy ruff check .
