@@ -1,5 +1,9 @@
 """What is stored of a prompt must not contain a secret."""
 
+import json
+
+import pytest
+
 from firecrawl_skill.research_store.semantic_service import redact_sensitive
 
 SECRET = "s3cr3t-value"
@@ -23,4 +27,49 @@ def test_secrets_are_removed_from_a_prompt_once_and_for_all() -> None:
 
 def test_addresses_without_a_password_are_kept() -> None:
     text = "See https://example.test:8080/a and mail someone@example.test"
+    assert redact_sensitive(text) == text
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'{{"password": "{SECRET}", "port": 5432}}',
+        f"{{'api_key': '{SECRET}'}}",
+        f'api_key="{SECRET}"',
+        f"client_secret={SECRET}",
+        f"export AWS_SECRET_ACCESS_KEY={SECRET}",
+        f"DB_PASSWORD: {SECRET}",
+        f"MY_ACCESS_TOKEN = {SECRET}",
+        f'"private_key": "{SECRET} {SECRET}"',
+        f"Authorization: Basic {SECRET}",
+        f'{{"Authorization": "Basic {SECRET}"}}',
+        f"-H 'authorization: token {SECRET}'",
+        f"-----BEGIN RSA PRIVATE KEY-----\n{SECRET}\n-----END RSA PRIVATE KEY-----",
+    ],
+)
+def test_common_forms_of_a_secret_are_removed(line: str) -> None:
+    # Page text reaches the model inside JSON, which escapes quotes and newlines.
+    for prompt in (line, json.dumps({"text": line}), json.dumps([json.dumps(line)])):
+        stored = redact_sensitive(prompt)
+        assert SECRET not in stored, stored
+        assert redact_sensitive(stored) == stored
+
+
+def test_known_key_shapes_are_removed() -> None:
+    for key in ("sk-proj-" + "a1B2" * 8, "ghp_" + "a1B2" * 9, "AKIA" + "ABCD" * 4):
+        assert key not in redact_sensitive(f"use {key} here")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The primary_key: an integer column",
+        "max_tokens: 4096 and pad_token = eos",
+        "The secret of good caching is measuring.",
+        "Password authentication is the default method.",
+        "Authorization: users need the read role.",
+        "The skill sk-learn and risk-free",
+    ],
+)
+def test_ordinary_documentation_is_kept(text: str) -> None:
     assert redact_sensitive(text) == text

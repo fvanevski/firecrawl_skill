@@ -223,13 +223,54 @@ def _check_stored_claims(
             )
 
 
-def check_ended_run(uow: Any, run_id: UUID) -> CompletionProvenance | None:
-    """Check the stored evidence of an ended run again.
+_PARTIAL_EVIDENCE = (
+    "SELECT payload FROM research_specs WHERE run_id=%s ORDER BY spec_revision",
+    "SELECT packet_revision,payload FROM evidence_packets WHERE run_id=%s "
+    "ORDER BY packet_revision",
+    "SELECT coverage_revision,ledger FROM coverage_snapshots WHERE run_id=%s "
+    "ORDER BY coverage_revision",
+    "SELECT claim_id::text,statement,semantic_status::text,evidence_packet_revision "
+    "FROM research_claims WHERE run_id=%s ORDER BY 1",
+    "SELECT claim_id::text,passage_id::text,snapshot_id::text,relationship::text "
+    "FROM claim_evidence_links WHERE run_id=%s ORDER BY 1,2,3,4",
+    "SELECT seal_revision,status::text,membership_sha256 "
+    "FROM run_asset_membership_seals WHERE run_id=%s ORDER BY seal_revision",
+    "SELECT ordinal,snapshot_id::text,role::text,chunk_ids::text,member_sha256 "
+    "FROM run_asset_membership_members WHERE run_id=%s ORDER BY seal_id::text,ordinal",
+)
 
-    A completed run must still give the digests that were stored when it completed.
-    A run that ended without completing makes no such promise, but the claims it
-    returns must be the ones that were checked.
+
+def partial_evidence_sha256(uow: Any, run_id: UUID) -> str:
+    """Return one digest of everything that the result of a partial run rests on.
+
+    A completed run has to prove much more, and stores the digest of that proof. A
+    partial run may stop anywhere, so its records are only fixed as they are.
     """
+    digest = hashlib.sha256(b"partial-evidence-v1")
+    with uow.connection.cursor() as cur:
+        for query in _PARTIAL_EVIDENCE:
+            cur.execute(query, (run_id,))
+            digest.update(json_sha256(cur.fetchall()).encode())
+    digest.update(json_sha256(uow.coverage.current_ledger(run_id)).encode())
+    return digest.hexdigest()
+
+
+def stored_partial_digest(uow: Any, run_id: UUID) -> str | None:
+    """Return the digest stored when the run ended; older partial runs have none."""
+    with uow.connection.cursor() as cur:
+        cur.execute(
+            """SELECT validation_result->'completion'->>'partial_evidence_sha256'
+                 FROM research_run_transitions
+                WHERE run_id=%s AND next_state='partial'
+                ORDER BY lifecycle_revision DESC LIMIT 1""",
+            (run_id,),
+        )
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def check_ended_run(uow: Any, run_id: UUID) -> CompletionProvenance | None:
+    """Check that the stored evidence is still what it was when the run ended."""
     with uow.connection.cursor() as cur:
         cur.execute(
             """SELECT state::text,source_manifest_sha256,answer_sha256,
@@ -238,27 +279,22 @@ def check_ended_run(uow: Any, run_id: UUID) -> CompletionProvenance | None:
             (run_id,),
         )
         row = cur.fetchone()
-        if row is None:
-            raise CompletionProvenanceError("research run was not found")
-        state, source_sha256, answer_sha256, wrote_report = row
-        if state != "completed":
-            cur.execute(
-                """SELECT packet_revision,payload FROM evidence_packets
-                    WHERE run_id=%s ORDER BY packet_revision DESC LIMIT 1""",
-                (run_id,),
-            )
-            packet = cur.fetchone()
-            if packet is not None:
-                claims = packet[1].get("claims") or []
-                _check_stored_claims(cur, run_id, int(packet[0]), claims)
-            return None
-    provenance = load_authoritative_completion_provenance(uow, run_id)
-    # Older runs that wrote a report stored the digest of that report.
-    if source_sha256 != provenance.source_manifest_sha256 or (
-        not wrote_report and answer_sha256 != provenance.answer_sha256
-    ):
+    if row is None:
+        raise CompletionProvenanceError("research run was not found")
+    state, source_sha256, answer_sha256, wrote_report = row
+    provenance = None
+    if state == "completed":
+        provenance = load_authoritative_completion_provenance(uow, run_id)
+        # Older runs that wrote a report stored the digest of that report.
+        matches = source_sha256 == provenance.source_manifest_sha256 and (
+            wrote_report or answer_sha256 == provenance.answer_sha256
+        )
+    else:
+        stored = stored_partial_digest(uow, run_id) if state == "partial" else None
+        matches = stored is None or stored == partial_evidence_sha256(uow, run_id)
+    if not matches:
         raise CompletionProvenanceError(
-            "the evidence no longer matches the digests stored at completion"
+            "the evidence no longer matches the digest stored when the run ended"
         )
     return provenance
 
@@ -568,5 +604,7 @@ __all__ = [
     "json_sha256",
     "load_authoritative_completion_provenance",
     "normalize_sha256",
+    "partial_evidence_sha256",
+    "stored_partial_digest",
     "resolve_completion_assertions",
 ]

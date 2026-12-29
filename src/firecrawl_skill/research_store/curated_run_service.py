@@ -256,6 +256,11 @@ class CuratedRunService:
             seal = self.promotion_service.get_active_seal(status.id)
             if seal is not None:
                 return self._seal_result(status, seal)
+        if self.workflow_service.index_progress(status.id).assets == 0:
+            raise CuratedRunError(
+                f"run {external_run_id} has no saved pages; read at least one with "
+                f"'fscrape <url> --research-run-id {external_run_id}' first"
+            )
         preview_check_id: UUID | None = None
         if status.state == "acquiring":
             preview = self.promotion_service.candidate_policy_service.evaluate_completion_admission_preview(

@@ -10,7 +10,11 @@ from firecrawl_skill.research_domain.registry import load_model
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
 from ..authorized_semantic import call_authorized_structured as call_structured
-from ..semantic_service import SemanticCallService, allow_only_ids
+from ..semantic_service import (
+    SemanticCallService,
+    UnusableModelAnswer,
+    allow_only_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +205,7 @@ class ClaimBindingService:
             prompt_version=prompt_version,
         )
         if result.error:
-            raise RuntimeError(f"Semantic claim binding failed: {result.error}")
+            raise UnusableModelAnswer(f"Semantic claim binding failed: {result.error}")
         return self._process_evaluations(
             packet_dict=packet_dict,
             evaluations=result.value.get("evaluations", []),

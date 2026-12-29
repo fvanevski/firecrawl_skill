@@ -7,12 +7,14 @@ from typing import Any
 from uuid import UUID
 
 from firecrawl_skill import model_gateway
+from firecrawl_skill.outage import report_outage
 
 from .coverage_seed_service import CompleteCoverageService
 from .evidence_preparation_service import EvidencePreparationError
 from .exact_source_authority import ExactSourceCoverageUnsatisfied
 from .read_models import ExtractedAssetRecord
 from .run_hold import hold_run
+from .semantic_service import UnusableModelAnswer
 from .temporal_coverage import TemporalCoverageUnsatisfied
 
 
@@ -100,6 +102,8 @@ class CuratedEvidenceService:
                     extracted_assets=self._sealed_assets(status.id, seal),
                     coverage_items=coverage_items,
                 )
+            except UnusableModelAnswer as exc:
+                raise CuratedEvidenceNotNow(str(exc)) from exc
             except (
                 EvidencePreparationError,
                 ExactSourceCoverageUnsatisfied,
@@ -139,10 +143,9 @@ class CuratedEvidenceService:
             )
         probe = model_gateway.probe_local(base_url, self.config.generative_api_key)
         if probe.get("status") != "available":
-            raise CuratedEvidenceNotNow(
-                "the local model cannot be reached: "
-                f"{probe.get('error') or 'readiness probe failed'}"
-            )
+            reason = probe.get("error") or "readiness probe failed"
+            report_outage("model", reason)
+            raise CuratedEvidenceNotNow(f"the local model cannot be reached: {reason}")
         models = [str(value) for value in probe.get("models", ()) if value]
         if models and model not in models:
             raise CuratedEvidenceNotNow(

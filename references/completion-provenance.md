@@ -76,7 +76,7 @@ Provenance-loader and database failures are completion failures. There is no com
 
 ## Partial and failed semantics
 
-`partial` is reserved for an intentional policy-approved incomplete research result from the permitted lifecycle state. It does not claim that every question was answered and therefore does not require the completed-run provenance chain.
+`partial` is reserved for an intentional policy-approved incomplete research result from the permitted lifecycle state. It does not claim that every question was answered and therefore does not require the completed-run provenance chain. Instead, the transition to `partial` stores `partial_evidence_sha256` in its `completion`: one digest of the question, evidence packets, coverage, claims, evidence links and membership seal as they were at that moment. `fresearch result` and `research-db integrity` compute it again and reject the run if anything differs. For partial runs from before this digest, `integrity` reports `inconclusive`.
 
 `failed` represents a terminal failure and likewise does not require it. Unfinished index work has no effect on the outcome.
 

@@ -72,6 +72,8 @@ class World:
         self.bad_plans = 0
         self.official_rounds = 99
         self.down: set[str] = set()
+        self.no_reply: set[str] = set()
+        self.nonsense: set[str] = set()
         self.failing_search = ""
         self.unreadable: set[str] = set()
         self._lock = threading.Lock()
@@ -137,6 +139,8 @@ class World:
         url = argv[1]
         self.seen("scrape")
         self.events[f"scrape {url}"] += 1
+        if url in self.no_reply:
+            return {"error": "Error: Request failed with status code 502"}
         if url in self.unreadable:
             return {"error": "Error: the page could not be read"}
         return {
@@ -162,6 +166,8 @@ class World:
         ):
             if field in schema:
                 self.seen(step.__name__.strip("_"))
+                if step.__name__.strip("_") in self.nonsense:
+                    return {field: "nonsense"}
                 return step(prompt)
         raise AssertionError(f"unexpected model step: {sorted(schema)}")
 
@@ -1119,6 +1125,17 @@ def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
     _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
 
 
+def test_a_page_that_never_gets_a_reply_does_not_stop_a_run_for_ever(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    run.world.no_reply = {url for url, text in run.world.pages.items() if text == OTHER}
+    assert len(run.world.no_reply) == 1
+    result = run.run("run", QUESTION)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"])
+    _assert_completed(result, run.world, ANSWER)
+
+
 @pytest.mark.parametrize("step", ["search", "scrape", "claims"])
 def test_a_postgresql_outage_during_a_run_is_named(lab: Any, step: str) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
@@ -1295,12 +1312,104 @@ def test_the_integrity_check_fails_a_damaged_run(
         assert run.run("result", run_id).get("handoff") is None
 
 
-def test_the_integrity_check_fails_a_damaged_partial_run(lab: Any) -> None:
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _NEW_CLAIM,
+        _NEW_PACKET_CLAIM.replace("claims,0,statement", "passages,0,text"),
+        _NEW_PACKET_CLAIM.replace("claims,0,statement", "passages,0,source_url"),
+        "UPDATE evidence_packets SET payload="
+        "jsonb_set(payload,'{claim_evidence_bindings}','[]')",
+        "UPDATE evidence_packets SET payload=jsonb_set(payload,'{claims}','[]')",
+        "DELETE FROM evidence_packets",
+        "DELETE FROM claim_evidence_links",
+        "UPDATE coverage_snapshots SET ledger=jsonb_set("
+        "ledger,'{items,0,status}','\"satisfied\"')",
+        "UPDATE run_asset_membership_seals SET membership_sha256=repeat('0',64)",
+        "UPDATE research_specs SET payload="
+        "jsonb_set(payload,'{questions,0,text}','\"Another question?\"')",
+    ],
+    ids=[
+        "claim",
+        "text",
+        "address",
+        "bindings",
+        "claims",
+        "packet",
+        "links",
+        "coverage",
+        "seal",
+        "question",
+    ],
+)
+def test_the_integrity_check_fails_a_damaged_partial_run(lab: Any, damage: str) -> None:
     run = lab(_half_answered())
     run_id = run.run("run", BOTH)["run_id"]
-    _damage(run, _NEW_CLAIM)
+    assert _integrity(run, run_id)[0] == 0
+    _damage(run, damage)
     code, verdict = _integrity(run, run_id)
-    assert (code, _faults(verdict)) == (1, {"completion"}), verdict
+    assert (code, "completion" in _faults(verdict)) == (1, True), verdict
+    assert run.run("result", run_id).get("handoff") is None
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+@pytest.mark.parametrize("outcome", ["satisfied", "partial"])
+def test_a_model_outage_during_a_curated_finish_loses_nothing(
+    lab: Any, step: str, outcome: str
+) -> None:
+    run, run_id = _curated(
+        lab, _two_questions() if outcome == "satisfied" else _half_answered()
+    )
+    run.world.down = {step}
+    code, said = _frun(run, "finish", run_id, "--outcome", outcome)
+    assert code == 75, said
+    assert "model could not be used" in said and "same command" in said
+    assert "Traceback" not in said and "--outcome partial" not in said
+    assert run.sql("SELECT state::text FROM research_runs") == [("coverage_review",)]
+    run.world.down = set()
+    code, said = _frun(run, "finish", run_id, "--outcome", outcome)
+    assert code == 0, said
+    assert ANSWER in _statements(run.run("result", run_id))
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_an_unusable_model_answer_does_not_end_a_curated_run(
+    lab: Any, step: str
+) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    run.world.nonsense = {step}
+    for _ in range(4):
+        code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+        assert code == 1 and "same command" in said, said
+        assert "Traceback" not in said
+    assert run.sql("SELECT state::text FROM research_runs") == [("coverage_review",)]
+    run.world.nonsense = set()
+    code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+    assert code == 0, said
+    assert ANSWER in _statements(run.run("result", run_id))
+
+
+def test_an_ended_run_cannot_be_finished_with_another_outcome(lab: Any) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
+    assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
+    code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+    assert code == 1 and "already ended as partial" in said
+
+
+def test_a_curated_run_without_pages_can_still_get_them(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    code, said = _frun(run, "start", QUESTION, "--run-mode", "curated")
+    run_id = said.split()[0]
+    assert _frun(run, "prepare", run_id)[0] == 0
+    code, said = _frun(run, "seal-acquisition", run_id)
+    assert code == 1 and "no saved pages" in said, said
+    (page,) = run.world.pages
+    scrape = run.start(page, "--research-run-id", run_id, script="fscrape")
+    out, err = scrape.communicate(timeout=RUN_SECONDS)
+    assert scrape.returncode == 0, out + err
+    code, said = _frun(run, "seal-acquisition", run_id)
+    assert code == 0, said
 
 
 def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:

@@ -30,7 +30,9 @@ Passages selected in the retained review stay in play after acquisition: the fin
 waits up to 2 seconds, then changes nothing and returns `continue_automatic` with
 `action_kind` `wait`; `status` says the same. `frun finish` takes the same hold while it
 checks the evidence of a curated run
-and stops with an error if another process has it.
+and stops with an error if another process has it. Other `frun` commands, such as
+`cancel`, `annotate`, or `finish --outcome partial` on an autonomous run, do not take the
+hold: they can write while another process holds the run.
 
 - **The holder is killed.** The hold is a PostgreSQL session lock, so it ends with the
   process and the next `continue` takes over at once. If the holder's machine vanished
@@ -52,15 +54,18 @@ from the same place. If PostgreSQL was down before the run was created, `run_id`
 - **Searches.** The run stops if Firecrawl cannot be reached, or if every search of the
   first round fails. If only some fail, or a later search is rejected by a working
   Firecrawl, the run goes on and the result lists them under `limitations`.
-- **Pages.** One unreadable page is not an outage. The run stops only if Firecrawl itself
-  gives no usable reply.
+- **Pages.** One unreadable page is not an outage. The run stops if Firecrawl cannot be
+  reached. If Firecrawl answers with a gateway error (502, 503, 504) or drops the
+  connection, the page itself may be the cause: the same page can stop the run twice, and
+  after that it counts as unreadable.
 - **The model.** A refused request (HTTP 400, 413 or 422) or an invalid answer is not an
   outage. No reply after three tries is.
 - **Qdrant, the embedding service and Valkey** are not needed for an answer
   (`evidence-lock.md`).
 
 The signal is a `BaseException`, so that no broad `except Exception` can turn an outage
-into a result. It is raised only while `fresearch` runs; other commands get the original
+into a result. It is raised only in `fresearch` and in the curated `frun` commands, which
+print `ERROR:` with the service and also exit with 75; other commands get the original
 error.
 
 ## The result

@@ -23,8 +23,31 @@ _QUERY_SECRET = re.compile(
     r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|key)=)[^&#\s]+"
 )
 _URL_PASSWORD = re.compile(r"(://[^/@:\s]*:)[^/@\s]+(?=@)")
+# Page text reaches a prompt inside JSON, so a quote may have backslashes before it.
+_QUOTE = r"\\*[\"']"
 _ASSIGNMENT_SECRET = re.compile(
-    r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|secret|key)\s*[:=]\s*)[^\s,;&]+"
+    rf"""(?ix)
+    (                                     # the name, and what separates it
+      (?<![\w-])
+      (?: [\w-]*? (?: password | passwd | secret | api[_-]?key | access[_-]?key
+                    | private[_-]?key
+                    | (?:access|refresh|auth|api|session|client)[_-]?token )
+        | token )
+      (?:{_QUOTE})? \s* [:=] \s*
+    | \b key \s* [:=] \s*                 # too common a word to accept in quotes
+    )
+    (?: (?P<quote>{_QUOTE}) .*? (?P=quote) | [^\s,;&]+ )"""
+)
+_AUTHORIZATION = re.compile(
+    rf"(?i)(authorization(?:{_QUOTE})?\s*[:=]\s*(?:{_QUOTE})?"
+    r"(?:basic|digest|token|apikey)\s+)[^\s\"'\\,;]+"
+)
+_PRIVATE_KEY = re.compile(
+    r"(?s)(-----BEGIN [A-Z ]*PRIVATE KEY-----).*?(-----END [A-Z ]*PRIVATE KEY-----)"
+)
+_KNOWN_KEY = re.compile(
+    r"\b(?:sk-[\w-]{20,}|gh[pousr]_\w{36,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}"
+    r"|xox[abprs]-[\w-]{10,})"
 )
 
 LOCAL_QUERY_PLANNER_AUTHORITY = "local-query-planner-v1"
@@ -32,6 +55,15 @@ LOCAL_QUERY_PLANNER_STAGES = frozenset({"planning", "adaptive_query_planning"})
 LOCAL_QUERY_PLANNER_SCHEMA_NAME = "search-query-proposal-v1"
 LOCAL_QUERY_PLANNER_SCHEMA_VERSION = 1
 LOCAL_QUERY_PLANNER_PROMPT_VERSION = "search-query-proposal-v1"
+
+
+class UnusableModelAnswer(RuntimeError):
+    """The model answered, but not with something the code can accept."""
+
+
+def _hide_value(match: re.Match[str]) -> str:
+    quote = match["quote"] or ""
+    return f"{match[1]}{quote}[REDACTED]{quote}"
 
 
 def redact_sensitive(value: Any) -> Any:
@@ -49,7 +81,10 @@ def redact_sensitive(value: Any) -> Any:
         text = _BEARER.sub(r"\1[REDACTED]", value)
         text = _QUERY_SECRET.sub(r"\1[REDACTED]", text)
         text = _URL_PASSWORD.sub(r"\1[REDACTED]", text)
-        return _ASSIGNMENT_SECRET.sub(r"\1[REDACTED]", text)
+        text = _AUTHORIZATION.sub(r"\1[REDACTED]", text)
+        text = _PRIVATE_KEY.sub(r"\1[REDACTED]\2", text)
+        text = _KNOWN_KEY.sub("[REDACTED]", text)
+        return _ASSIGNMENT_SECRET.sub(_hide_value, text)
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return redact_sensitive(str(value))

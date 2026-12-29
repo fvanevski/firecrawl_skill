@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from .completion_provenance import (
     CompletionProvenanceError,
     load_authoritative_completion_provenance,
+    partial_evidence_sha256,
 )
 from .run_service import (
     RUN_STATES,
@@ -199,6 +200,16 @@ class GuardedResearchRunService(ResearchRunService):
                                 "terminal completion blocked by temporal "
                                 f"evidence obligations: {exc}"
                             ) from exc
+
+                if next_state == "partial":
+                    with uow.connection.cursor() as cursor:
+                        cursor.execute(
+                            "SELECT 1 FROM research_runs WHERE id=%s FOR UPDATE",
+                            (run_id,),
+                        )
+                    completion_payload["partial_evidence_sha256"] = (
+                        partial_evidence_sha256(uow, run_id)
+                    )
 
                 terminal_result = uow.terminal_decisions.record_terminal_decision(
                     run_id=run_id,

@@ -375,6 +375,17 @@ class WorkflowOperationService:
         """
         current = self.run_service.status(external_id=external_run_id)
         if current.state in TERMINAL_STATES:
+            asked = (
+                "failed"
+                if status_name == "failed"
+                else "partial"
+                if outcome == "partial"
+                else "completed"
+            )
+            if current.state != asked:
+                raise WorkflowBoundaryError(
+                    f"run {external_run_id} already ended as {current.state}"
+                )
             return current
         command_key = idempotency_key or (
             f"run:finish:{external_run_id}:{status_name}:{outcome}:"

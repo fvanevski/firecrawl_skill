@@ -146,11 +146,12 @@ claims, or reuses the claims it already has, and then closes the run:
 | Every question is answered | completes | ends as partial |
 | Some or no questions are answered | refused; names the partial command | ends as partial, with the claims found |
 | The evidence cannot be prepared, for example because no page meets a date limit | refused; names the partial command | ends as partial, without claims |
-| The model cannot be reached, or another process works on the run | refused; run the same command again later | the same |
+| A service such as the model cannot be used (exit 75), the model's answer is unusable, or another process works on the run | refused; run the same command again later | the same |
 
 A refused or interrupted `frun finish` leaves the run as it was, except that finished
 model work is kept, so repeating the command continues it. `--status failed` closes the
-run without checking anything.
+run without checking anything. A run that has ended cannot be finished with another
+outcome.
 
 ## Curated EvidencePacket preparation
 

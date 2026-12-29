@@ -13,7 +13,11 @@ from uuid import UUID
 
 from firecrawl_skill.research_store.export_serialization import json_default
 
-from .completion_provenance import CompletionProvenanceError, check_ended_run
+from .completion_provenance import (
+    CompletionProvenanceError,
+    check_ended_run,
+    stored_partial_digest,
+)
 from .composition import build_run_service
 from .index_census import (
     CENSUS_CLASSES,
@@ -21,6 +25,7 @@ from .index_census import (
     census_index_jobs,
     fingerprint_of_chunks,
 )
+from .postgres_coverage import PostgresCoverageRepository
 
 ENDED_WITHOUT_ANSWER = frozenset({"partial", "failed", "cancelled"})
 SECTION_ITEM_LIMIT = 50
@@ -642,20 +647,33 @@ def _overall_status(domains: Mapping[str, Mapping[str, Any]]) -> str:
     )
 
 
-def _completion_domain(
-    connection: Any, run_id: UUID, run: Mapping[str, Any]
-) -> dict[str, Any]:
-    if run.get("state") not in {"completed", *ENDED_WITHOUT_ANSWER}:
+def _reader(connection: Any) -> Any:
+    return SimpleNamespace(
+        connection=connection, coverage=PostgresCoverageRepository(connection)
+    )
+
+
+def _completion_domain(uow: Any, run: Mapping[str, Any]) -> dict[str, Any]:
+    state = run["state"]
+    if state in {"failed", "cancelled"}:
+        return {"status": "not_applicable", "reason_code": "run_returns_no_evidence"}
+    if state not in {"completed", "partial"}:
         return {"status": "inconclusive", "reason_code": "run_has_not_ended"}
+    run_id = UUID(str(run["id"]))
     try:
         # The savepoint keeps the export's transaction usable after a rejection.
-        with connection.transaction():
-            check_ended_run(SimpleNamespace(connection=connection), run_id)
+        with uow.connection.transaction():
+            check_ended_run(uow, run_id)
     except CompletionProvenanceError as exc:
         return {
             "status": "failure",
             "reason_code": "stored_evidence_does_not_verify",
             "detail": _safe(str(exc)),
+        }
+    if state == "partial" and stored_partial_digest(uow, run_id) is None:
+        return {
+            "status": "inconclusive",
+            "reason_code": "partial_run_from_before_digests_were_stored",
         }
     return {"status": "pass", "reason_code": "stored_evidence_verifies"}
 
@@ -916,7 +934,7 @@ def build_run_export(config: Any, identifier: str) -> dict[str, Any]:
             index["census"],
             timing,
             unresolved_search,
-            _completion_domain(connection, run_id, run),
+            _completion_domain(_reader(connection), run),
         )
         return {
             "artifact_kind": "run-export",

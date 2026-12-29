@@ -39,7 +39,11 @@ from .exact_source_authority import (
 )
 from .passage_ranking import rank_passages
 from .read_models import ExtractedAssetRecord
-from .semantic_service import SemanticCallService, allow_only_ids
+from .semantic_service import (
+    SemanticCallService,
+    UnusableModelAnswer,
+    allow_only_ids,
+)
 from .temporal_coverage import (
     TemporalCoverageUnsatisfied,
     diagnose_temporal_coverage,
@@ -64,6 +68,10 @@ class EvidencePreparationResult:
 
 class EvidencePreparationError(RuntimeError):
     """The strict evidence path could not produce complete authority."""
+
+
+class UnusableEvidenceAnswer(EvidencePreparationError, UnusableModelAnswer):
+    """The model's answer about the evidence cannot be used."""
 
 
 def partition_temporal_passages(
@@ -353,7 +361,7 @@ class EvidencePreparationService:
             prompt_version="exact-source-passage-selection-v1",
         )
         if result.error or not result.value:
-            raise EvidencePreparationError(
+            raise UnusableEvidenceAnswer(
                 "exact-source passage selection failed: "
                 f"{result.error or 'empty output'}"
             )
@@ -365,16 +373,16 @@ class EvidencePreparationService:
                 str(selection.get("requirement_id")),
             )
             if pair not in expected_pairs:
-                raise EvidencePreparationError(
+                raise UnusableEvidenceAnswer(
                     f"exact-source passage selection returned unknown pair {pair}"
                 )
             if pair in by_pair:
-                raise EvidencePreparationError(
+                raise UnusableEvidenceAnswer(
                     f"exact-source passage selection duplicated pair {pair}"
                 )
             by_pair[pair] = selection
         if set(by_pair) != set(expected_pairs):
-            raise EvidencePreparationError(
+            raise UnusableEvidenceAnswer(
                 "exact-source passage selection did not evaluate every required pair"
             )
 
@@ -397,7 +405,7 @@ class EvidencePreparationService:
             passage_id = str(passage_id)
             passage = passage_by_requirement[requirement_id].get(passage_id)
             if passage is None:
-                raise EvidencePreparationError(
+                raise UnusableEvidenceAnswer(
                     "exact-source passage selection crossed requirement authority"
                 )
             selected_by_item[item_id].append(passage)
@@ -903,14 +911,14 @@ class EvidencePreparationService:
             prompt_version=self.PROMPT_VERSION,
         )
         if result.error or not result.value:
-            raise EvidencePreparationError(
+            raise UnusableEvidenceAnswer(
                 f"semantic claim extraction failed: {result.error or 'empty output'}"
             )
 
         output_claims = result.value.get("claims", [])
         by_item = {str(claim["coverage_item_id"]): claim for claim in output_claims}
         if set(by_item) != set(allowed_item_ids) or len(output_claims) != len(by_item):
-            raise EvidencePreparationError(
+            raise UnusableEvidenceAnswer(
                 "claim extraction did not return exactly one claim per coverage item"
             )
         answered_ids = [
@@ -930,11 +938,11 @@ class EvidencePreparationService:
                 else offered_ids
             )
             if generated["source_passage_id"] not in allowed_passage_ids:
-                raise EvidencePreparationError(
+                raise UnusableEvidenceAnswer(
                     "claim extraction did not preserve its assigned passage provenance"
                 )
             if not str(generated["statement"]).strip():
-                raise EvidencePreparationError(
+                raise UnusableEvidenceAnswer(
                     "claim extraction returned an answer without a statement"
                 )
         if exact_requirements and gaps:

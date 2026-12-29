@@ -652,20 +652,6 @@
       "severity": "error"
     },
     {
-      "column": 39,
-      "path": "src/firecrawl_skill/research_store/semantic_cache.py",
-      "name": "bad-assignment",
-      "concise_description": "`dict[str, str]` is not assignable to dict key `configuration` with type `int | str`",
-      "severity": "error"
-    },
-    {
-      "column": 16,
-      "path": "src/firecrawl_skill/research_store/semantic_cache.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `UUID | None` is not assignable to parameter `id` with type `UUID` in function `CacheEntry.__init__`",
-      "severity": "error"
-    },
-    {
       "column": 26,
       "path": "src/firecrawl_skill/research_store/semantic_service.py",
       "name": "bad-argument-type",
