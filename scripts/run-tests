@@ -44,15 +44,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-read -r pg_port qdrant_port < <(python - <<'PY'
+start_services() {
+  local pg_port qdrant_port
+  read -r pg_port qdrant_port < <(python - <<'PY'
 import socket
 
 sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
 print(*(s.getsockname()[1] for s in sockets))
 PY
 )
-services="$(scripts/disposable-test-services --namespace "$namespace" \
-  --pg-port "$pg_port" --qdrant-port "$qdrant_port" up)"
+  scripts/disposable-test-services --namespace "$namespace" \
+    --pg-port "$pg_port" --qdrant-port "$qdrant_port" up
+}
+# Another process can take a free port before Docker does, so try new ones.
+services="$(start_services)" || services="$(start_services)" || services="$(start_services)"
 eval "$services"
 export DATABASE_URL="$RESEARCH_STORE_TEST_DATABASE_URL"
 
