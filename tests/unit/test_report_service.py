@@ -1414,8 +1414,6 @@ def test_citation_pass_stage_reads_draft_from_synthesis_stages():
             model_name="test-model",
         )
 
-    import json
-
     assert captured_user_prompt is not None
     prompt_data = json.loads(captured_user_prompt)
     # The draft_sections in the prompt must come from the draft artifact in
@@ -1425,8 +1423,8 @@ def test_citation_pass_stage_reads_draft_from_synthesis_stages():
     assert summary["stages"]["citation_pass"]["status"] == "completed"
 
 
-def test_citation_pass_repairs_sections_with_non_authoritative_relationship():
-    """Mismatched sections are omitted and recorded without weakening validation."""
+def test_stored_draft_that_miscites_evidence_is_refused_and_left_unchanged():
+    """A stored draft is evidence of what was written, so it is never edited."""
     service, _, _, mock_uow = _make_service()
     run_id = UUID(_VALID_PACKET["run_id"])
     claim_id = _VALID_PACKET["claims"][0]["claim_id"]
@@ -1485,52 +1483,21 @@ def test_citation_pass_repairs_sections_with_non_authoritative_relationship():
             }
         )
 
-    captured_prompt: dict[str, Any] | None = None
-
-    def capture_call(*args, **kwargs):
-        nonlocal captured_prompt
-        captured_prompt = json.loads(kwargs["user_prompt"])
-        result = MagicMock()
-        result.error = None
-        result.value = {
-            "schema_version": "synthesis-citation-pass-v1",
-            "run_id": str(run_id),
-            "evidence_packet_revision": 2,
-            "draft_revision": 1,
-            "pass_status": "passed",
-            "validation_results": [
-                {
-                    "section_id": "supported",
-                    "claim_id": claim_id,
-                    "passage_ids": [passage_id],
-                    "status": "valid",
-                    "issue": "",
-                }
-            ],
-            "invented_citations": [],
-            "unsupported_claims": [],
-            "entailment_mismatches": [],
-        }
-        result.semantic_call_id = str(uuid4())
-        result.artifact_ids = [str(uuid4())]
-        return result
-
-    with patch(
-        "firecrawl_skill.model_gateway.call_structured", side_effect=capture_call
-    ):
+    stored = deepcopy(
+        mock_uow.synthesis_stages.get_synthesis_stage(run_id, "draft")["artifact"]
+    )
+    with patch("firecrawl_skill.model_gateway.call_structured") as call:
         summary = service.run_synthesis(
             run_id=run_id,
             packet_revision=2,
             model_name="test-model",
         )
 
-    assert captured_prompt is not None
-    assert [s["section_id"] for s in captured_prompt["draft_sections"]] == ["supported"]
-    repaired = mock_uow.synthesis_stages.get_synthesis_stage(run_id, "draft")[
-        "artifact"
-    ]
-    assert "unsupported" in repaired["limitations"][0]
-    assert summary["overall_status"] == "completed"
+    call.assert_not_called()
+    assert summary["overall_status"] == "failed"
+    assert "does not match its claim bindings in: unsupported" in summary["error"]
+    draft = mock_uow.synthesis_stages.get_synthesis_stage(run_id, "draft")
+    assert draft["artifact"] == stored
 
 
 # ---------------------------------------------------------------------------
@@ -1634,8 +1601,6 @@ def test_draft_stage_reads_outline_from_synthesis_stages():
             packet_revision=2,
             model_name="test-model",
         )
-
-    import json
 
     assert captured_user_prompt is not None
     prompt_data = json.loads(captured_user_prompt)
@@ -2043,7 +2008,6 @@ def test_run_synthesis_picks_up_new_packet_revision():
     assert summary["stages"]["outline"]["evidence_packet_revision"] == 3
     # The first call is the outline stage — it should contain 2 claims
     # from the new packet (revision 3).
-    import json
 
     prompt_data = json.loads(captured_prompts[0])
     assert len(prompt_data["claims"]) == 2
