@@ -1,3 +1,6 @@
+"""Command-line scripts and the model gateway."""
+
+from __future__ import annotations
 import importlib.util
 import json
 import os
@@ -7,11 +10,11 @@ import textwrap
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from uuid import UUID, uuid4
-
 import pytest
-
 from firecrawl_skill import model_gateway as gateway
 from firecrawl_skill.research_store.semantic_service import SemanticCallService
+from firecrawl_skill.research_store.fsearch_service import build_parser
+
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -27,7 +30,11 @@ def load_module(name, path):
 
 
 smart = load_module("firecrawl_smart", SCRIPTS / "fsearch_smart")
+
+
 invocations = load_module("firecrawl_invocation_id", SCRIPTS / "invocation_id.py")
+
+
 research = load_module("firecrawl_research_workflow", SCRIPTS / "research_workflow.py")
 
 
@@ -1014,3 +1021,11 @@ def test_fscrape_preserves_multiple_urls_and_schema(fake_cli):
     assert "database-native export" in result.stderr
     assert not output.exists()
     assert not Path(env["FAKE_FIRECRAWL_LOG"]).exists()
+
+
+def test_fsearch_parser_does_not_register_removed_replay_flags():
+    option_strings = {
+        option for action in build_parser()._actions for option in action.option_strings
+    }
+    assert "--reuse-search" not in option_strings
+    assert "--scrape-ranks" not in option_strings

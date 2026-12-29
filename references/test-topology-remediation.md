@@ -22,7 +22,7 @@ Five PostgreSQL-backed suites were incorrectly placed under `tests/unit`. Their 
 | `tests/unit/test_asset_promotion_reopen_concurrency.py` | `tests/integration/test_asset_promotion_reopen_concurrency.py` | PostgreSQL locking/concurrency and durable recovery |
 | `tests/unit/test_asset_promotion_migration_compat.py` | `tests/integration/test_asset_promotion_migration_compat.py` | real database creation plus Alembic migration compatibility |
 | `tests/unit/test_curated_run_integration.py` | `tests/integration/test_curated_run_integration.py` | PostgreSQL lifecycle/provenance and lock serialization |
-| `tests/unit/test_issue_215_completion_budget.py` | `tests/integration/test_issue_215_completion_budget.py` | explicitly disposable PostgreSQL-backed completion-budget behavior |
+| `tests/unit/test_completion_budget.py` | `tests/integration/test_completion_budget.py` | explicitly disposable PostgreSQL-backed completion-budget behavior |
 
 The intended active distribution is 50 unit, 53 integration, 27 contract, and 5 acceptance files: 135 tests in total. `tests/contract/test_test_topology.py` enforces that distribution, canonical ownership, and active gate/document references.
 
@@ -59,7 +59,7 @@ git rm \
   tests/unit/test_asset_promotion_reopen_concurrency.py \
   tests/unit/test_asset_promotion_migration_compat.py \
   tests/unit/test_curated_run_integration.py \
-  tests/unit/test_issue_215_completion_budget.py
+  tests/unit/test_completion_budget.py
 ```
 
 This deletion is mechanical cleanup of Central-write-surface artifacts. It does not authorize semantic production changes.

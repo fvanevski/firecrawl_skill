@@ -126,7 +126,7 @@ persistence/workflow calls and require the canonical eight-field
 
 ## Mechanical enforcement
 
-`tests/unit/test_issue_267_composition_root.py` now enforces all of the following:
+`tests/unit/test_composition_root.py` now enforces all of the following:
 
 - the equivalent UoW partial exists only in `composition.py`;
 - enumerated application/service modules have no static or function-local import

@@ -101,7 +101,7 @@ production duplicate.
 
 ## Final-topology assertion data and issue-#216 test migration
 
-`tests/contract/test_issue_269_final_topology.py` deliberately stores forbidden
+`tests/contract/test_package_boundary.py` deliberately stores forbidden
 module identities in `FORBIDDEN_MODULES` so the test can reject those identities
 elsewhere in the tree. Those string literals are **assertion data**, not dynamic
 import or monkeypatch targets. The generic finalizer string-rewrite pass must not
@@ -111,7 +111,7 @@ mutation, leaves that file untouched by string-target rewriting, still subjects
 its real imports to the core verifier, and filters only the core verifier's
 `legacy dynamic target` findings originating from that one contract file.
 
-`tests/integration/test_issue_216_extraction_preflight.py` carried two migration-
+`tests/integration/test_extraction_preflight.py` carried two migration-
 era identity assertions that conflict with #269 final ownership: a local import
 of `research_store.acquisition_service.FirecrawlSearchAdapter` and an assertion
 that the package-root `research_store.FirecrawlSearchAdapter` alias still

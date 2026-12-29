@@ -34,7 +34,7 @@ Independent/local validation of the remediated head must include:
 
 - the unit fallback suite, including `last N days`, natural-language month/date constraints, a non-temporal `electric current` control, supported-plus-unsupported residual intent, and future-start provider transport;
 - the verifier unit suite with the production extraction-attempt count/list contract;
-- `tests/integration/test_issue302_verifier_run_assets.py` against repository-sanctioned disposable PostgreSQL, proving a `research_run_assets`-only snapshot verifies successfully and then fails closed for missing and corrupt bytes;
+- `tests/integration/test_run_blob_verification_integration.py` against repository-sanctioned disposable PostgreSQL, proving a `research_run_assets`-only snapshot verifies successfully and then fails closed for missing and corrupt bytes;
 - the pre-existing issue #302 focused unit/integration/contract regressions;
 - Ruff check and format-check on exact changed Python paths;
 - Pyrefly on exact changed Python paths and zero-argument full-project `pyrefly check`; and

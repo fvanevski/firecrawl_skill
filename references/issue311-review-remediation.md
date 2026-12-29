@@ -18,7 +18,7 @@ The independent review at commit `658bbd36a9b1bad2c7b6fd2f5b7ecb4a42e071b8` iden
 
 **Resolution:** Canonical production composition injects the planned deterministic acquisition stage. That stage always performs discovery with `backend="firecrawl"`; `facet` remains semantic metadata only. Candidate scrape/extraction scheduling occurs after temporal admission and deterministic selection. The planned temporal acquisition service also separates provider result volume (`limit`) from deterministic candidate-selection capacity (`selection_limit`).
 
-**Regression authority:** `tests/unit/test_issue311_acquisition_review_remediation.py` includes an adversarial `facet="benchmark_source"` query and requires the provider backend to remain `firecrawl`.
+**Regression authority:** `tests/unit/test_planned_extraction_budget.py` includes an adversarial `facet="benchmark_source"` query and requires the provider backend to remain `firecrawl`.
 
 ## Blocking finding 2 — model proposal order became query priority and budget order
 
@@ -28,7 +28,7 @@ The independent review at commit `658bbd36a9b1bad2c7b6fd2f5b7ecb4a42e071b8` iden
 
 **Resolution:** `query_policy.materialize_query_plan` validates the complete bounded proposal set before operational materialization, canonicalizes semantic fields, sorts by a deterministic content-derived key, and only then assigns priority and query identity. An over-cap model response fails closed instead of being traversal-order truncated. The production planned-acquisition stage executes persisted plan queries by deterministic persisted priority/query ID and orders adaptive additions independently of traversal order.
 
-**Regression authority:** `tests/unit/test_issue311_review_remediation.py` proves reversed proposal input yields the identical materialized plan and priorities, and proves an over-cap response fails before order-dependent truncation.
+**Regression authority:** `tests/unit/test_search_planning.py` proves reversed proposal input yields the identical materialized plan and priorities, and proves an over-cap response fails before order-dependent truncation.
 
 ## Blocking finding 3 — acquisition ignored the persisted authoritative resource budget
 
@@ -38,7 +38,7 @@ The independent review at commit `658bbd36a9b1bad2c7b6fd2f5b7ecb4a42e071b8` iden
 
 **Resolution:** Planned acquisition requires `context.authoritative_budget.effective_caps`, reads durable extraction-attempt and search-response state through the canonical unit of work, validates persisted counts against the snapshot, reconstructs already-executed queries, and computes remaining global extraction capacity before each branch. `DeterministicPlannedTemporalAcquisitionService` uses a separate `selection_limit` for deterministic post-temporal candidate selection. No current-policy evaluation occurs for this persisted planned-acquisition path.
 
-**Regression authority:** `tests/unit/test_issue311_acquisition_review_remediation.py` seeds persisted attempts and an already-executed query, verifies the remaining candidate-selection limit is reduced globally, verifies restart skips the completed branch, and verifies missing persisted budget authority fails closed.
+**Regression authority:** `tests/unit/test_planned_extraction_budget.py` seeds persisted attempts and an already-executed query, verifies the remaining candidate-selection limit is reduced globally, verifies restart skips the completed branch, and verifies missing persisted budget authority fails closed.
 
 ## Automated-review and important non-blocking hardening
 

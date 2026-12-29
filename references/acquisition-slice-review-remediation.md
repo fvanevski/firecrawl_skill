@@ -30,8 +30,8 @@ review/handoff must bind to its current exact head.
 | Review item | Current disposition | Remediation / current owner |
 |---|---|---|
 | Blocking: required exact-head Ruff/runtime evidence was absent because ordinary PR jobs used GitHub's synthetic merge commit | Resolved structurally | `.github/workflows/acquisition-slice-review.yml` checks out the immutable candidate SHA, asserts `git rev-parse HEAD`, binds the exact base SHA, then runs changed-scope Ruff, changed-scope Pyrefly, full-project Pyrefly, and focused acquisition/contract pytest. Its JSON artifact records base/candidate/tested identity. General merge-ref CI remains supplementary mergeability evidence only. |
-| Test/documentation gap: `scripts/test_issue_262_acquisition_slice.py` was not durably executed by an authoritative exact-head gate | Resolved | The exact-head acquisition-slice workflow executes the #262 structural suite on every relevant PR revision and on explicit exact-SHA workflow dispatch. |
-| Test/documentation gap: source-level tests did not prove the effective runtime `BoundedExtractionStage.execute` after issue #217 installs `_bounded_extraction_execute` | Resolved | `scripts/test_issue_262_runtime_review.py` imports the public package, verifies the runtime method identity, constructs production bounded extraction through the canonical composition path, and drives a provider-needed candidate through the injected candidate-scrape port. |
+| Test/documentation gap: `scripts/test_acquisition_boundary.py` was not durably executed by an authoritative exact-head gate | Resolved | The exact-head acquisition-slice workflow executes the #262 structural suite on every relevant PR revision and on explicit exact-SHA workflow dispatch. |
+| Test/documentation gap: source-level tests did not prove the effective runtime `BoundedExtractionStage.execute` after issue #217 installs `_bounded_extraction_execute` | Resolved | `scripts/test_composition_root.py` imports the public package, verifies the runtime method identity, constructs production bounded extraction through the canonical composition path, and drives a provider-needed candidate through the injected candidate-scrape port. |
 | Codex automated suggestion: the public production checkpoint builder could select an adapter-less bounded extraction stage | Resolved and superseded by final composition ownership | The historical subclass-builder correction established the required behavior. Phase 5 then removed config-driven subclass builders entirely. `research_store.composition.build_production_orchestrator()` and `build_production_resumable_orchestrator()` now select `ProductionBoundedExtractionStage`, whose leaf topology supplies `BoundedFirecrawlSearchAdapter`. Current regression authority exercises those canonical builders. |
 | Important non-blocking: historical acquisition imports remain | Resolved by Phase-5 cleanup | Migration-only acquisition facades were removed after caller/reference audit. Current production and operator callers target canonical `research_store.acquisition.*` owners. |
 | Important non-blocking: `SearchAdapterResult` remains physically owned by the broader domain module | Intentional same-object compatibility | `research_store.acquisition.models.SearchAdapterResult` remains the same object rather than introducing a competing nominal model. Physical ownership can move only under a separately scoped caller audit. |
@@ -71,7 +71,7 @@ initialization. That compatibility mechanism predates #262 and remains current
 runtime behavior. A source-text assertion against `bounded_orchestrator.py`
 alone therefore cannot prove the effective method's provider dependency.
 
-`test_issue_262_runtime_review.py` closes that gap by asserting all of the
+`test_composition_root.py` closes that gap by asserting all of the
 following in one behavioral path:
 
 - ordinary package import has installed the #217 runtime method;
