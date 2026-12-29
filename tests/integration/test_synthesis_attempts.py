@@ -2233,3 +2233,158 @@ def test_noncanonical_none_rejected_at_terminal():
         CompletionProvenanceError, match="unresolved validation results"
     ):
         validate_citation_artifact(bad, draft_citations)
+
+
+def _stuck_stage(tmp_path, *, stage_name="draft", stage_status="failed", attempts=1):
+    """Return (controller, status, uow_factory, run_id) for a run at one stage."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from firecrawl_skill.research_store.composition import (
+        build_run_service,
+    )
+    from firecrawl_skill.research_store.config import StoreConfig
+    from firecrawl_skill.research_store.postgres import connect, migrate
+    from firecrawl_skill.research_store.research_controller import (
+        ResearchWorkflowController,
+    )
+
+    migrate(_PG_DSN)
+    run_id = uuid4()
+    with connect(_PG_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO research_runs
+               (id, objective, query_plan, skill_version, llm_model, state,
+                execution_mode, external_run_id)
+               VALUES (%s,'retry limit','{}','test','test-model','synthesizing',
+                       'autonomous_local',%s)""",
+            (str(run_id), f"fr_{run_id.hex}"),
+        )
+        conn.commit()
+    runs = build_run_service(
+        replace(
+            StoreConfig.from_env(),
+            database_url=_PG_DSN,
+            blob_root=tmp_path / "blobs",
+            embedding_dimension=4,
+        )
+    )
+    with runs.uow_factory() as uow:
+        uow.synthesis_stages.insert_synthesis_stage(
+            {
+                "id": uuid4(),
+                "run_id": run_id,
+                "stage_name": stage_name,
+                "stage_status": stage_status,
+                "semantic_call_id": None,
+                "semantic_artifact_id": None,
+                "evidence_packet_revision": 4,
+                "model_name": "test-model",
+                "prompt_version": "synthesis-v1",
+                "schema_version": 1,
+                "artifact": None,
+                "error": "claim c1 has no citation",
+                "attempts": attempts,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+            }
+        )
+    controller: Any = object.__new__(ResearchWorkflowController)
+    controller.run_service = SimpleNamespace(uow_factory=runs.uow_factory)
+    return controller, runs.status(run_id=run_id), runs.uow_factory, run_id
+
+
+_EMPTY = ""
+_GOOD = '{"ok": true}'
+_OUTAGE = RuntimeError("HTTP 503: model is loading")
+_TOO_LONG = RuntimeError("HTTP 400: prompt is longer than the context window")
+
+
+def _ask(monkeypatch, uow_factory, run_id, number, replies):
+    """Make one real gateway call whose tries get ``replies`` in order."""
+    from firecrawl_skill import model_gateway
+    from firecrawl_skill.research_store.semantic_service import SemanticCallService
+
+    remaining = iter(replies)
+
+    def request(*_args):
+        reply = next(remaining)
+        if isinstance(reply, Exception):
+            raise reply
+        choice = {"finish_reason": "stop", "message": {"content": reply}}
+        return {"choices": [choice]}, "request", 200
+
+    monkeypatch.setattr(model_gateway, "_request_json", request)
+    monkeypatch.setattr(
+        model_gateway, "probe_local", lambda *_args: {"status": "available"}
+    )
+    base = f"{run_id}-r4-draft"
+    model_gateway.call_structured(
+        "local",
+        "chat",
+        "system",
+        "user",
+        {"type": "object", "required": ["ok"]},
+        max_attempts=len(replies),
+        semantic_persistence=SemanticCallService(uow_factory),
+        semantic_context={
+            "run_id": str(run_id),
+            "run_revision": 0,
+            "stage": "draft",
+            "schema_name": "synthesis-draft-v1",
+            "schema_version": 1,
+            "idempotency_key": base if number == 1 else f"{base}-attempt{number}",
+        },
+    )
+
+
+@_pg_skip
+@pytest.mark.parametrize(
+    ("calls", "blocked"),
+    [
+        ([[_EMPTY]] * 2, False),
+        ([[_EMPTY]] * 3, True),
+        ([["{}"]] * 3, True),
+        ([["not json"]] * 3, True),
+        ([[_TOO_LONG]] * 3, True),
+        # An outage says nothing about the run, however long it lasts.
+        ([[_OUTAGE]] * 5, False),
+        ([[_EMPTY, _OUTAGE]] * 3, False),
+        ([[_EMPTY], [_OUTAGE], [_EMPTY], [_EMPTY]], True),
+        # A usable answer starts the count again.
+        ([[_EMPTY], [_EMPTY], [_GOOD], [_EMPTY], [_EMPTY]], False),
+    ],
+)
+def test_run_is_blocked_after_three_unusable_answers_in_a_row(
+    tmp_path, monkeypatch, calls, blocked
+):
+    controller, status, uow_factory, run_id = _stuck_stage(
+        tmp_path, attempts=len(calls) + 1
+    )
+    for number, replies in enumerate(calls, start=1):
+        _ask(monkeypatch, uow_factory, run_id, number, replies)
+
+    blocker = controller._synthesis_recoverability_blocker(status)
+
+    if blocked:
+        assert blocker.startswith(
+            "the draft stage got 3 unusable answers from the model in a row; last: "
+        )
+    else:
+        assert blocker is None
+
+
+@_pg_skip
+@pytest.mark.parametrize(("attempts", "blocked"), [(3, False), (4, True)])
+def test_run_is_blocked_after_three_failed_validations(tmp_path, attempts, blocked):
+    controller, status, _uow_factory, _run_id = _stuck_stage(
+        tmp_path, stage_name="validation", attempts=attempts
+    )
+
+    blocker = controller._synthesis_recoverability_blocker(status)
+
+    assert blocker == (
+        "the finished report failed validation 3 times; last: claim c1 has no citation"
+        if blocked
+        else None
+    )

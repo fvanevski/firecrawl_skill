@@ -330,6 +330,38 @@ class PostgresSemanticCallRepository:
         )
         return dict(zip(keys, row))
 
+    def list_unusable_answers(self, run_id, base_key):
+        """Return the errors of a stage's latest unusable answers, oldest first.
+
+        ``base_key`` is the stage's first-attempt idempotency key. Only calls after
+        its last completed one are returned. A call counts when its final try was
+        answered or refused as a bad request, not when the model was unreachable.
+        """
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """WITH calls AS (
+                     SELECT id,status,error,created_at,
+                            response_metadata->'attempts'->-1 AS final_try
+                       FROM semantic_calls
+                      WHERE run_id=%(run)s
+                        AND (idempotency_key=%(key)s
+                             OR starts_with(idempotency_key, %(key)s || '-attempt')))
+                   SELECT error FROM calls
+                    WHERE status='failed'
+                      AND created_at > COALESCE(
+                        (SELECT max(created_at) FROM calls WHERE status='complete'),
+                        '-infinity')
+                      AND (final_try ? 'http_status'
+                           OR final_try->>'error' ~ 'HTTP (400|422):'
+                           OR (final_try IS NULL AND EXISTS (
+                                 SELECT 1 FROM semantic_artifacts artifact
+                                  WHERE artifact.semantic_call_id=calls.id
+                                    AND artifact.validation_status='invalid')))
+                    ORDER BY created_at,id""",
+                {"run": run_id, "key": base_key},
+            )
+            return [row[0] for row in cur.fetchall()]
+
     def record_semantic_artifact(
         self,
         run_id,

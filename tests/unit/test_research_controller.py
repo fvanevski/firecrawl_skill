@@ -739,6 +739,9 @@ class _Issue389SemanticRepository:
     def __init__(self) -> None:
         self.calls: dict[str, dict[str, Any]] = {}
 
+    def list_unusable_answers(self, _run_id: UUID, _base_key: str) -> list[str]:
+        return []
+
     def get_semantic_call_by_idempotency_key(
         self, _run_id: UUID, idempotency_key: str
     ) -> dict[str, Any]:
