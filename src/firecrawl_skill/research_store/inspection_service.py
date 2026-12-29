@@ -22,6 +22,7 @@ from .inspection_contract import (
 )
 from .inspection_corpus import inspect_asset, lexical_search, passages, pattern_search
 from .inspection_history import (
+    list_prompts,
     list_extraction_attempts,
     list_invocations,
     list_runs,
@@ -144,6 +145,11 @@ class InspectionService:
         self, run: UUID | str, page: PageRequest | None = None
     ) -> dict[str, Any]:
         return list_invocations(self, run, page or PageRequest())
+
+    def list_prompts(
+        self, run: UUID | str, *, stage: str | None = None
+    ) -> dict[str, Any]:
+        return list_prompts(self, run, stage=stage)
 
     def list_operations(
         self, run: UUID | str, page: PageRequest | None = None

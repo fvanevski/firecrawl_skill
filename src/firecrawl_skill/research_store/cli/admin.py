@@ -7,7 +7,6 @@ COMMANDS = {
     "status",
     "doctor",
     "endpoint-health",
-    "resource-status",
     "ingest-ready",
     "parser-info",
     "ingest-result",
@@ -36,9 +35,6 @@ def run(args, config, deps) -> int:
             for endpoint in health.get("endpoints", [])
         )
         return 1 if has_unhealthy else 0
-    if command == "resource-status":
-        print(deps.dumps(resource_admin.resource_status(config)))
-        return 0
     if command == "ingest-ready":
         print(deps.dumps(store_admin.ingest_ready(config)))
         return 0

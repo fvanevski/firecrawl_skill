@@ -28,36 +28,68 @@ Passages selected in the retained review stay in play after acquisition: the fin
 
 `fresearch` holds a run while it works on it (`run_hold.py`). A second `continue`
 waits up to 2 seconds, then changes nothing and returns `continue_automatic` with
-`action_kind` `wait`; `status` says the same. `frun synthesize` and `synthesis-run`
-take the same hold and stop with an error if another process has it.
+`action_kind` `wait`; `status` says the same. `frun finish` takes the same hold while it
+checks the evidence of a curated run
+and stops with an error if another process has it. Other `frun` commands, such as
+`cancel`, `annotate`, or `finish --outcome partial` on an autonomous run, do not take the
+hold: they can write while another process holds the run.
 
 - **The holder is killed.** The hold is a PostgreSQL session lock, so it ends with the
   process and the next `continue` takes over at once. If the holder's machine vanished
   from the network, PostgreSQL drops the hold after about a minute.
-- **The holder loses its database connection.** It can no longer change the run's
-  state, and it also returns `wait`.
+- **The holder loses its database connection.** It can no longer save
+  anything, and it also returns `wait`.
 - **Another command changes the run meanwhile**, such as `frun cancel`. The holder stops
   and returns `blocked`, or the result if the run has ended. It does not mark the run
   failed.
 
-## Canonical final delivery
+## When a service is down
 
-`host_handoff` is the default normal-agent delivery mode:
+If Firecrawl, the model, blob storage or PostgreSQL cannot be used, the run stops where
+it is (`outage.py`). The command returns `blocked` with `action_kind`
+`restore_service`, names the service and exits with 75. The stop is treated like a kill:
+nothing is recorded as a finding, no attempt limit is used up, and `continue` goes on
+from the same place. If PostgreSQL was down before the run was created, `run_id` is null.
+
+- **Searches.** The run stops if no search of a round works because Firecrawl cannot be
+  reached, gives a gateway error or does not answer in time, or refuses us (401, 402, 429), or if every search of the
+  first round fails. If only some fail, or a later search is rejected by a working
+  Firecrawl, the run goes on and the result lists them under `limitations`.
+- **Pages.** One unreadable page is not an outage. The run stops if Firecrawl cannot be
+  reached. If Firecrawl answers with a gateway error (502, 503, 504) or drops the
+  connection, the page itself may be the cause: the same page can stop the run twice, and
+  after that it counts as unreadable.
+- **The model.** A refused request (HTTP 400, 413 or 422) or an invalid answer is not an
+  outage. No reply after three tries is.
+- **Qdrant, the embedding service and Valkey** are not needed for an answer
+  (`evidence-lock.md`).
+
+The signal is a `BaseException`, so that no broad `except Exception` can turn an outage
+into a result. It is raised only in `fresearch` and in the curated `frun` commands, which
+print `ERROR:` with the service and also exit with 75. Every other `frun` and `research-db`
+command does the same if PostgreSQL cannot be reached.
+
+## The result
 
 ```bash
-scripts/fresearch run --delivery-mode host_handoff "Research objective"
 scripts/fresearch result fr_<uuid>
 ```
 
-The terminal result returns/references a bounded citation-ready handoff tied to the exact public run, persisted ResearchSpec, coverage/evidence revisions, and completion provenance. The host agent may draft prose from that handoff without invoking a redundant inner full-prose synthesis model.
+`result` returns a `research-handoff-v2` for every completed or partial run, also for
+one that was started with `frun`. It only reads. `handoff.py` builds it:
 
-For an explicit standalone internally generated report, select the existing synthesis path at run creation:
+- **Claims, passages and bindings** come from the latest evidence packet, with the
+  coverage snapshot that was sealed with it. A run that ended before any evidence was
+  checked has none, and says so in `limitations`.
+- **`unresolved_items`** lists every question and requirement that is not satisfied, with
+  its text and what is missing.
+- **`authority`** gives the packet and coverage hashes. For a completed run the records
+  behind them are verified again (`completion-provenance.md`); if that fails there is no
+  handoff and the run is reported as blocked.
 
-```bash
-scripts/fresearch run --delivery-mode self_synthesized "Research objective"
-```
-
-Delivery choice does not alter completion authority.
+The skill does not write reports. The agent that asked writes its answer from the
+claims. (Until December 2026 `--delivery-mode self_synthesized` had the local model write
+one. Such runs can still be read, and an unfinished one finishes without a report.)
 
 ## Operator actions
 
@@ -90,8 +122,8 @@ the run's saved state and does what is left:
 | Searching | Searches already answered in this round are read back, not repeated. The pages are chosen once, from all of them. |
 | Reading pages | The saved page selection is the list of work. Pages with a finished attempt are skipped, whether they were stored or unreadable. |
 | Preparing evidence | It is prepared again from the start, until an `evidence.prepared` event says it is done for this lock. |
-| Waiting for the model | The interrupted call is closed as `cancelled` and asked again under a new key. |
-| Writing the report | Finished steps are kept. The interrupted step is asked again, even if its reply was saved but the step was not marked complete. |
+| Waiting for the model | It is asked again under a new key. The interrupted call is marked `cancelled` when the run ends. |
+| Finishing | The evidence is kept, and only the last steps are repeated. |
 
 Everything about one page (its attempt, its text, its index jobs and its coverage
 events) is saved in one transaction, so a page is stored whole or not at all. Only

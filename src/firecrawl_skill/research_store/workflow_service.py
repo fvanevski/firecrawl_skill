@@ -19,7 +19,6 @@ from .asset_promotion_service import (
 from .completion_provenance import (
     CompletionProvenance,
     CompletionProvenanceError,
-    HostHandoffCompletionProvenance,
     load_authoritative_completion_provenance,
     resolve_completion_assertions,
 )
@@ -366,22 +365,27 @@ class WorkflowOperationService:
         idempotency_key: str | None = None,
         provenance_type: str | None = None,
     ) -> RunStatus:
-        """Finish a run with authoritative evidence/delivery provenance gates.
+        """Finish a run.
 
-        ``completed`` derives its delivery and source hashes from persisted
-        PostgreSQL authority plus the active exact membership seal. Explicit
-        self-synthesized delivery retains immutable synthesis/citation/validation
-        provenance; controller-owned host handoff may instead use its exact
-        EvidencePacket-bound handoff authority. Caller-supplied hashes are only
-        optional assertions and must match the persisted authority. The exact
-        provenance bundle is repeated inside the guarded terminal transaction
-        before commit.
-
-        Partial outcome is reserved for intentional policy-approved incomplete
-        research and does not require authoritative completion provenance.
+        ``completed`` needs the evidence chain that ``completion_provenance``
+        checks; its hashes come from PostgreSQL. Hashes supplied by the caller are
+        only assertions and must match. The same check runs again inside the
+        terminal transaction. A ``partial`` finish is the operator's decision and
+        needs no such proof.
         """
         current = self.run_service.status(external_id=external_run_id)
         if current.state in TERMINAL_STATES:
+            asked = (
+                "failed"
+                if status_name == "failed"
+                else "partial"
+                if outcome == "partial"
+                else "completed"
+            )
+            if current.state != asked:
+                raise WorkflowBoundaryError(
+                    f"run {external_run_id} already ended as {current.state}"
+                )
             return current
         command_key = idempotency_key or (
             f"run:finish:{external_run_id}:{status_name}:{outcome}:"
@@ -460,14 +464,14 @@ class WorkflowOperationService:
                 current,
                 "synthesizing",
                 command_key=command_key,
-                reason="operator accepted coverage and began final synthesis",
+                reason="operator accepted the coverage",
             )
         if current.state == "synthesizing":
             current = self._transition(
                 current,
                 "validating",
                 command_key=command_key,
-                reason="operator supplied or accepted the final synthesis",
+                reason="operator accepted the checked evidence",
             )
         if current.state != "validating":
             raise WorkflowBoundaryError(
@@ -492,7 +496,7 @@ class WorkflowOperationService:
         source_manifest_sha256: str | None,
         answer_sha256: str | None,
         provenance_type: str | None,
-    ) -> CompletionProvenance | HostHandoffCompletionProvenance:
+    ) -> CompletionProvenance:
         """Load and verify the complete authoritative completion provenance.
 
         Any lookup, schema, persistence, or validation failure rejects
@@ -502,7 +506,7 @@ class WorkflowOperationService:
         if provenance_type not in (None, "authoritative"):
             raise WorkflowBoundaryError(
                 f"completion with provenance_type={provenance_type!r} is rejected; "
-                "authority is derived from persisted semantic provenance"
+                "authority is derived from persisted evidence"
             )
         try:
             with self.uow_factory() as uow:

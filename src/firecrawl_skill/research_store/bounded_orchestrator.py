@@ -15,6 +15,11 @@ from typing import Any
 from uuid import UUID, uuid4
 
 
+from ..outage import report_outage
+from .acquisition.adapters.bounded_firecrawl import (
+    firecrawl_gave_no_reply,
+    firecrawl_is_unreachable,
+)
 from .acquisition.ports import CandidateScrapeAdapter
 from .assessment.coverage import CoverageService
 from .config import StoreConfig
@@ -166,6 +171,10 @@ def _safe_str(value: Any) -> str | None:
     return str(value) if value is not None else None
 
 
+MAX_STOPS_PER_PAGE = 2
+_NO_REPLY_EVENT = "page_got_no_reply"
+
+
 @dataclass
 class _ReadPage:
     """One page after reading: either ``item["request"]`` or a ``failure``."""
@@ -178,6 +187,7 @@ class _ReadPage:
     ended_at: datetime | None = None
     raw: bytes | None = None
     failure: CandidatePreflightResult | None = None
+    no_reply: str | None = None
 
 
 class BoundedExtractionStage:
@@ -240,6 +250,8 @@ class BoundedExtractionStage:
         stored: list[ExtractedAssetRecord] = []
         for item in requests:
             page = self._read_page(item, adapter)
+            if page.no_reply and self._may_stop_run(run_id, page):
+                report_outage("Firecrawl", page.no_reply)
             pages.append(page)
             try:
                 # Everything about one page is saved together. A run killed here
@@ -295,6 +307,26 @@ class BoundedExtractionStage:
             },
         )
 
+    def _may_stop_run(self, run_id: UUID, page: _ReadPage) -> bool:
+        """Count this stop; after the last one the page is at fault, not Firecrawl."""
+        candidate = str(page.candidate_id)
+        with self.run_service.uow_factory() as uow:
+            events = uow.runs.list_events(
+                run_id, event_type=_NO_REPLY_EVENT, limit=1000, offset=0
+            )
+            stops = sum(e["payload"]["candidate_id"] == candidate for e in events)
+            if stops >= MAX_STOPS_PER_PAGE:
+                return False
+            uow.runs.append_event(
+                run_id,
+                _NO_REPLY_EVENT,
+                "system",
+                f"{_NO_REPLY_EVENT}:{candidate}:{stops + 1}",
+                actor_identifier="BoundedExtractionStage",
+                payload={"candidate_id": candidate, "error": page.no_reply},
+            )
+        return True
+
     def _read_page(
         self, original: Mapping[str, Any], adapter: CandidateScrapeAdapter | None
     ) -> _ReadPage:
@@ -323,6 +355,10 @@ class BoundedExtractionStage:
                     "CandidateScrapeAdapter"
                 )
             result = adapter.scrape_url(requested_url, include_temporal_sidecar=True)
+            if firecrawl_is_unreachable(result.transport_error):
+                report_outage("Firecrawl", result.transport_error)
+            if firecrawl_gave_no_reply(result.transport_error):
+                page.no_reply = redact_error_text(result.transport_error)
             page.ended_at = result.responded_at
             page.raw = result.raw_payload
             raw_preflight = result.transport_metadata.get("preflight")

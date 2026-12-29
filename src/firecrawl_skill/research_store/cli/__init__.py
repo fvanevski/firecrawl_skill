@@ -14,9 +14,6 @@ from firecrawl_skill.research_store.composition import (
     build_audit_service as build_audit_service,
 )
 from firecrawl_skill.research_store.composition import (
-    build_resource_governor as build_resource_governor,
-)
-from firecrawl_skill.research_store.composition import (
     build_run_service as build_run_service,
 )
 from firecrawl_skill.research_store.composition import build_service
@@ -45,12 +42,6 @@ from ..reconciliation import (
 )
 from ..retrieval.projection.reconciliation import reconcile_projection_compat
 from ..run_integrity_export import (
-    EXPORT_RUN_SCHEMA_VERSIONS as EXPORT_RUN_SCHEMA_VERSIONS,
-)
-from ..run_integrity_export import (
-    INTEGRITY_SCHEMA_VERSIONS as INTEGRITY_SCHEMA_VERSIONS,
-)
-from ..run_integrity_export import (
     build_integrity_report as build_integrity_report,
 )
 from ..run_integrity_export import (
@@ -66,7 +57,6 @@ from . import (
     indexing,
     retrieval,
     runs,
-    synthesis,
 )
 from .parser import parser
 
@@ -92,7 +82,6 @@ def _blob_health(config):
 
 _classify_connectivity_failure = store_admin.classify_connectivity_failure
 _endpoint_health = resource_admin.endpoint_health
-_resource_status = resource_admin.resource_status
 
 
 def _export_json(path, payload):
@@ -162,7 +151,6 @@ _PARSED_FAMILIES = (
     retrieval,
     evidence,
     audit,
-    synthesis,
 )
 _RAW_ARGV_FAMILIES = (compatibility,)
 _FAMILIES = _PARSED_FAMILIES + _RAW_ARGV_FAMILIES

@@ -144,7 +144,6 @@ def test_host_handoff_completion_binds_packet_snapshot_and_public_provenance(
     assert provider_calls == []
 
     public = result.to_dict()
-    assert public["delivery_mode"] == "host_handoff"
     handoff = public["handoff"]
     assert isinstance(handoff, dict)
     authority = handoff["authority"]
@@ -181,12 +180,6 @@ def test_host_handoff_completion_binds_packet_snapshot_and_public_provenance(
 
     with workflow.run_service.uow_factory() as uow, uow.connection.cursor() as cur:
         cur.execute(
-            """SELECT count(*) FROM synthesis_stages
-               WHERE run_id=%s AND stage_name IN ('draft','citation_pass')""",
-            (status.id,),
-        )
-        synthesis_count = cur.fetchone()[0]
-        cur.execute(
             """SELECT source_manifest_sha256,answer_sha256
                FROM research_runs WHERE id=%s""",
             (status.id,),
@@ -199,7 +192,6 @@ def test_host_handoff_completion_binds_packet_snapshot_and_public_provenance(
         )
         completion_row = cur.fetchone()
 
-    assert synthesis_count == 0
     assert run_hashes is not None
     assert run_hashes[1] == handoff_authority_sha256
     assert completion_row is not None

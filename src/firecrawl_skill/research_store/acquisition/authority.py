@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 from uuid import UUID
 
+from ...outage import report_outage
 from ..config import StoreConfig
 from ..postgres import connect
 from ..run_service import TERMINAL_STATES
@@ -148,6 +149,7 @@ def _probe_blob_root(blob_root: Path) -> None:
         renamed_path = None
         _fsync_directory(blob_root)
     except OSError as exc:
+        report_outage("blob storage", exc)
         raise AcquisitionPreflightError(
             f"BLOB_ROOT is not durably writable: {blob_root}: {exc}"
         ) from exc

@@ -51,6 +51,16 @@ def _canonical_candidate_id(value: Mapping[str, Any]) -> UUID:
 
 
 @dataclass(frozen=True)
+class FailedSearch:
+    """A search that failed, how often, and whether a later try worked."""
+
+    query_text: str
+    failures: int
+    error: str
+    ran: bool
+
+
+@dataclass(frozen=True)
 class CandidateRecord:
     """Canonical read model for one persisted search candidate."""
 

@@ -12,6 +12,7 @@ import hashlib
 import json
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from .domain import BlobReference, IngestRequest, IngestResult
 from .ingestion_batch_semantics import (
@@ -475,14 +476,29 @@ class PostgresCorpusRepository:
             )
             return {str(row[0]) for row in cur.fetchall()}
 
+    def pages_never_read(self, run_id: UUID) -> tuple[int, str]:
+        """Count the pages tried and give the last error, if none could be read."""
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT count(DISTINCT candidate_id),
+                          (array_agg(error_message ORDER BY end_time DESC NULLS LAST)
+                             FILTER (WHERE error_message IS NOT NULL))[1]
+                     FROM extraction_attempts WHERE run_id=%s
+                   HAVING NOT bool_or(exit_status='succeeded')""",
+                (run_id,),
+            )
+            row = cur.fetchone()
+        return (int(row[0]), str(row[1] or "no reason given")) if row else (0, "")
+
     def resume_assets_for_run(self, run_id) -> list[ExtractedAssetRecord]:
         """Return exact run-owned resume assets, including reused snapshots.
 
         ``ingestion_batch_assets`` is the preferred bounded-ingestion authority:
         it preserves the current run's extraction attempt and chunk identities
-        even when content-addressed persistence reuses an older snapshot.  The
-        snapshot-owner projection remains as a compatibility/direct-scrape
-        fallback.  One snapshot is emitted once, preferring batch membership.
+        even when content-addressed persistence reuses an older snapshot.  Direct
+        scrapes have no batch: their snapshot belongs to the attempt, or, when
+        another run stored the same page first, is linked to the run by candidate.
+        One snapshot is emitted once, preferring batch membership.
         """
         with self.__connection.cursor() as cur:
             cur.execute(
@@ -534,6 +550,26 @@ class PostgresCorpusRepository:
                        JOIN chunks ch ON ch.document_id=d.id
                        GROUP BY ea.id,ea.candidate_id,s.id,s.requested_url,s.final_url,src.canonical_url
                    ),
+                   linked_assets AS (
+                       SELECT ea.id AS attempt_id,
+                              ea.candidate_id,
+                              s.id AS snapshot_id,
+                              s.requested_url,
+                              s.final_url,
+                              src.canonical_url,
+                              array_agg(ch.id ORDER BY ch.ordinal) AS chunk_ids,
+                              2 AS source_rank
+                       FROM params p
+                       JOIN research_run_assets link ON link.run_id=p.run_id
+                       JOIN extraction_attempts ea
+                         ON ea.run_id=p.run_id AND ea.selected
+                        AND ea.candidate_id::text=link.metadata->>'candidate_id'
+                       JOIN asset_snapshots s ON s.id=link.snapshot_id
+                       JOIN sources src ON src.id=s.source_id
+                       JOIN documents d ON d.snapshot_id=s.id
+                       JOIN chunks ch ON ch.document_id=d.id
+                       GROUP BY ea.id,ea.candidate_id,s.id,s.requested_url,s.final_url,src.canonical_url
+                   ),
                    resume_assets AS (
                        SELECT DISTINCT ON (snapshot_id)
                               attempt_id,candidate_id,snapshot_id,requested_url,
@@ -542,6 +578,8 @@ class PostgresCorpusRepository:
                            SELECT * FROM batch_assets
                            UNION ALL
                            SELECT * FROM owned_assets
+                           UNION ALL
+                           SELECT * FROM linked_assets
                        ) combined
                        ORDER BY snapshot_id,source_rank,attempt_id
                    )

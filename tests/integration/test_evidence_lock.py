@@ -16,7 +16,7 @@ from firecrawl_skill.research_store.config import StoreConfig
 from firecrawl_skill.research_store.evidence_lock import lock_evidence
 from firecrawl_skill.research_store.postgres import connect
 from firecrawl_skill.research_store.reconciliation_scope import _load_run_scope
-from firecrawl_skill.research_store.run_integrity_export import build_integrity_report
+from firecrawl_skill.research_store.run_integrity_export import build_run_export
 from firecrawl_skill.research_store.run_service import StaleRunRevisionError
 
 pytest_plugins = ("asset_promotion_test_support",)
@@ -161,14 +161,12 @@ def test_reports_read_a_lock_whose_index_work_is_unfinished(
     assert (scope.seal_id, scope.checkpoint_id) == (seal.id, None)
 
     def indexing() -> tuple[str, str]:
-        report = build_integrity_report(
-            promotion_config, status.external_id, "integrity-v1"
-        )
+        report = build_run_export(promotion_config, status.external_id)
         assert report["index_job_census"]["expected"] == len(seal.chunk_ids)
         domain = report["diagnostics"]["domains"]["indexing"]
         return domain["status"], domain["reason_code"]
 
-    assert indexing() == ("inconclusive", "index_work_pending")
+    assert indexing() == ("pending", "index_work_pending")
     _sql(
         """UPDATE index_jobs SET status='dead',error='refused'
             WHERE entity_id=ANY(%s)""",

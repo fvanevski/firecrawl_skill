@@ -62,6 +62,7 @@ COMPOSE_WAIT_TIMEOUT="${COMPOSE_WAIT_TIMEOUT:-180}"
 
 ASSUME_YES=0
 PULL_MAIN=0
+ANY_BRANCH=0
 START_WORKER=1
 
 usage() {
@@ -73,6 +74,8 @@ Destructively initialize Firecrawl Research Skill databases and blobs.
 Options:
   -y, --yes              Skip the interactive RESET confirmation.
       --pull             Fast-forward local main from origin before reset.
+      --any-branch       Accept a checkout that is not a clean, current main.
+                         Its migrations are applied to the live database.
       --no-start-worker  Leave the persistent index worker stopped.
   -h, --help             Show this help.
 
@@ -233,6 +236,9 @@ for arg in "$@"; do
     --pull)
       PULL_MAIN=1
       ;;
+    --any-branch)
+      ANY_BRANCH=1
+      ;;
     --no-start-worker)
       START_WORKER=0
       ;;
@@ -260,12 +266,16 @@ log "Validating repository"
   die "SKILL_ROOT is not a Git checkout: $SKILL_ROOT"
 cd "$SKILL_ROOT"
 
-[[ "$(git branch --show-current)" == "main" ]] ||
-  die "checkout must be on branch main"
-[[ -z "$(git status --porcelain)" ]] ||
-  die "Git working tree is not clean"
+if (( ! ANY_BRANCH )); then
+  [[ "$(git branch --show-current)" == "main" ]] ||
+    die "checkout must be on branch main"
+  [[ -z "$(git status --porcelain)" ]] ||
+    die "Git working tree is not clean"
+fi
 
-if (( PULL_MAIN )); then
+if (( ANY_BRANCH )); then
+  (( ! PULL_MAIN )) || die "--pull and --any-branch cannot be combined"
+elif (( PULL_MAIN )); then
   git pull --ff-only origin main
 elif git show-ref --verify --quiet refs/remotes/origin/main; then
   [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] ||
@@ -485,7 +495,7 @@ cat <<EOF
 Reset complete.
 
 Repository:
-  main commit: $(git rev-parse HEAD)
+  commit: $(git rev-parse HEAD)
 
 PostgreSQL:
   schema head: $(jq -r '.schema.head // .head' <<<"$status_json")

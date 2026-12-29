@@ -9,9 +9,8 @@ from uuid import UUID, uuid4
 import pytest
 from firecrawl_skill.research_store.completion_provenance import (
     CompletionProvenanceError,
-    HostHandoffCompletionProvenance,
+    CompletionProvenance,
 )
-from firecrawl_skill.research_store.orchestrator import SynthesisStage
 from firecrawl_skill.research_store.research_controller import (
     ResearchWorkflowController,
 )
@@ -20,7 +19,6 @@ from firecrawl_skill.research_store.research_controller_cli import (
     build_parser,
 )
 from firecrawl_skill.research_store.research_controller_contract import (
-    DELIVERY_HOST_HANDOFF,
     DISPOSITION_BLOCKED,
     RESULT_SCHEMA_VERSION,
     ControllerBlockedError,
@@ -65,30 +63,30 @@ def test_one_normal_smart_entrypoint_and_public_controller_parser() -> None:
         assert forbidden not in skill
 
     parser = build_parser()
-    run = parser.parse_args(["run", "objective"])
-    assert run.delivery_mode == DELIVERY_HOST_HANDOFF
+    assert not hasattr(parser.parse_args(["run", "objective"]), "delivery_mode")
     assert parser.parse_args(["continue", "fr_" + "a" * 32]).command == "continue"
     assert parser.parse_args(["result", "fr_" + "a" * 32]).command == "result"
 
 
 def test_result_and_handoff_schemas_are_current() -> None:
     result = json.loads(
-        (ROOT / "schemas/research-workflow/research-result-v3.json").read_text(
+        (ROOT / "schemas/research-workflow/research-result-v4.json").read_text(
             encoding="utf-8"
         )
     )
     handoff = json.loads(
-        (ROOT / "schemas/research-workflow/research-handoff-v1.json").read_text(
+        (ROOT / "schemas/research-workflow/research-handoff-v2.json").read_text(
             encoding="utf-8"
         )
     )
-    assert RESULT_SCHEMA_VERSION == "research-result-v3"
+    assert RESULT_SCHEMA_VERSION == "research-result-v4"
     assert result["properties"]["run_id"]["pattern"].startswith("^fr_")
-    assert {"delivery_mode", "handoff"} <= set(result["required"])
+    assert "handoff" in result["required"]
+    assert "delivery_mode" not in result["properties"]
     assert handoff["properties"]["run_id"]["pattern"].startswith("^fr_")
     assert "citation_ready" in handoff["required"]
     assert result["properties"]["handoff"]["anyOf"][1]["$ref"] == (
-        "research-handoff-v1.json"
+        "research-handoff-v2.json"
     )
     authority_properties = handoff["properties"]["authority"]["properties"]
     for internal in (
@@ -100,7 +98,7 @@ def test_result_and_handoff_schemas_are_current() -> None:
 
 
 def test_host_handoff_completion_fields_are_exact_and_tamper_evident() -> None:
-    provenance = HostHandoffCompletionProvenance(
+    provenance = CompletionProvenance(
         run_id=uuid4(),
         membership_seal_id=uuid4(),
         membership_seal_revision=3,
@@ -135,31 +133,6 @@ def test_host_handoff_completion_fields_are_exact_and_tamper_evident() -> None:
         provenance.assert_matches_completion(tampered)
 
 
-def test_host_handoff_skips_full_prose_and_preserves_validation_transition() -> None:
-    transitions: list[dict[str, object]] = []
-
-    class Runs:
-        evidence_service = object()
-
-        def transition(self, run_id, next_state, **kwargs):
-            transitions.append({"run_id": run_id, "next_state": next_state, **kwargs})
-
-    runs: Any = Runs()
-    config: Any = SimpleNamespace()
-    stage = SynthesisStage(runs, config, evidence_service=object())
-    run_id = uuid4()
-    result = stage.execute(
-        run_id,
-        7,
-        4,
-        "synthesizing",
-        {"evidence_packet_revision": 3, "delivery_mode": "host_handoff"},
-    )
-    assert result.error is None
-    assert transitions[0]["next_state"] == "validating"
-    assert "skipped redundant full-prose synthesis" in result.summary
-
-
 def test_completed_status_without_verifiable_handoff_is_blocked() -> None:
     controller: Any = object.__new__(ResearchWorkflowController)
     controller.run_service = SimpleNamespace(
@@ -185,9 +158,6 @@ def test_completed_result_without_verifiable_handoff_is_blocked() -> None:
         status=lambda **_kwargs: _completed_status()
     )
     controller._handoff_ready = lambda _status_value: False
-    controller._load_policy = lambda _status_value: SimpleNamespace(
-        delivery_mode="host_handoff"
-    )
     controller._build_public_handoff = lambda *_args, **_kwargs: (_ for _ in ()).throw(
         ControllerBlockedError(
             "completed lifecycle is not backed by a sufficient "
@@ -195,6 +165,7 @@ def test_completed_result_without_verifiable_handoff_is_blocked() -> None:
         )
     )
     controller._searched_questions_as_written = lambda _status_value: False
+    controller._searches_that_never_ran = lambda _status_value: []
     controller._source_compliance = lambda _status_value: None
 
     result = controller.result(PUBLIC_ID)
@@ -436,14 +407,8 @@ def test_fresearch_public_surface_is_high_level_and_version_appropriate() -> Non
         assert parser.parse_args([command, run_id]).command == command
     assert parser.parse_args(["run", "research", "objective"]).command == "run"
 
-    if (SCHEMA_ROOT / "research-result-v3.json").is_file():
+    if (SCHEMA_ROOT / "research-result-v4.json").is_file():
         assert parser.parse_args(["action", action_id]).command == "action"
-        assert (
-            parser.parse_args(
-                ["run", "--delivery-mode", "host_handoff", "research objective"]
-            ).delivery_mode
-            == "host_handoff"
-        )
         assert (
             parser.parse_args(
                 ["approve", action_id, "--reason", "ok", "--authorized-by", "human"]
@@ -474,7 +439,7 @@ def test_fresearch_public_surface_is_high_level_and_version_appropriate() -> Non
 
 
 def test_machine_contract_schemas_require_public_identity_and_result_flags() -> None:
-    modern_result = SCHEMA_ROOT / "research-result-v3.json"
+    modern_result = SCHEMA_ROOT / "research-result-v4.json"
     directive_path = (
         SCHEMA_ROOT / "workflow-directive-v2.json"
         if modern_result.is_file()
@@ -494,7 +459,7 @@ def test_machine_contract_schemas_require_public_identity_and_result_flags() -> 
     }
     assert result["properties"]["schema_version"]["const"] in {
         "research-result-v1",
-        "research-result-v3",
+        "research-result-v4",
     }
     assert directive["properties"]["run_id"]["pattern"].startswith("^fr_")
     assert result["properties"]["run_id"]["pattern"].startswith("^fr_")
@@ -503,5 +468,5 @@ def test_machine_contract_schemas_require_public_identity_and_result_flags() -> 
         assert field in result["required"]
     if modern_result.is_file():
         assert result["properties"]["handoff"]["anyOf"][1]["$ref"] == (
-            "research-handoff-v1.json"
+            "research-handoff-v2.json"
         )

@@ -14,7 +14,6 @@ def parser():
     sub.add_parser("ingest-ready")
 
     sub.add_parser("endpoint-health")
-    sub.add_parser("resource-status")
 
     sub.add_parser("parser-info", help="Show parser registry information")
 
@@ -154,19 +153,10 @@ def parser():
     export_run = sub.add_parser("export-run")
     export_run.add_argument("id")
     export_run.add_argument("--output", required=True)
-    export_run.add_argument(
-        "--schema-version",
-        default="export-run-v2",
-        help="Export schema version",
+    integrity = sub.add_parser(
+        "integrity", help="Say whether the stored records of a run can be trusted"
     )
-    integrity = sub.add_parser("integrity")
     integrity.add_argument("id")
-    integrity.add_argument("--output", required=True)
-    integrity.add_argument(
-        "--schema-version",
-        default="integrity-v1",
-        help="Integrity report schema version",
-    )
 
     run_start = sub.add_parser("run-start")
     run_start.add_argument("external_id")
@@ -248,15 +238,6 @@ def parser():
     run_annotate.add_argument("--expected-revision", type=int)
     run_annotate.add_argument("--idempotency-key")
     run_annotate.add_argument("--actor", default="cli")
-    run_verify = sub.add_parser("run-verify")
-    run_verify.add_argument("external_id")
-    run_verify.add_argument("--output", default="-")
-    run_verify.add_argument(
-        "--allow-empty",
-        action="store_true",
-        default=False,
-        help="Exit 0 even when verification is inconclusive (no eligible objects)",
-    )
     run_audit = sub.add_parser("run-audit")
     run_audit.add_argument("external_id")
     run_audit.add_argument("--target-hash")
@@ -423,47 +404,6 @@ def parser():
     packet_export.add_argument("--max-passages", type=int, default=20)
     packet_export.add_argument("--max-claims", type=int, default=10)
 
-    handoff = sub.add_parser(
-        "handoff",
-        help="Produce a bounded host-agent handoff payload (issue #62)",
-    )
-    handoff.add_argument("run_id", help="Research run UUID")
-    handoff.add_argument(
-        "--output",
-        default="-",
-        help="Output file (default: stdout)",
-    )
-    handoff.add_argument(
-        "--max-passages",
-        type=int,
-        default=128,
-        help="Max passages in citation-ready output (default: 128)",
-    )
-    handoff.add_argument(
-        "--max-claims",
-        type=int,
-        default=64,
-        help="Max claims in citation-ready output (default: 64)",
-    )
-    handoff.add_argument(
-        "--token-limit-max-input",
-        type=int,
-        default=None,
-        help="Override max_input_tokens cap",
-    )
-    handoff.add_argument(
-        "--token-limit-max-output",
-        type=int,
-        default=None,
-        help="Override max_output_tokens cap",
-    )
-    handoff.add_argument(
-        "--token-limit-max-retrieval",
-        type=int,
-        default=None,
-        help="Override max_retrieval_candidates cap",
-    )
-
     claim = sub.add_parser("claim-manifest")
     claim_sub = claim.add_subparsers(dest="claim_command", required=True)
     claim_import = claim_sub.add_parser("import")
@@ -506,31 +446,5 @@ def parser():
     audit_staleness = sub.add_parser("audit-staleness")
     audit_staleness.add_argument("external_id")
     audit_staleness.add_argument("--target-hash", required=True)
-
-    synthesis_run = sub.add_parser("synthesis-run")
-    synthesis_run.add_argument("external_id")
-    synthesis_run.add_argument("--packet-revision", type=int, default=None)
-    synthesis_run.add_argument("--model")
-    synthesis_run.add_argument("--prompt-version", default="synthesis-v1")
-    synthesis_run.add_argument(
-        "--commercial-fallback",
-        choices=("openai", "gemini"),
-        default=None,
-        help="Allow commercial LLM fallback (not recommended for production).",
-    )
-    synthesis_status = sub.add_parser("synthesis-status")
-    synthesis_status.add_argument("external_id")
-    synthesis_status.add_argument("--stage", default=None, help="Filter by stage name")
-    synthesis_resume = sub.add_parser("synthesis-resume")
-    synthesis_resume.add_argument("external_id")
-    synthesis_resume.add_argument("--packet-revision", type=int, default=None)
-    synthesis_resume.add_argument("--model")
-    synthesis_resume.add_argument("--prompt-version", default="synthesis-v1")
-    synthesis_resume.add_argument(
-        "--commercial-fallback",
-        choices=("openai", "gemini"),
-        default=None,
-        help="Allow commercial LLM fallback (not recommended for production).",
-    )
 
     return root

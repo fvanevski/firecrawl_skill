@@ -10,14 +10,11 @@ from uuid import UUID
 from .run_service import RunStatus
 
 DIRECTIVE_SCHEMA_VERSION = "workflow-directive-v2"
-RESULT_SCHEMA_VERSION = "research-result-v3"
-HANDOFF_SCHEMA_VERSION = "research-handoff-v1"
+RESULT_SCHEMA_VERSION = "research-result-v4"
+HANDOFF_SCHEMA_VERSION = "research-handoff-v2"
 RUNTIME_RESULT_SCHEMA_VERSION = "workflow-runtime-result-v1"
 CONTROLLER_POLICY_SCHEMA_VERSION = "research-controller-policy-v2"
 
-DELIVERY_HOST_HANDOFF = "host_handoff"
-DELIVERY_SELF_SYNTHESIZED = "self_synthesized"
-DELIVERY_MODES = frozenset({DELIVERY_HOST_HANDOFF, DELIVERY_SELF_SYNTHESIZED})
 
 DISPOSITION_CONTINUE = "continue_automatic"
 DISPOSITION_OPERATOR = "operator_action_required"
@@ -35,6 +32,8 @@ TERMINAL_DISPOSITIONS = frozenset(
         DISPOSITION_CANCELLED,
     }
 )
+
+ACTION_RESTORE_SERVICE = "restore_service"
 
 _MAX_DIAGNOSTICS = 12
 _MAX_TEXT = 500
@@ -122,6 +121,7 @@ class WorkflowRuntimeResult:
     diagnostics: tuple[str, ...] = ()
     run_id: str | None = None
     action_id: str | None = None
+    action_kind: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +131,7 @@ class WorkflowRuntimeResult:
             "diagnostics": list(self.diagnostics),
             "run_id": self.run_id,
             "action_id": self.action_id,
+            "action_kind": self.action_kind,
         }
 
 
@@ -149,7 +150,6 @@ class ResearchResult:
     result_ready: bool
     handoff_ready: bool
     objective_satisfied: bool
-    delivery_mode: str | None = None
     handoff: dict[str, Any] | None = None
     action_kind: str | None = None
     action_id: str | None = None
@@ -170,7 +170,6 @@ class ResearchResult:
             "result_ready": self.result_ready,
             "handoff_ready": self.handoff_ready,
             "objective_satisfied": self.objective_satisfied,
-            "delivery_mode": self.delivery_mode,
             "handoff": self.handoff,
             "action_kind": self.action_kind,
             "action_id": self.action_id,
@@ -231,13 +230,6 @@ def bounded_messages(values: list[Any] | tuple[Any, ...]) -> tuple[str, ...]:
     )
 
 
-def validate_delivery_mode(value: str) -> str:
-    """Require one explicit persisted research delivery mode."""
-    if value not in DELIVERY_MODES:
-        raise ValueError("delivery mode must be host_handoff or self_synthesized")
-    return value
-
-
 def validate_public_run_id(value: str) -> str:
     """Require the existing public ``fr_<32 hex>`` identity form."""
     if not isinstance(value, str) or not value.startswith("fr_"):
@@ -266,9 +258,6 @@ def terminal_disposition(state: str) -> str:
 
 __all__ = [
     "CONTROLLER_POLICY_SCHEMA_VERSION",
-    "DELIVERY_HOST_HANDOFF",
-    "DELIVERY_MODES",
-    "DELIVERY_SELF_SYNTHESIZED",
     "DIRECTIVE_SCHEMA_VERSION",
     "DISPOSITION_BLOCKED",
     "DISPOSITION_CANCELLED",
@@ -291,6 +280,5 @@ __all__ = [
     "bounded_messages",
     "bounded_text",
     "terminal_disposition",
-    "validate_delivery_mode",
     "validate_public_run_id",
 ]

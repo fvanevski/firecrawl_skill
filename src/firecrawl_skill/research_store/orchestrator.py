@@ -104,7 +104,6 @@ class OrchestratorConfig:
     execution_mode: str = "autonomous_local"
     budget_policy_version: str = "budget-policy-v1"
     max_adaptive_cycles: int = 10
-    resource_governor: Any = None
     host_artifact_supplier: Any = None
 
 
@@ -898,139 +897,6 @@ class CoverageReviewStage:
         return fresh or queries
 
 
-class SynthesisStage:
-    """Execute bounded autonomous-local synthesis via ReportService."""
-
-    def __init__(
-        self,
-        run_service: ResearchRunService,
-        config: StoreConfig,
-        resource_governor: Any = None,
-        evidence_service: Any | None = None,
-        host_artifact_supplier: Any = None,
-    ) -> None:
-        self.run_service = run_service
-        self.config = config
-        self._resource_governor = resource_governor
-        self.host_artifact_supplier = host_artifact_supplier
-        self._evidence_service = evidence_service or getattr(
-            run_service, "evidence_service", None
-        )
-
-    def execute(
-        self,
-        run_id: UUID,
-        run_revision: int,
-        coverage_revision: int | None,
-        run_state: str,
-        context: dict[str, Any],
-    ) -> StageResult:
-        if run_state != "synthesizing":
-            return StageResult.failed(
-                "synthesis",
-                f"synthesis stage requires synthesizing state, got {run_state}",
-            )
-        if self._evidence_service is None:
-            return StageResult.failed(
-                "synthesis", "authoritative evidence service unavailable"
-            )
-        packet_revision = context.get("evidence_packet_revision")
-        if not isinstance(packet_revision, int) or packet_revision < 1:
-            return StageResult.failed(
-                "synthesis", "validated EvidencePacket revision is unavailable"
-            )
-        delivery_mode = str(context.get("delivery_mode") or "self_synthesized")
-        if delivery_mode not in {"host_handoff", "self_synthesized"}:
-            return StageResult.failed(
-                "synthesis", f"unsupported delivery mode: {delivery_mode}"
-            )
-        if delivery_mode == "host_handoff":
-            self.run_service.transition(
-                run_id,
-                "validating",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:host_handoff_ready:{run_id}:{packet_revision}",
-                actor_type="orchestrator",
-                actor_identifier="SynthesisStage",
-                triggering_event="run.validating",
-                reason="validated evidence packet ready for bounded host handoff",
-            )
-            return StageResult.ok(
-                "synthesis",
-                "host handoff ready; skipped redundant full-prose synthesis",
-                details={
-                    "evidence_packet_revision": packet_revision,
-                    "delivery_mode": delivery_mode,
-                },
-            )
-
-        from firecrawl_skill.research_store.reporting.construction import (
-            CommercialFallbackError,
-            LocalSynthesisService,
-            ReportServiceError,
-        )
-
-        from .semantic_service import SemanticCallService
-
-        semantic_service = SemanticCallService(
-            self.run_service.uow_factory,
-            host_artifact_supplier=self.host_artifact_supplier,
-        )
-        report_service = LocalSynthesisService(
-            semantic_service=semantic_service,
-            evidence_service=self._evidence_service,
-            config=self.config,
-            resource_governor=self._resource_governor,
-        )
-        try:
-            summary = report_service.run_synthesis(
-                run_id=run_id,
-                packet_revision=packet_revision,
-                model_name=self.config.generative_model,
-            )
-        except CommercialFallbackError as exc:
-            return StageResult.failed("synthesis", str(exc))
-        except ReportServiceError as exc:
-            logger.error("synthesis pipeline failed: %s", exc)
-            return StageResult.failed("synthesis", str(exc))
-        overall_status = summary.get("overall_status", "failed")
-        if overall_status == "completed":
-            self.run_service.transition(
-                run_id,
-                "validating",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:synthesis_done:{run_id}:{uuid4()}",
-                actor_type="orchestrator",
-                actor_identifier="SynthesisStage",
-                triggering_event="run.validating",
-                reason="synthesis complete, entering validation",
-            )
-            return StageResult.ok(
-                "synthesis",
-                "synthesis complete, transitioned to validating",
-                details={
-                    ContextKeys.SYNTHESIS_ARTIFACT_ID: str(run_id),
-                    ContextKeys.REPORT_ID: str(run_id),
-                    "synthesis_summary": summary,
-                },
-            )
-        stage_results = summary.get("stages", {})
-        completed = sum(
-            1 for s in stage_results.values() if s.get("status") == "completed"
-        )
-        failed = sum(1 for s in stage_results.values() if s.get("status") == "failed")
-        return StageResult.degraded(
-            "synthesis",
-            f"synthesis partial: {completed} completed, {failed} failed",
-            details={
-                ContextKeys.SYNTHESIS_ARTIFACT_ID: str(run_id),
-                ContextKeys.REPORT_ID: str(run_id),
-                "synthesis_summary": summary,
-                "synthesis_error": summary.get("error", "unknown"),
-            },
-        )
-
-
 class TerminalStage:
     """Handle terminal outcomes (completed, partial, failed)."""
 
@@ -1151,13 +1017,6 @@ class ResearchOrchestrator:
             config,
             host_artifact_supplier=self.orchestrator_config.host_artifact_supplier,
         )
-        self._synthesis = SynthesisStage(
-            run_service,
-            config,
-            resource_governor=self.orchestrator_config.resource_governor,
-            evidence_service=evidence_service,
-            host_artifact_supplier=self.orchestrator_config.host_artifact_supplier,
-        )
         self._terminal = TerminalStage(run_service)
         self._stages: dict[str, StageHandler] = {
             "planning": self._planning,
@@ -1167,7 +1026,6 @@ class ResearchOrchestrator:
             "indexing": self._indexing,
             "evidence_preparation": self._evidence_preparation,
             "coverage_review": self._coverage_review,
-            "synthesis": self._synthesis,
             "terminal": self._terminal,
         }
 
@@ -1248,7 +1106,6 @@ __all__ = [
     "StageHandler",
     "StageOutcome",
     "StageResult",
-    "SynthesisStage",
     "TerminalStage",
     "_coverage_decision",
     "decision_to_state",

@@ -18,9 +18,11 @@ scripts/run-tests --shard 1/4              # one CI shard
 `tests/integration/test_whole_runs.py` runs the real `fresearch` command against
 scripted outside services, and kills it, starts it twice or takes services away.
 
-`scripts/scorecard` asks a fixed list of questions with the real web and models,
-using throwaway databases, and prints a table. Run it before and after changes that
-could affect answers.
+`scripts/scorecard` asks a fixed list of questions with the real web, models and
+live databases, and prints a table. Run it before and after changes that could affect
+answers. Pages kept from earlier runs can answer a question without a search, so add
+`--fresh` for a fair comparison. That erases the live databases with
+`scripts/reset-firecrawl-research` first.
 
 `scripts/run-tests` starts throwaway PostgreSQL, Qdrant and Valkey containers on
 free ports and removes them afterwards. It discards inherited service URLs and

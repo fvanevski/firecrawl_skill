@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any, Self
 from uuid import UUID
 import pytest
-import firecrawl_skill.research_store.orchestration.resume as resume_module
 import firecrawl_skill.research_store.research_controller as controller_module
 import firecrawl_skill.research_store.research_controller_cli as cli_module
 import firecrawl_skill.research_store.research_controller_contract as controller_contract
@@ -19,14 +18,10 @@ from firecrawl_skill.research_domain.models import (
     ResearchQuestion,
 )
 from firecrawl_skill.research_store.budget_policy import conservative_research_spec
-from firecrawl_skill.research_store.orchestration.commands import RunResearchCommand
-from firecrawl_skill.research_store.orchestration.resume import run_resume
-from firecrawl_skill.research_store.reporting.construction import LocalSynthesisService
 from firecrawl_skill.research_store.research_controller import (
     ResearchWorkflowController,
 )
 from firecrawl_skill.research_store.research_controller_contract import (
-    DELIVERY_SELF_SYNTHESIZED,
     DIRECTIVE_SCHEMA_VERSION,
     DISPOSITION_BLOCKED,
     DISPOSITION_CANCELLED,
@@ -50,7 +45,6 @@ from firecrawl_skill.research_store.run_service import (
     is_transition_permitted,
 )
 from firecrawl_skill.research_store.smart_search_application import canonical_plan
-from firecrawl_skill.research_store.stages import StageResult
 from datetime import datetime, timezone
 
 
@@ -706,255 +700,6 @@ def test_continue_missing_controller_policy_returns_blocked_directive() -> None:
     )
 
 
-class _Issue389StageRepository:
-    def __init__(self) -> None:
-        self.record: dict[str, Any] = {
-            "run_id": _status("synthesizing").id,
-            "stage_name": "draft",
-            "stage_status": "pending",
-            "attempts": 1,
-            "evidence_packet_revision": 7,
-        }
-
-    def get_synthesis_stage(self, run_id: UUID, stage_name: str) -> dict[str, Any]:
-        assert run_id == self.record["run_id"]
-        assert stage_name == "draft"
-        return dict(self.record)
-
-    def get_synthesis_stages(self, run_id: UUID) -> list[dict[str, Any]]:
-        assert run_id == self.record["run_id"]
-        return [dict(self.record)]
-
-    def update_synthesis_stage(self, record: dict[str, Any]) -> None:
-        self.record = dict(record)
-
-    def close_attempt(
-        self,
-        run_id: UUID,
-        stage_name: str,
-        *,
-        expected_attempt: int,
-        error: str,
-    ) -> int | None:
-        assert run_id == self.record["run_id"]
-        assert stage_name == self.record["stage_name"]
-        if self.record["attempts"] != expected_attempt:
-            return None
-        self.record["stage_status"] = "failed"
-        self.record["error"] = error
-        self.record["attempts"] += 1
-        return int(self.record["attempts"])
-
-
-class _Issue389SemanticRepository:
-    def __init__(self) -> None:
-        self.calls: dict[str, dict[str, Any]] = {}
-
-    def list_unusable_answers(self, _run_id: UUID, _base_key: str) -> list[str]:
-        return []
-
-    def get_semantic_call_by_idempotency_key(
-        self, _run_id: UUID, idempotency_key: str
-    ) -> dict[str, Any]:
-        try:
-            return dict(self.calls[idempotency_key])
-        except KeyError:
-            raise KeyError(idempotency_key) from None
-
-
-class _Issue389StageUow:
-    def __init__(
-        self,
-        repository: _Issue389StageRepository,
-        semantic_repository: _Issue389SemanticRepository,
-    ) -> None:
-        self.synthesis_stages = repository
-        self.semantic_calls = semantic_repository
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_args: object) -> bool:
-        return False
-
-
-class _Issue389StageUowFactory:
-    def __init__(self, repository: _Issue389StageRepository) -> None:
-        self.repository = repository
-        self.semantic_repository = _Issue389SemanticRepository()
-
-    def __call__(self) -> _Issue389StageUow:
-        return _Issue389StageUow(self.repository, self.semantic_repository)
-
-
-def test_failed_synthesis_retries_get_distinct_durable_semantic_identities() -> None:
-    repository = _Issue389StageRepository()
-    uow_factory = _Issue389StageUowFactory(repository)
-    service: Any = object.__new__(LocalSynthesisService)
-    run_id = _status("synthesizing").id
-
-    initial = service._stage_semantic_idempotency_key(uow_factory, run_id, 7, "draft")
-    service._commit_stage_failure(uow_factory, run_id, "draft", "empty content")
-    retry_two = service._stage_semantic_idempotency_key(uow_factory, run_id, 7, "draft")
-    service._commit_stage_failure(uow_factory, run_id, "draft", "empty content")
-    retry_three = service._stage_semantic_idempotency_key(
-        uow_factory, run_id, 7, "draft"
-    )
-
-    assert initial == f"{run_id}-r7-draft"
-    assert retry_two == f"{run_id}-r7-draft-attempt2"
-    assert retry_three == f"{run_id}-r7-draft-attempt3"
-    assert repository.record["attempts"] == 3
-    assert len({initial, retry_two, retry_three}) == 3
-
-
-@pytest.mark.parametrize(("rejected_drafts", "blocked"), [(4, False), (5, True)])
-def test_status_reports_why_the_citation_check_keeps_rejecting_the_report(
-    rejected_drafts: int, blocked: bool
-) -> None:
-    status = _status("synthesizing", 5)
-    repository = _Issue389StageRepository()
-    repository.record.update(
-        {
-            "stage_name": "citation_pass",
-            "stage_status": "failed",
-            "attempts": 4,
-            "evidence_packet_revision": 7,
-        }
-    )
-    checks = [
-        {
-            "draft_revision": draft,
-            "validation_results": [
-                {
-                    "section_id": "history",
-                    "claim_id": "c1",
-                    "status": "entailment_mismatch",
-                    "issue": f"Draft {draft} invents a date.",
-                }
-            ],
-        }
-        # The first draft was checked twice; that is still one rejected draft.
-        for draft in (1, *range(1, rejected_drafts + 1))
-    ]
-    setattr(
-        repository,
-        "list_rejected_citation_checks",
-        lambda _run_id, revision: checks if revision == 7 else [],
-    )
-    controller: Any = object.__new__(ResearchWorkflowController)
-    controller.run_service = SimpleNamespace(
-        uow_factory=_Issue389StageUowFactory(repository)
-    )
-
-    blocker = controller._synthesis_recoverability_blocker(status)
-
-    if blocked:
-        assert blocker == (
-            "the citation check rejected 5 drafts of the report; "
-            "last objections: history: Draft 5 invents a date."
-        )
-    else:
-        assert blocker is None
-
-
-def test_failed_semantic_attempt_reconciles_interrupted_stage_checkpoint() -> None:
-    repository = _Issue389StageRepository()
-    repository.record["stage_status"] = "failed"
-    repository.record["attempts"] = 2
-    uow_factory = _Issue389StageUowFactory(repository)
-    service: Any = object.__new__(LocalSynthesisService)
-    run_id = _status("synthesizing").id
-    interrupted_key = f"{run_id}-r7-draft-attempt2"
-    uow_factory.semantic_repository.calls[interrupted_key] = {
-        "stage": "draft",
-        "status": "failed",
-        "error": "model returned empty content",
-    }
-
-    service._close_interrupted_attempts(uow_factory, run_id)
-    retry_three = service._stage_semantic_idempotency_key(
-        uow_factory, run_id, 7, "draft"
-    )
-
-    assert retry_three == f"{run_id}-r7-draft-attempt3"
-    assert repository.record["stage_status"] == "failed"
-    assert repository.record["attempts"] == 3
-    assert repository.record["error"] == "model returned empty content"
-
-
-class _Issue389ResumeCounts:
-    waves = 2
-    attempts = 3
-    assets = 4
-
-
-class _Issue389ResumeStatePort:
-    @staticmethod
-    def counts(_run_id: UUID) -> _Issue389ResumeCounts:
-        return _Issue389ResumeCounts()
-
-    @staticmethod
-    def authorized_queries(_run_id: UUID) -> list[dict[str, Any]]:
-        return []
-
-    @staticmethod
-    def packet_revision(_run_id: UUID) -> int:
-        return 7
-
-
-class _Issue389DegradedSynthesisOrchestrator:
-    def __init__(self) -> None:
-        self.orchestrator_config = SimpleNamespace(
-            max_adaptive_cycles=3,
-            execution_mode="autonomous_local",
-        )
-        self.execute_calls = 0
-
-    @staticmethod
-    def _refresh(_run_id: UUID) -> tuple[str, int]:
-        return "synthesizing", 5
-
-    def _execute_stage(self, stage: str, *_args: Any, **_kwargs: Any) -> StageResult:
-        assert stage == "synthesis"
-        self.execute_calls += 1
-        return StageResult.degraded("synthesis", "draft stage failed")
-
-    @staticmethod
-    def _failed_result(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("degraded synthesis must stay resumable")
-
-    @staticmethod
-    def _checkpoint(*_args: Any, **_kwargs: Any) -> None:
-        return None
-
-
-def test_continue_bounds_each_degraded_synthesis_retry_to_one_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(resume_module, "coverage_context", lambda *_args: {})
-    orchestrator = _Issue389DegradedSynthesisOrchestrator()
-    run_id = _status("synthesizing").id
-
-    result = run_resume(
-        orchestrator,
-        RunResearchCommand(
-            run_id=run_id,
-            spec={},
-            search_plan={},
-            max_adaptive_cycles=3,
-            context={},
-        ),
-        state_port=_Issue389ResumeStatePort(),
-    )
-
-    assert orchestrator.execute_calls == 1
-    assert result.outcome == "resumable"
-    assert result.final_state == "synthesizing"
-    assert result.wave_count == 2
-    assert result.successful_urls == 4
-
-
 def test_continue_translates_retry_runtime_conflict_to_typed_blocker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -984,7 +729,6 @@ def test_continue_translates_retry_runtime_conflict_to_typed_blocker(
     controller._load_policy = lambda _status: SimpleNamespace(
         retained_only=False,
         curated=False,
-        delivery_mode=DELIVERY_SELF_SYNTHESIZED,
     )
     controller._reconcile_planning_invocation = lambda *_args, **_kwargs: None
     controller._source_compliance = lambda _status: None
@@ -1248,6 +992,12 @@ def test_load_policy_rejects_missing_or_non_boolean_retained_only(
         match="retained-only policy is malformed",
     ):
         controller._load_policy(_status_controller_policy_authority())
+
+
+def test_a_run_started_when_reports_were_written_can_still_be_continued() -> None:
+    controller = _controller(_valid_policy(delivery_mode="self_synthesized"))
+    policy = controller._load_policy(_status_controller_policy_authority())
+    assert policy.retained_only is False
 
 
 def test_status_fails_closed_for_malformed_retained_only_policy() -> None:

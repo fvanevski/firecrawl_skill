@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 
-import pytest
-
 from firecrawl_skill.research_store import cli, store_admin
 
 
@@ -30,8 +28,6 @@ def test_command_families_are_disjoint_and_cover_all_parser_commands() -> None:
 
     assert _parser_commands() == set(claimed)
     assert cli.compatibility.COMMANDS == {
-        "export-run",
-        "integrity",
         "index-reconcile",
         "reconcile-qdrant",
     }
@@ -59,24 +55,9 @@ def test_raw_overlay_dispatch_selects_compatibility_family(monkeypatch) -> None:
         lambda command, argv, deps: calls.append((command, argv, deps)) or 19,
     )
 
-    argv = ["fr_test", "--output", "/tmp/unused.json"]
-    assert cli.main(["export-run", *argv]) == 19
-    assert calls == [("export-run", argv, cli)]
-
-
-def test_artifact_overlay_rejects_unknown_schema_version() -> None:
-    with pytest.raises(SystemExit) as exc:
-        cli.main(
-            [
-                "export-run",
-                "fr_test",
-                "--output",
-                "/tmp/unused.json",
-                "--schema-version",
-                "export-run-custom",
-            ]
-        )
-    assert exc.value.code == 2
+    argv = ["fr_test", "--repair"]
+    assert cli.main(["index-reconcile", *argv]) == 19
+    assert calls == [("index-reconcile", argv, cli)]
 
 
 def test_reconciliation_overlay_preserves_optional_run_and_repair(

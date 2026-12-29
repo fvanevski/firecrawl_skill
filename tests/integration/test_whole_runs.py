@@ -68,9 +68,16 @@ class World:
         self.rounds = rounds
         self.pages = {url: text for found in rounds for url, text in found.items()}
         self.events: Counter[str] = Counter()
+        self.prompts: list[tuple[str, str]] = []
         self.bad_plans = 0
         self.official_rounds = 99
-        self.firecrawl_down = False
+        self.down: set[str] = set()
+        self.no_reply: set[str] = set()
+        self.nonsense: set[str] = set()
+        self.refusals: list[tuple[int, str]] = []
+        self.hanging: set[str] = set()
+        self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
+        self.failing_search = ""
         self.unreadable: set[str] = set()
         self._lock = threading.Lock()
         self._stop_at: tuple[str, int] | None = None
@@ -86,14 +93,19 @@ class World:
     def wait_until_stopped(self) -> bool:
         return self._reached.wait(REACH_SECONDS)
 
-    def pause_next(self, event: str) -> None:
-        """Let the held request go once another process is held at ``event``."""
+    def pause_next(self, event: str, first: Callable[[], Any] = lambda: None) -> Any:
+        """Let the held request go once another process is held at ``event``.
+
+        ``first`` is called in between, and its result is returned.
+        """
         released = self._release
         with self._lock:
             self._reached, self._release = threading.Event(), threading.Event()
             self._stop_at = (event, self.events[event] + 1)
         assert self.wait_until_stopped()
+        result = first()
         released.set()
+        return result
 
     def release(self) -> None:
         self._stop_at = None
@@ -107,13 +119,20 @@ class World:
         if held:
             reached.set()
             release.wait(RUN_SECONDS)
+        if event in self.down:
+            raise RuntimeError("simulated outage")
 
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
-        if self.firecrawl_down:
-            return {"error": "Error: connect ECONNREFUSED 127.0.0.1:3002"}
+        if argv[0] in self.hanging:
+            time.sleep(3)
+        if argv[0] in self.down:
+            self.events[f"refused {argv[0]}"] += 1
+            return {"error": f"Error: {self.outage}"}
         if argv[0] == "search":
             self.seen("search")
             query = argv[1]
+            if self.failing_search and self.failing_search in query:
+                return {"error": "Error: Request failed with status code 500"}
             number = int(query.rsplit(" ", 1)[1]) if query[-1].isdigit() else 1
             found = self.rounds[min(number, len(self.rounds)) - 1]
             web = [
@@ -125,6 +144,8 @@ class World:
         url = argv[1]
         self.seen("scrape")
         self.events[f"scrape {url}"] += 1
+        if url in self.no_reply:
+            return {"error": "Error: Request failed with status code 502"}
         if url in self.unreadable:
             return {"error": "Error: the page could not be read"}
         return {
@@ -140,6 +161,7 @@ class World:
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
         prompt = body["messages"][-1]["content"]
+        self.prompts.append((body["messages"][0]["content"], prompt))
         for field, step in (
             ("research_questions", self._intent),
             ("queries", self._plan),
@@ -149,15 +171,9 @@ class World:
         ):
             if field in schema:
                 self.seen(step.__name__.strip("_"))
+                if step.__name__.strip("_") in self.nonsense:
+                    return {field: "nonsense"}
                 return step(prompt)
-        for field, write in (
-            ("outline_sections", self._outline),
-            ("report_sections", self._draft),
-            ("validation_results", self._citations),
-        ):
-            if field in schema:
-                self.seen(write.__name__.strip("_"))
-                return write(prompt, schema)
         raise AssertionError(f"unexpected model step: {sorted(schema)}")
 
     def _intent(self, _prompt: str) -> dict[str, Any]:
@@ -264,57 +280,6 @@ class World:
             )
         return {"claims": claims}
 
-    @staticmethod
-    def _report(name: str, schema: dict[str, Any], sections: str, **section: Any):
-        return {
-            "schema_version": name,
-            "run_id": schema["run_id"]["enum"][0],
-            "evidence_packet_revision": schema["evidence_packet_revision"]["enum"][0],
-            sections: [{"section_id": "findings", "title": "Findings", **section}],
-            "unsupported_claims": [],
-        }
-
-    def _outline(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
-        packet = _json_after(prompt)
-        cited = {b["claim_id"]: b["passage_ids"] for b in packet["bindings"]}
-        claims = [
-            {
-                "claim_id": claim["claim_id"],
-                "statement": claim["statement"],
-                "section_role": "primary",
-                "required_passage_ids": cited[claim["claim_id"]],
-            }
-            for claim in packet["claims"]
-        ]
-        return self._report(
-            "synthesis-outline-v1", schema, "outline_sections", claims=claims
-        )
-
-    def _draft(self, _prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
-        section = schema["report_sections"]["items"]["properties"]
-        references = [
-            {
-                "claim_id": choice["properties"]["claim_id"]["const"],
-                "passage_ids": choice["properties"]["passage_ids"]["items"]["enum"],
-                "relationship": choice["properties"]["relationship"]["const"],
-            }
-            for choice in section["claim_references"]["items"]["oneOf"]
-        ]
-        body = " ".join(self.answers.values())
-        report = self._report(
-            "synthesis-draft-v1",
-            schema,
-            "report_sections",
-            body=body,
-            claim_references=references,
-        )
-        return {**report, "limitations": []}
-
-    @staticmethod
-    def _citations(_prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
-        count = schema["validation_results"]["minItems"]
-        return {"validation_results": [{"status": "valid", "issue": ""}] * count}
-
     def _bindings(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
         return {
@@ -369,6 +334,12 @@ def _serve(world: World) -> ThreadingHTTPServer:
                     vector = [1.0, 0.0, 0.0, 0.0]
                     self._reply({"data": [{"embedding": vector}] * count})
                 else:
+                    if world.refusals:
+                        code, said = world.refusals.pop(0)
+                        system, user = (item["content"] for item in body["messages"])
+                        world.prompts.append((system, user))
+                        self._reply({"error": said}, code)
+                        return
                     content = json.dumps(world.model(body))
                     message = {"content": content}
                     self._reply(
@@ -468,8 +439,8 @@ class Lab:
             )
         return {**result, "exit": process.returncode, "stderr": err}
 
-    def run(self, *args: str, **env: str) -> dict[str, Any]:
-        return self.finish(self.start(*args, **env))
+    def run(self, *args: str, script: str = "fresearch", **env: str) -> dict[str, Any]:
+        return self.finish(self.start(*args, script=script, **env))
 
     def kill(self, process: subprocess.Popen[str]) -> str:
         """Kill the run at the point it is held, and return its public ID."""
@@ -543,6 +514,11 @@ def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
     for item in made:
         item.world.release()
         item.server.shutdown()
+        assert not item.sql(
+            "SELECT c.stage, r.state FROM semantic_calls c JOIN research_runs r "
+            "ON r.id = c.run_id WHERE c.status = 'running' "
+            "AND r.state IN ('completed', 'partial', 'failed', 'cancelled')"
+        ), "a finished run still has a model call open"
 
 
 QUESTION = "What is the default port of Zeddb?"
@@ -672,115 +648,131 @@ def test_a_run_killed_in_its_second_round_can_be_continued(
     assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
 
 
-WITH_REPORT = ["run", "--delivery-mode", "self_synthesized", BOTH]
+def _frun(run: Lab, command: str, *args: str, **env: str) -> tuple[int, str]:
+    process = run.start(command, *args, script="frun", **env)
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    return process.returncode, out + err
 
 
-def _assert_reported(run: Any, result: dict[str, Any]) -> None:
-    _assert_completed(result, run.world, ANSWER, SECOND_ANSWER)
-    calls = run.sql(
-        "SELECT stage, count(*) FROM semantic_calls WHERE status = 'complete' "
-        "AND stage IN ('outline', 'draft', 'citation_pass') GROUP BY stage"
-    )
-    assert len(calls) == 3, calls
-    assert not run.sql("SELECT 1 FROM semantic_calls WHERE status = 'running'")
-
-
-@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
-def test_a_run_killed_while_asking_for_its_report_can_be_continued(
-    lab: Any, step: str
-) -> None:
-    run = lab(_two_questions())
-    run.world.stop_at(step)
-    run_id = run.kill(run.start(*WITH_REPORT))
-    _assert_reported(run, run.run("continue", run_id))
-
-
-@pytest.mark.parametrize("saved", [False, True], ids=["saving", "saved"])
-@pytest.mark.parametrize("step", ["outline", "draft", "citation_pass"])
-def test_a_run_killed_while_saving_its_report_can_be_continued(
-    lab: Any, step: str, saved: bool
-) -> None:
-    run = lab(_two_questions())
-    name = f"synthesis-{step.replace('_', '-')}-v1"
-    run_id = (
-        run.kill_before_write(
-            WITH_REPORT,
-            "synthesis_stages",
-            f"NEW.stage_name = '{step}' AND NEW.stage_status = 'completed'",
-            "UPDATE",
-        )
-        if saved
-        else run.kill_before_write(
-            WITH_REPORT, "semantic_artifacts", f"NEW.schema_name = '{name}'"
-        )
-    )
-    _assert_reported(run, run.run("continue", run_id))
-
-
-@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
-def test_a_curated_report_killed_while_being_written_can_be_continued(
-    lab: Any, step: str
-) -> None:
-    run = lab(_two_questions())
+def _curated(lab: Any, world: World) -> tuple[Lab, str]:
+    run = lab(world)
     run_id = run.run("run", "--curated", BOTH)["run_id"]
+    code, said = _frun(run, "seal-acquisition", run_id)
+    assert code == 0, said
+    return run, run_id
 
-    def frun(command: str, *args: str) -> tuple[int, str]:
-        process = run.start(command, run_id, *args, script="frun")
-        out, err = process.communicate(timeout=RUN_SECONDS)
-        return process.returncode, out + err
 
-    assert frun("seal-acquisition")[0] == 0
+def test_curated_runs_of_the_same_chosen_page_answer_their_objective(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    run = lab(world)
+    (page,) = world.pages
+    # The second run gets a page that the store already has from the first.
+    for _ in range(2):
+        code, said = _frun(run, "start", QUESTION, "--run-mode", "curated")
+        assert code == 0, said
+        run_id = said.split()[0]
+        assert _frun(run, "prepare", run_id)[0] == 0
+        scrape = run.start(page, "--research-run-id", run_id, script="fscrape")
+        out, err = scrape.communicate(timeout=RUN_SECONDS)
+        assert scrape.returncode == 0, out + err
+        assert _frun(run, "seal-acquisition", run_id)[0] == 0
+        code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+        assert code == 0, said
+        _assert_completed(run.run("result", run_id), world, ANSWER)
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_a_curated_finish_that_was_killed_can_be_repeated(lab: Any, step: str) -> None:
+    run, run_id = _curated(lab, _two_questions())
+    finish = ("finish", run_id, "--outcome", "satisfied")
     run.world.stop_at(step)
-    run.kill(run.start("synthesize", run_id, script="frun"))
+    run.kill(run.start(*finish, script="frun"))
     # Another process works on it: the second one is told so and changes nothing.
     run.world.stop_at(step)
-    process = run.start("synthesize", run_id, script="frun")
+    process = run.start(*finish, script="frun")
     assert run.world.wait_until_stopped()
-    code, said = frun("synthesize")
+    code, said = _frun(run, *finish)
     assert code != 0
     assert "another process is already working" in said
     run.world.release()
     out, err = process.communicate(timeout=RUN_SECONDS)
     assert process.returncode == 0, out + err
-    code, said = frun("finish", "--outcome", "satisfied")
-    assert code == 0, said
-    assert run.sql("SELECT state FROM research_runs") == [("completed",)]
+    _assert_completed(run.run("result", run_id), run.world, ANSWER, SECOND_ANSWER)
 
 
-@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
-def test_a_process_that_lost_its_hold_cannot_harm_the_report(
-    lab: Any, step: str
+@pytest.mark.parametrize(
+    ("step", "later"),
+    [
+        ("search", "claims"),
+        ("scrape", "bindings"),
+        ("claims", "claims"),
+        ("claims", "bindings"),
+        ("bindings", "bindings"),
+    ],
+)
+def test_a_process_that_lost_its_hold_changes_nothing(
+    lab: Any, step: str, later: str
 ) -> None:
     run = lab(_two_questions())
     run.world.stop_at(step)
-    first = run.start(*WITH_REPORT)
+    first = run.start("run", BOTH)
     assert run.world.wait_until_stopped()
     _drop_hold(run)
     second = run.start("continue", run.run_id())
-    # The first process gets its answer while the second is asking the same thing.
-    run.world.pause_next(step)
+
+    def contents() -> list[tuple[Any, ...]]:
+        tables = run.sql(
+            "SELECT table_name FROM information_schema.columns "
+            "WHERE column_name = 'run_id' AND table_schema = 'public' ORDER BY 1"
+        )
+        return [
+            (
+                name,
+                *run.sql(
+                    f"SELECT md5(string_agg(t::text, '' ORDER BY t::text)) "
+                    f"FROM {name} t"
+                )[0],
+            )
+            for (name,) in tables
+        ]
+
+    before = run.world.pause_next(later, contents)
     late = run.finish(first)
-    assert run.sql(
-        "SELECT count(*) FROM synthesis_stages WHERE stage_status = 'running'"
-    ) == [(1,)], late
-    run.world.release()
-    _assert_reported(run, run.finish(second))
+    assert contents() == before
     _assert_told_to_wait(late)
+    run.world.release()
+    _assert_completed(run.finish(second), run.world, ANSWER, SECOND_ANSWER)
 
 
-@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
-def test_a_late_answer_cannot_undo_a_finished_report(lab: Any, step: str) -> None:
-    run = lab(_two_questions())
-    run.world.stop_at(step)
-    first = run.start(*WITH_REPORT)
+def test_a_curated_finish_stops_when_its_hold_is_lost(lab: Any) -> None:
+    run, run_id = _curated(lab, _two_questions())
+    run.world.stop_at("claims")
+    process = run.start("finish", run_id, "--outcome", "satisfied", script="frun")
     assert run.world.wait_until_stopped()
     _drop_hold(run)
-    _assert_reported(run, run.run("continue", run.run_id()))
-    query = "SELECT stage_name, stage_status, attempts FROM synthesis_stages ORDER BY 1"
-    stages = run.sql(query)
     run.world.release()
-    _assert_reported(run, run.finish(first))
-    assert run.sql(query) == stages
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    assert process.returncode != 0
+    assert "no longer holds the research run" in out + err
+    assert "Traceback" not in out + err
+    assert run.sql("SELECT state FROM research_runs") == [("coverage_review",)]
+    assert run.sql("SELECT status FROM semantic_calls ORDER BY created_at DESC")[0] == (
+        "running",
+    )
+
+
+@pytest.mark.parametrize("step", ["plan", "claims", "bindings"])
+def test_cancelling_a_killed_run_closes_its_model_call(lab: Any, step: str) -> None:
+    run = lab(_two_questions())
+    run.world.stop_at(step)
+    run_id = run.kill(run.start("run", BOTH))
+    process = run.start("cancel", run_id, script="frun")
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    assert process.returncode == 0, out + err
+    assert run.sql("SELECT state FROM research_runs") == [("cancelled",)]
+    assert run.sql("SELECT status FROM semantic_calls ORDER BY created_at DESC")[0] == (
+        "cancelled",
+    )
 
 
 def test_a_run_killed_again_while_being_continued_can_still_finish(lab: Any) -> None:
@@ -815,11 +807,74 @@ def test_each_planned_search_is_linked_to_what_it_found(lab: Any) -> None:
     assert linked == [("succeeded", 1), ("succeeded", 1)]
 
 
-def test_a_run_that_finds_no_answer_does_not_claim_to_be_complete(lab: Any) -> None:
-    run = lab(World({QUESTION: ANSWER}, [_pages("other", OTHER)]))
-    result = run.run("run", QUESTION)
-    assert result["lifecycle_state"] != "completed"
-    assert ANSWER not in _statements(result)
+def _open_questions(result: dict[str, Any]) -> dict[str, str]:
+    return {
+        item["text"]: item["remaining_gap"]
+        for item in result["handoff"]["unresolved_items"]
+        if item["item_type"] == "question"
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "gap"),
+    [
+        ("nothing found", "no page was checked for this"),
+        ("no page readable", "no page was checked for this"),
+        ("nothing kept from earlier runs", "no page was checked for this"),
+        ("no page answers", "no page states it"),
+    ],
+)
+def test_a_run_without_an_answer_says_what_is_missing(
+    lab: Any, case: str, gap: str
+) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", OTHER)])
+    if case == "nothing found":
+        world.rounds = [{}]
+    elif case == "no page readable":
+        world.unreadable = set(world.pages)
+    options = ["--retained-only"] if case == "nothing kept from earlier runs" else []
+    run = lab(world)
+    result = run.run("run", *options, QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["handoff_ready"] and not result["objective_satisfied"], result
+    assert _statements(result) == []
+    assert _open_questions(result) == {QUESTION: gap}
+    # Asking again gives the same answer and changes nothing.
+    events = run.sql("SELECT count(*) FROM coverage_events")
+    assert run.run("result", run.run_id()) == result
+    assert run.sql("SELECT count(*) FROM coverage_events") == events
+
+
+def _half_answered() -> World:
+    return World(
+        {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER}, [_pages("port", ANSWER)]
+    )
+
+
+def test_a_half_answered_run_returns_the_answer_and_the_open_question(lab: Any) -> None:
+    world = _half_answered()
+    result = lab(world).run("run", BOTH)
+    assert result["lifecycle_state"] == "partial", result
+    assert _open_questions(result) == {SECOND_QUESTION: "no page states it"}
+    assert _statements(result) == [ANSWER]
+    ready = result["handoff"]["citation_ready"]
+    assert ready["claims"][0]["uncertainty"] == ""
+    cited = ready["bindings"][0]["passage_refs"][0]
+    source = next(p for p in ready["passages"] if p["passage_ref"] == cited)
+    assert ANSWER in source["text"]
+    assert source["source_url"] in world.pages
+
+
+def test_a_curated_run_finished_as_partial_returns_what_it_found(lab: Any) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+    assert code != 0
+    assert "--outcome partial" in said
+    code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+    assert code == 0, said
+    result = run.run("result", run_id)
+    assert _statements(result) == [ANSWER]
+    assert _open_questions(result) == {SECOND_QUESTION: "no page states it"}
 
 
 def test_a_source_requirement_is_judged_on_the_final_evidence(lab: Any) -> None:
@@ -1029,25 +1084,522 @@ def test_an_answer_does_not_need_the_index_services(lab: Any, setting: str) -> N
     _assert_completed(result, run.world, ANSWER)
 
 
-@pytest.mark.xfail(strict=True, reason="outages are not reported yet: #411")
-@pytest.mark.parametrize("service", ["firecrawl", "model", "blob", "postgres"])
-def test_an_outage_is_named_and_the_run_can_go_on(
-    lab: Any, tmp_path: Path, service: str
-) -> None:
-    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
-    run = lab(world)
-    env = {
-        "firecrawl": {},
-        "model": {"GENERATIVE_URL": f"{CLOSED}/v1"},
-        "blob": {"BLOB_ROOT": "/proc/nowhere"},
-        "postgres": {"DATABASE_URL": "postgresql://postgres@127.0.0.1:1/none"},
-    }[service]
-    world.firecrawl_down = service == "firecrawl"
-    result = run.run("run", QUESTION, **env)
-    assert result["exit"] != 0, result
+def _assert_paused(result: dict[str, Any], service: str) -> None:
+    assert result["exit"] == 75, result
+    assert result["disposition"] == "blocked", result
+    assert result["action_kind"] == "restore_service", result
     assert not result.get("terminal"), result
-    named = " ".join(result["diagnostics"]).lower()
-    assert service in named, named
-    world.firecrawl_down = False
-    if service != "postgres":
-        _assert_completed(run.run("continue", result["run_id"]), world, ANSWER)
+    assert service in " ".join(result["diagnostics"]), result
+
+
+@pytest.mark.parametrize("service", ["Firecrawl", "model", "blob storage"])
+def test_an_outage_is_named_and_the_run_can_go_on(lab: Any, service: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {
+        "Firecrawl": {},
+        "model": {"GENERATIVE_URL": f"{CLOSED}/v1"},
+        "blob storage": {"BLOB_ROOT": "/proc/nowhere"},
+    }[service]
+    if service == "Firecrawl":
+        run.world.down = {"search", "scrape"}
+    result = run.run("run", QUESTION, **env)
+    # Trying again during the outage must not use up any limit.
+    for _ in range(4):
+        _assert_paused(result, service)
+        result = run.run("continue", result["run_id"], **env)
+    _assert_paused(result, service)
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_postgresql_outage_is_named_by_every_command(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    down = {"DATABASE_URL": "postgresql://postgres@127.0.0.1:1/none"}
+    run_id = f"fr_{uuid4().hex}"
+    for args in (("run", QUESTION), ("continue", run_id), ("status", run_id)):
+        _assert_paused(run.run(*args, **down), "PostgreSQL")
+
+
+@pytest.mark.parametrize(
+    "step", ["intent", "plan", "labels", "claims", "bindings", "scrape"]
+)
+def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
+    lab: Any, step: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    run.world.down = {step}
+    result = run.run("run", QUESTION)
+    for _ in range(4):
+        _assert_paused(result, "Firecrawl" if step == "scrape" else "model")
+        result = run.run("continue", result["run_id"])
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "getaddrinfo ENOTFOUND firecrawl.test",
+        "getaddrinfo EAI_AGAIN firecrawl.test",
+        "connect ETIMEDOUT 192.0.2.1:3002",
+        "Request failed with status code 502",
+        "Request failed with status code 401",
+        "Request failed with status code 429",
+    ],
+)
+def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
+    lab: Any, error: str
+) -> None:
+    rounds = [_pages("other", OTHER), _pages("docs", ANSWER)]
+    run = lab(World({QUESTION: ANSWER}, rounds))
+    run.world.outage = error
+    run.world.stop_at("plan", 2)
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    run.world.down = {"search"}
+    run.world.release()
+    result = run.finish(process)
+    _assert_paused(result, "Firecrawl")
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("planned", [1, 2])
+def test_a_search_left_hanging_is_run_again(lab: Any, planned: int) -> None:
+    rounds = [_pages("other", OTHER), _pages("docs", ANSWER)][-planned:]
+    run = lab(World({QUESTION: ANSWER}, rounds))
+    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    run.world.stop_at("plan", planned)
+    process = run.start("run", QUESTION, **env)
+    assert run.world.wait_until_stopped()
+    run.world.hanging = {"search"}
+    run.world.release()
+    result = run.finish(process)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"], **env)
+    _assert_paused(result, "Firecrawl")
+    run.world.hanging = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_result_says_when_no_page_could_be_read(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.unreadable = set(world.pages)
+    result = lab(world).run("run", QUESTION)
+    assert result["disposition"] == "terminal_partial"
+    assert any(
+        "none of the 2 pages" in text and "page could not be read" in text
+        for text in result["handoff"]["limitations"]
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("start", QUESTION, "--run-mode", "curated"),
+        ("prepare", "ID"),
+        ("assets", "ID"),
+        ("seal-acquisition", "ID"),
+        ("resume", "ID"),
+        ("finish", "ID", "--outcome", "satisfied"),
+        ("status", "ID"),
+        ("cancel", "ID"),
+        ("integrity", "ID"),
+    ],
+    ids=lambda command: command[0],
+)
+def test_frun_names_a_postgresql_outage(lab: Any, command: tuple[str, ...]) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = f"fr_{uuid4().hex}"
+    process = run.start(
+        *(run_id if part == "ID" else part for part in command),
+        script="frun",
+        DATABASE_URL="postgresql://postgres@127.0.0.1:1/none",
+    )
+    out, err = process.communicate(timeout=RUN_SECONDS)
+    assert process.returncode == 75, out + err
+    assert "ERROR: PostgreSQL could not be used" in err and "Traceback" not in err
+
+
+def test_a_page_that_never_gets_a_reply_does_not_stop_a_run_for_ever(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    run.world.no_reply = {url for url, text in run.world.pages.items() if text == OTHER}
+    assert len(run.world.no_reply) == 1
+    result = run.run("run", QUESTION)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"])
+    _assert_completed(result, run.world, ANSWER)
+
+
+@pytest.mark.parametrize("step", ["search", "scrape", "claims"])
+def test_a_postgresql_outage_during_a_run_is_named(lab: Any, step: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    name = run.dsn.rsplit("/", 1)[1]
+    run.world.stop_at(step)
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    with connect(TEST_DSN) as control:
+        control.autocommit = True
+        control.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false')
+        try:
+            control.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = %s",
+                (name,),
+            )
+            run.world.release()
+            result = run.finish(process)
+        finally:
+            control.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS true')
+    _assert_paused(result, "PostgreSQL")
+    assert result["run_id"] == run.run_id(), result
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_blob_storage_lost_during_a_run_is_named(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    blobs = Path(run.env["BLOB_ROOT"])
+    run.world.stop_at("scrape")
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    blobs.chmod(0o500)
+    try:
+        run.world.release()
+        result = run.finish(process)
+    finally:
+        blobs.chmod(0o700)
+    _assert_paused(result, "blob storage")
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_search_that_failed_is_listed_and_the_run_goes_on(lab: Any) -> None:
+    run = lab(_two_questions())
+    run.world.failing_search = "port"
+    result = run.run("run", BOTH)
+    listed = [text for text in result["limitations"] if "could not run" in text]
+    assert result["terminal"] and result["exit"] == 0, result
+    assert listed and all("port" in text and "500" in text for text in listed), result
+
+
+def test_a_follow_up_search_that_always_fails_does_not_stop_the_run(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", OTHER)]))
+    run.world.failing_search = "round 2"
+    result = run.run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert "round 2" in " ".join(result["limitations"]), result
+
+
+def test_firecrawl_lost_before_a_follow_up_search_is_named(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("a", OTHER), _pages("b", ANSWER)]))
+    run.world.stop_at("plan", 2)
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    run.world.down = {"search"}
+    run.world.release()
+    result = run.finish(process)
+    _assert_paused(result, "Firecrawl")
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_finding_nothing_is_not_an_outage(lab: Any) -> None:
+    result = lab(World({QUESTION: ANSWER}, [{}])).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert "could not" not in " ".join(result["limitations"]), result
+
+
+def _integrity(run: Lab, run_id: str) -> tuple[int, dict[str, Any]]:
+    verdict = run.run("integrity", run_id, script="research-db")
+    return verdict["exit"], verdict
+
+
+def _faults(verdict: dict[str, Any]) -> set[str]:
+    return {
+        name
+        for name, domain in verdict["domains"].items()
+        if domain["status"] not in {"pass", "pending", "not_applicable"}
+    }
+
+
+@pytest.mark.parametrize(
+    "case", ["answered", "half answered", "nothing found", "nothing kept", "curated"]
+)
+def test_the_integrity_check_passes_every_kind_of_good_run(lab: Any, case: str) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    if case == "half answered":
+        world = _half_answered()
+    elif case == "nothing found":
+        world.rounds = [{}]
+    if case == "curated":
+        run, run_id = _curated(lab, _two_questions())
+        code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+        assert code == 0, said
+    else:
+        run = lab(world)
+        options = ["--retained-only"] if case == "nothing kept" else []
+        objective = BOTH if case == "half answered" else QUESTION
+        run_id = run.run("run", *options, objective)["run_id"]
+    code, verdict = _integrity(run, run_id)
+    assert not _faults(verdict), verdict
+    assert (code, verdict["overall_status"]) == (0, "pass")
+
+
+def _damage(run: Lab, *statements: str) -> None:
+    """Change stored records behind the back of the rules that protect them."""
+    with connect(run.dsn) as connection:
+        connection.execute("SET session_replication_role=replica")
+        for statement in statements:
+            assert connection.execute(statement).rowcount > 0, statement
+
+
+_NEW_CLAIM = "UPDATE research_claims SET statement='Port 1 is used.'"
+_NEW_PACKET_CLAIM = (
+    "UPDATE evidence_packets SET payload="
+    "jsonb_set(payload,'{claims,0,statement}','\"Port 1 is used.\"')"
+)
+
+
+@pytest.mark.parametrize(
+    ("damage", "domain"),
+    [
+        ([_NEW_CLAIM], "completion"),
+        ([_NEW_CLAIM, _NEW_PACKET_CLAIM], "completion"),
+        (["DELETE FROM claim_evidence_links"], "completion"),
+        (["UPDATE research_runs SET answer_sha256=repeat('0',64)"], "completion"),
+        (
+            ["UPDATE research_runs SET source_manifest_sha256=repeat('0',64)"],
+            "completion",
+        ),
+        (
+            [
+                "UPDATE run_asset_membership_members SET chunk_ids=ARRAY[gen_random_uuid()]"
+            ],
+            "completion",
+        ),
+        (
+            [
+                "UPDATE research_specs SET payload="
+                "jsonb_set(payload,'{questions,0,text}','\"Another question?\"')"
+            ],
+            "completion",
+        ),
+        (["DELETE FROM research_specs"], "completion"),
+        (["UPDATE chunks SET text='Port 1 is used.'"], "stored_pages"),
+        (["DELETE FROM chunks"], "stored_pages"),
+        (["DELETE FROM documents"], "stored_pages"),
+        (["DELETE FROM asset_snapshots"], "stored_pages"),
+        ([], "stored_pages"),
+    ],
+    ids=[
+        "claim",
+        "claim everywhere",
+        "link",
+        "digest",
+        "page list",
+        "membership",
+        "question",
+        "no question",
+        "page text",
+        "no page text",
+        "no document",
+        "no snapshot",
+        "page",
+    ],
+)
+def test_the_integrity_check_fails_a_damaged_run(
+    lab: Any, damage: list[str], domain: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.run("run", QUESTION)["run_id"]
+    if damage:
+        _damage(run, *damage)
+    else:
+        ((digest,),) = run.sql("SELECT content_sha256 FROM asset_snapshots")
+        (page,) = Path(run.env["BLOB_ROOT"]).rglob(f"*{digest[8:]}*")
+        page.chmod(0o600)
+        page.write_bytes(b"something else")
+    code, verdict = _integrity(run, run_id)
+    assert domain in _faults(verdict), verdict
+    assert (code, verdict["overall_status"]) == (1, "failure")
+    if domain == "completion":
+        assert run.run("result", run_id).get("handoff") is None
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _NEW_CLAIM,
+        _NEW_PACKET_CLAIM.replace("claims,0,statement", "passages,0,text"),
+        _NEW_PACKET_CLAIM.replace("claims,0,statement", "passages,0,source_url"),
+        "UPDATE evidence_packets SET payload="
+        "jsonb_set(payload,'{claim_evidence_bindings}','[]')",
+        "UPDATE evidence_packets SET payload=jsonb_set(payload,'{claims}','[]')",
+        "DELETE FROM evidence_packets",
+        "DELETE FROM claim_evidence_links",
+        "UPDATE coverage_snapshots SET ledger=jsonb_set("
+        "ledger,'{items,0,status}','\"satisfied\"')",
+        "UPDATE run_asset_membership_seals SET membership_sha256=repeat('0',64)",
+        "DELETE FROM coverage_events",
+        "UPDATE research_specs SET payload="
+        "jsonb_set(payload,'{questions,0,text}','\"Another question?\"')",
+    ],
+    ids=[
+        "claim",
+        "text",
+        "address",
+        "bindings",
+        "claims",
+        "packet",
+        "links",
+        "coverage",
+        "seal",
+        "coverage events",
+        "question",
+    ],
+)
+def test_the_integrity_check_fails_a_damaged_partial_run(lab: Any, damage: str) -> None:
+    run = lab(_half_answered())
+    run_id = run.run("run", BOTH)["run_id"]
+    assert _integrity(run, run_id)[0] == 0
+    _damage(run, damage)
+    code, verdict = _integrity(run, run_id)
+    assert (code, "completion" in _faults(verdict)) == (1, True), verdict
+    result = run.run("result", run_id)
+    assert (result.get("handoff"), result["disposition"]) == (None, "blocked")
+    assert run.run("status", run_id)["disposition"] == "blocked"
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+@pytest.mark.parametrize("outcome", ["satisfied", "partial"])
+def test_a_model_outage_during_a_curated_finish_loses_nothing(
+    lab: Any, step: str, outcome: str
+) -> None:
+    run, run_id = _curated(
+        lab, _two_questions() if outcome == "satisfied" else _half_answered()
+    )
+    run.world.down = {step}
+    code, said = _frun(run, "finish", run_id, "--outcome", outcome)
+    assert code == 75, said
+    assert "model could not be used" in said and "same command" in said
+    assert "Traceback" not in said and "--outcome partial" not in said
+    assert run.sql("SELECT state::text FROM research_runs") == [("coverage_review",)]
+    run.world.down = set()
+    code, said = _frun(run, "finish", run_id, "--outcome", outcome)
+    assert code == 0, said
+    assert ANSWER in _statements(run.run("result", run_id))
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_an_unusable_model_answer_does_not_end_a_curated_run(
+    lab: Any, step: str
+) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    run.world.nonsense = {step}
+    for _ in range(4):
+        code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+        assert code == 1 and "same command" in said, said
+        assert "Traceback" not in said
+    assert run.sql("SELECT state::text FROM research_runs") == [("coverage_review",)]
+    run.world.nonsense = set()
+    code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+    assert code == 0, said
+    assert ANSWER in _statements(run.run("result", run_id))
+
+
+def test_a_curated_finish_without_a_model_names_it(lab: Any) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    finish = ("finish", run_id, "--outcome", "partial")
+    code, said = _frun(run, *finish, GENERATIVE_URL=f"{CLOSED}/v1")
+    assert code == 75 and "model could not be used" in said, said
+    assert _frun(run, *finish)[0] == 0
+
+
+def test_claims_that_were_never_checked_are_not_returned(lab: Any) -> None:
+    run = lab(_half_answered())
+    run.world.stop_at("bindings")
+    run_id = run.kill(run.start("run", BOTH))
+    code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+    assert code == 0, said
+    held = "SELECT payload->'claims'->0->>'semantic_status' FROM evidence_packets"
+    assert run.sql(held) == [("unassessed",)]
+    assert _statements(run.run("result", run_id)) == []
+
+
+def test_a_request_the_model_refuses_is_not_an_outage(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.stop_at("claims")
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    run.world.refusals = [(400, "too long")] * 100
+    run.world.release()
+    result = run.finish(process)
+    assert result.get("action_kind") != "restore_service", result
+
+
+def test_integrity_names_missing_blob_storage(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.run("run", QUESTION)["run_id"]
+    code, said = _frun(run, "integrity", run_id, BLOB_ROOT="/proc/nowhere")
+    assert code == 75 and "blob storage could not be used" in said, said
+
+
+def test_an_ended_run_cannot_be_finished_with_another_outcome(lab: Any) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
+    assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
+    code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+    assert code == 1 and "already ended as partial" in said
+
+
+def test_a_curated_run_without_pages_can_still_get_them(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", OTHER, ANSWER)]))
+    code, said = _frun(run, "start", QUESTION, "--run-mode", "curated")
+    run_id = said.split()[0]
+    assert _frun(run, "prepare", run_id)[0] == 0
+    code, said = _frun(run, "seal-acquisition", run_id)
+    assert code == 1 and "no page to answer from" in said, said
+    pages = list(run.world.pages)
+    for number, page in enumerate(pages):
+        scrape = run.start(page, "--research-run-id", run_id, script="fscrape")
+        out, err = scrape.communicate(timeout=RUN_SECONDS)
+        assert scrape.returncode == 0, out + err
+        if number:
+            break
+        ((subject,),) = run.sql("SELECT id::text FROM run_asset_promotion_subjects")
+        code, said = _frun(run, "reject", run_id, subject, "--reason", "not useful")
+        assert code == 0, said
+        code, said = _frun(run, "seal-acquisition", run_id)
+        assert code == 1 and "no page to answer from" in said, said
+        code, said = _frun(run, "retain", run_id, subject)
+        assert code == 1 and "was rejected" in said, said
+    code, said = _frun(run, "seal-acquisition", run_id)
+    assert code == 0, said
+
+
+def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    # Removing secrets twice would change the first; the second is one of ours.
+    (page,) = run.world.pages
+    ours = 'zebra"lamp\\moon'
+    run.world.pages[page] += f" Set the cache key: token:v2 here. Ask {ours}."
+    run.world.bad_plans = 1
+    run.world.refusals = [(500, f"Invalid API key {ours}, key: token:v3 bad")]
+    run_id = run.run("run", QUESTION, GENERATIVE_API_KEY=ours)["run_id"]
+    shown = run.run("prompts", "--run", run_id, script="finspect")["items"]
+    sent = [
+        (attempt["system_prompt"], attempt["user_prompt"])
+        for call in shown
+        for attempt in call["attempts"]
+    ]
+    assert sorted(sent) == sorted(run.world.prompts)
+    assert "key: token:[REDACTED] here" in str(sent)
+    assert "Ask [REDACTED]" in str(sent) and "zebra" not in str(sent)
+    assert "Invalid API key [REDACTED]" in str(sent)
+    assert all(call["matches_recorded_hash"] for call in shown)
+    assert any(len(call["attempts"]) == 2 for call in shown), "no retry was shown"
+    (claims,) = run.run(
+        "prompts", "--run", run_id, "--stage", "claim_extraction", script="finspect"
+    )["items"]
+    assert ANSWER in json.dumps(claims["answers"])

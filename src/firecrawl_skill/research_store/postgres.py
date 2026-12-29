@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
+from ..outage import report_outage
+
 if TYPE_CHECKING:
     from .postgres_uow_core import PostgresRepositoryContext, PostgresRepositoryView
 
@@ -33,7 +35,11 @@ def connect(database_url: str):
         raise RuntimeError(
             "PostgreSQL support requires psycopg 3 (pip install 'psycopg[binary]')"
         ) from exc
-    return psycopg.connect(database_url)
+    try:
+        return psycopg.connect(database_url)
+    except psycopg.OperationalError as exc:
+        report_outage("PostgreSQL", exc)
+        raise
 
 
 def require_disposable_database_reset(
@@ -80,6 +86,22 @@ def migrate(database_url: str, revision: str = "head") -> int:
         cursor.execute("SELECT version_num FROM alembic_version")
         applied_revision = cursor.fetchone()[0]
     return int(applied_revision[:4])
+
+
+# Called before every commit; it raises if this process may no longer write.
+_COMMIT_CHECK: ContextVar[Callable[[], None] | None] = ContextVar(
+    "commit_check", default=None
+)
+
+
+@contextmanager
+def check_before_commit(check: Callable[[], None]) -> Iterator[None]:
+    """Save nothing inside this block unless ``check`` passes first."""
+    token = _COMMIT_CHECK.set(check)
+    try:
+        yield
+    finally:
+        _COMMIT_CHECK.reset(token)
 
 
 _SHARED_CONNECTION: ContextVar[tuple[str, Any] | None] = ContextVar(
@@ -140,9 +162,6 @@ class PostgresUnitOfWork:
     evidence_packets: PostgresRepositoryView
     audits: PostgresRepositoryView
     semantic_calls: PostgresRepositoryView
-    semantic_cache: PostgresRepositoryView
-    model_endpoints: PostgresRepositoryView
-    synthesis_stages: PostgresRepositoryView
     _repository_context: PostgresRepositoryContext
 
     # Explicit, published direct-UoW compatibility APIs only. These annotations
@@ -207,6 +226,8 @@ class PostgresUnitOfWork:
             self.connection.execute("RELEASE SAVEPOINT joined_uow")
             self.connection.execute("SAVEPOINT joined_uow")
         else:
+            if (check := _COMMIT_CHECK.get()) is not None:
+                check()
             self.connection.commit()
 
     def rollback(self):

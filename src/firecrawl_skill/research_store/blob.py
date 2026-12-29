@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
+from ..outage import report_outage
 from .domain import BlobReference
 
 
@@ -29,6 +30,13 @@ class ContentAddressedBlobStore:
         return path
 
     def put(self, stream: BinaryIO, mime_type: str | None = None) -> BlobReference:
+        try:
+            return self._put(stream, mime_type)
+        except OSError as exc:
+            report_outage("blob storage", exc)
+            raise
+
+    def _put(self, stream: BinaryIO, mime_type: str | None) -> BlobReference:
         self.root.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         length = 0

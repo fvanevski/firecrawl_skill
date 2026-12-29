@@ -10,52 +10,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from pathlib import Path
 
-COMMANDS = {"export-run", "integrity", "index-reconcile", "reconcile-qdrant"}
-
-
-def _artifact_parser(command: str, deps) -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog=f"research-db {command}")
-    root.add_argument("id")
-    root.add_argument("--output", required=True)
-    if command == "export-run":
-        root.add_argument(
-            "--schema-version",
-            choices=deps.EXPORT_RUN_SCHEMA_VERSIONS,
-            default="export-run-v2",
-        )
-    else:
-        root.add_argument(
-            "--schema-version",
-            choices=deps.INTEGRITY_SCHEMA_VERSIONS,
-            default="integrity-v1",
-        )
-    return root
-
-
-def _run_artifact(command: str, argv: list[str], deps) -> int:
-    args = _artifact_parser(command, deps).parse_args(argv)
-    config = deps.StoreConfig.from_env()
-    if command == "export-run":
-        result = deps.build_run_export(config, args.id, args.schema_version)
-    else:
-        result = deps.build_integrity_report(config, args.id, args.schema_version)
-    output = Path(args.output)
-    deps._export_json(output, result)
-    if command == "integrity":
-        print(
-            deps.dumps(
-                {
-                    "status": "written",
-                    "path": str(output),
-                    "schema_version": result["schema_version"],
-                    "integrity_status": result["diagnostics"]["overall_status"],
-                    "run_id": str(result["run"]["id"]),
-                }
-            )
-        )
-    return 0
+COMMANDS = {"index-reconcile", "reconcile-qdrant"}
 
 
 def _reconcile_parser(command: str) -> argparse.ArgumentParser:
@@ -111,8 +67,6 @@ def _run_reconcile(command: str, argv: list[str], deps) -> int:
 
 def run_argv(command: str, argv: list[str], deps) -> int:
     """Parse and execute one canonical compatibility-overlay command."""
-    if command in {"export-run", "integrity"}:
-        return _run_artifact(command, argv, deps)
     if command in {"index-reconcile", "reconcile-qdrant"}:
         return _run_reconcile(command, argv, deps)
     raise AssertionError(command)

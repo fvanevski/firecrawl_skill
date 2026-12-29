@@ -9,10 +9,6 @@ from uuid import UUID, uuid4
 import pytest
 from firecrawl_skill.research_store.blob import ContentAddressedBlobStore
 from firecrawl_skill.research_store.run_service import ResearchRunService
-import json
-from types import SimpleNamespace
-from typing import cast
-from firecrawl_skill.research_store import cli as store_cli
 
 
 RUN_ID = UUID(int=302)
@@ -440,58 +436,3 @@ def test_file_only_reference_does_not_create_integrity_proof(tmp_path: Path) -> 
     assert report["file_based_unverified"] == 1
     assert report["artifacts"][0]["state"] == "file_based_unverified"
     _assert_partition(report)
-
-
-class _CliRunService:
-    def __init__(self, report: dict[str, Any]) -> None:
-        self.report = report
-
-    def status(self, *, external_id: str) -> SimpleNamespace:
-        assert external_id == EXTERNAL_RUN_ID
-        return SimpleNamespace(id=RUN_ID_verifier_inconclusive)
-
-    def verify(self, run_id: UUID) -> dict[str, Any]:
-        assert run_id == RUN_ID_verifier_inconclusive
-        return dict(self.report)
-
-
-def test_cli_exit_codes_are_stable_and_json_status_is_authoritative(
-    monkeypatch,
-    capsys,
-) -> None:
-    def run(report_status: str, *extra: str) -> tuple[int, dict[str, Any]]:
-        report = {
-            "target": str(RUN_ID_verifier_inconclusive),
-            "verified_at": "2026-08-08T00:00:00+00:00",
-            "status": report_status,
-            "total": 0 if report_status == "inconclusive" else 1,
-            "available": 1 if report_status == "passed" else 0,
-            "missing": 1 if report_status == "failed" else 0,
-            "hash_mismatch": 0,
-            "file_based_unverified": 0,
-            "artifacts": [],
-        }
-        monkeypatch.setattr(
-            store_cli,
-            "build_run_service",
-            lambda _config: _CliRunService(report),
-        )
-        return_code = store_cli.main(["run-verify", EXTERNAL_RUN_ID, *extra])
-        payload = json.loads(capsys.readouterr().out)
-        return cast(int, return_code), cast(dict[str, Any], payload)
-
-    return_code, payload = run("inconclusive")
-    assert return_code == 1
-    assert payload["status"] == "inconclusive"
-
-    return_code, payload = run("inconclusive", "--allow-empty")
-    assert return_code == 0
-    assert payload["status"] == "inconclusive"
-
-    return_code, payload = run("passed")
-    assert return_code == 0
-    assert payload["status"] == "passed"
-
-    return_code, payload = run("failed")
-    assert return_code == 0
-    assert payload["status"] == "failed"

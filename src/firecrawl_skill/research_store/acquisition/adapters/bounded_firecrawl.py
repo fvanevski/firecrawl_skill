@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -32,6 +33,33 @@ from ...provider_preflight import (
 from ..models import SearchAdapterResult
 
 _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
+
+
+# What the Firecrawl command prints when it gets no usable reply from Firecrawl.
+# A page that cannot be reached is reported in other words, by Firecrawl itself.
+# With 401, 402 and 429 Firecrawl refuses us: wrong key, no credit, too many requests.
+_UNREACHABLE = re.compile(
+    r"connect E[A-Z]+|getaddrinfo E[A-Z_]+|failed with status code 4(?:01|02|29)"
+)
+# Firecrawl was reached but gave up. A single page can cause this too.
+_NO_REPLY = re.compile(r"socket hang up|read ECONNRESET|status code 50[234]")
+
+
+def firecrawl_is_unreachable(error: str | None) -> bool:
+    return bool(error and _UNREACHABLE.search(error))
+
+
+def firecrawl_gave_no_reply(error: str | None) -> bool:
+    return bool(error and _NO_REPLY.search(error))
+
+
+def search_got_no_reply(error: str) -> bool:
+    """A page may be slow by itself; a search that runs out of time is Firecrawl's."""
+    return (
+        firecrawl_is_unreachable(error)
+        or firecrawl_gave_no_reply(error)
+        or "deadline exceeded" in error
+    )
 
 
 class BoundedFirecrawlSearchAdapter:
@@ -124,14 +152,7 @@ class BoundedFirecrawlSearchAdapter:
 
         assert command_result is not None
         responded_at = utcnow()
-        transient_tag = next(
-            (tag for tag in _TRANSIENT_TAGS if tag in command_result.stderr), None
-        )
-        error = (
-            f"Network transport error: {transient_tag}"
-            if transient_tag
-            else self._command_error("Firecrawl search", command_result)
-        )
+        error = self._command_error("Firecrawl search", command_result)
         return SearchAdapterResult(
             raw_payload=json.dumps({"success": False, "error": error}).encode(),
             http_status=500,

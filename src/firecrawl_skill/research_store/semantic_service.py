@@ -3,28 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from ..redaction import redact_sensitive
 from .execution_policy import ExecutionModeError, ExecutionModePolicy, SemanticAuthority
 
 if TYPE_CHECKING:
     from .authorized_semantic import HostArtifactSupplier
-
-_SENSITIVE_KEY = re.compile(
-    r"^(?:authorization|proxy[-_]authorization|cookie|set[-_]cookie|password|passwd|secret|client[-_]secret|api[-_]?key|apikey|access[-_]token|refresh[-_]token|auth[-_]token|token)$",
-    re.IGNORECASE,
-)
-_BEARER = re.compile(r"(?i)(\bbearer\s+)[^\s,;]+")
-_QUERY_SECRET = re.compile(
-    r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|key)=)[^&#\s]+"
-)
-_ASSIGNMENT_SECRET = re.compile(
-    r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|secret|key)\s*[:=]\s*)[^\s,;&]+"
-)
 
 LOCAL_QUERY_PLANNER_AUTHORITY = "local-query-planner-v1"
 LOCAL_QUERY_PLANNER_STAGES = frozenset({"planning", "adaptive_query_planning"})
@@ -33,24 +21,8 @@ LOCAL_QUERY_PLANNER_SCHEMA_VERSION = 1
 LOCAL_QUERY_PLANNER_PROMPT_VERSION = "search-query-proposal-v1"
 
 
-def redact_sensitive(value: Any) -> Any:
-    """Return a JSON-compatible value with credential material removed."""
-    if isinstance(value, Mapping):
-        return {
-            str(key): "[REDACTED]"
-            if _SENSITIVE_KEY.search(str(key))
-            else redact_sensitive(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [redact_sensitive(item) for item in value]
-    if isinstance(value, str):
-        text = _BEARER.sub(r"\1[REDACTED]", value)
-        text = _QUERY_SECRET.sub(r"\1[REDACTED]", text)
-        return _ASSIGNMENT_SECRET.sub(r"\1[REDACTED]", text)
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return redact_sensitive(str(value))
+class UnusableModelAnswer(RuntimeError):
+    """The model answered, but not with something the code can accept."""
 
 
 def _redact_schema(value: Any) -> Any:
@@ -313,6 +285,8 @@ class SemanticCallService:
         schema: Mapping[str, Any],
         input_token_estimate: int,
         system_prompt_hash: str = "",
+        system_prompt: str = "",
+        user_prompt: str = "",
     ) -> UUID:
         run_id, stage, schema_name, schema_version, idempotency_key = (
             self._required_context(context)
@@ -335,6 +309,10 @@ class SemanticCallService:
             }
         )
         request["schema"] = _redact_schema(schema)
+        # Stored as sent. The gateway has removed the secrets; doing it again here
+        # could change the text.
+        request["system_prompt"] = system_prompt
+        request["user_prompt"] = user_prompt
         with self.uow_factory() as uow:
             return uow.semantic_calls.record_semantic_call(
                 run_id,
@@ -349,9 +327,6 @@ class SemanticCallService:
                 status="running",
                 expected_revision=int(context["run_revision"]),
                 expected_execution_mode=str(status["execution_mode"]),
-                synthesis_stage_name=context.get("synthesis_stage_name"),
-                synthesis_attempt=context.get("synthesis_attempt"),
-                synthesis_packet_revision=context.get("synthesis_packet_revision"),
             )
 
     def start_model_call(
@@ -367,6 +342,8 @@ class SemanticCallService:
         schema: Mapping[str, Any],
         input_token_estimate: int,
         system_prompt_hash: str = "",
+        system_prompt: str = "",
+        user_prompt: str = "",
     ) -> UUID:
         _run_id, status = self._authorize(context, SemanticAuthority.LOCAL_MODEL)
         return self._record_model_call(
@@ -381,6 +358,8 @@ class SemanticCallService:
             schema=schema,
             input_token_estimate=input_token_estimate,
             system_prompt_hash=system_prompt_hash,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
         )
 
     def start_local_query_planner_call(
@@ -396,6 +375,8 @@ class SemanticCallService:
         schema: Mapping[str, Any],
         input_token_estimate: int,
         system_prompt_hash: str = "",
+        system_prompt: str = "",
+        user_prompt: str = "",
     ) -> UUID:
         _run_id, status = self._authorize_local_query_planner(
             context,
@@ -417,6 +398,8 @@ class SemanticCallService:
             schema=schema,
             input_token_estimate=input_token_estimate,
             system_prompt_hash=system_prompt_hash,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
         )
 
     def finish_model_call(
@@ -441,6 +424,10 @@ class SemanticCallService:
                 "fallback_from_call_id": context.get("fallback_from_call_id"),
             }
         )
+        # Like the prompt, the correction that a retry added is stored as sent.
+        for stored, attempt in zip(response_metadata["attempts"], attempts):
+            if "prompt_addition" in attempt:
+                stored["prompt_addition"] = attempt["prompt_addition"]
         artifact_ids = []
         with self.uow_factory() as uow:
             uow.semantic_calls.finalize_semantic_call(
@@ -565,9 +552,6 @@ class SemanticCallService:
                     SemanticAuthority.HOST_AGENT: "agent_led",
                     SemanticAuthority.DETERMINISTIC_FIXTURE: "deterministic_debug",
                 }[authority],
-                synthesis_stage_name=context.get("synthesis_stage_name"),
-                synthesis_attempt=context.get("synthesis_attempt"),
-                synthesis_packet_revision=context.get("synthesis_packet_revision"),
             )
             artifact_id = uow.semantic_calls.record_semantic_artifact(
                 run_id,
@@ -667,6 +651,5 @@ __all__ = [
     "LOCAL_QUERY_PLANNER_SCHEMA_VERSION",
     "LOCAL_QUERY_PLANNER_STAGES",
     "SemanticCallService",
-    "redact_sensitive",
     "validate_structured_payload",
 ]

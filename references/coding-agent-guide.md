@@ -14,13 +14,12 @@ Authoritative implementation guide for agents modifying the Firecrawl Research S
 6. [State machine](#6-state-machine)
 7. [Extraction and derivations](#7-extraction-and-derivations)
 8. [Retrieval and evidence](#8-retrieval-and-evidence)
-9. [Report synthesis and validation](#9-report-synthesis-and-validation)
-10. [Cache behavior](#10-cache-behavior)
-11. [Embedding microbatching](#11-embedding-microbatching)
-12. [Resource governance](#12-resource-governance)
-13. [Configuration variables](#13-configuration-variables)
-14. [Coding conventions](#14-coding-conventions)
-15. [Testing guidance](#15-testing-guidance)
+9. [The result](#9-the-result)
+10. [Embedding microbatching](#10-embedding-microbatching)
+11. [Model endpoints](#11-model-endpoints)
+12. [Configuration variables](#12-configuration-variables)
+13. [Coding conventions](#13-coding-conventions)
+14. [Testing guidance](#14-testing-guidance)
 
 ## 1. Architecture overview
 
@@ -160,25 +159,15 @@ rtk proxy "<skill-root>/scripts/research-db" inspect-asset "<candidate-id>"
 rtk proxy "<skill-root>/scripts/research-db" fetch-passages "<candidate-id>" --max-tokens 2000
 ```
 
-History and retained provider replay use `finspect`. Candidate selection uses stable candidate UUIDs. Bounded outputs enforce record, byte, character, and tokenizer limits with scope-bound opaque cursors.
+History and retained provider replay use `finspect`. `finspect prompts --run <fr_id>` shows what each model call was asked and answered. Candidate selection uses stable candidate UUIDs. Bounded outputs enforce record, byte, character, and tokenizer limits with scope-bound opaque cursors.
 
 Evidence packets are the exclusive report evidence input. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
 
-## 9. Final delivery, synthesis, and validation
+## 9. The result
 
-Default `host_handoff` delivery crosses the internal synthesis lifecycle boundary without generating redundant full-prose draft/citation artifacts. Terminal completion instead binds the exact sealed membership and validated EvidencePacket to deterministic host-handoff provenance, and the public result exposes a bounded citation-ready handoff.
+The skill returns checked claims with their sources and does not write reports. `handoff.build_handoff` is the only builder: it reads the evidence packet and its coverage snapshot, and gives every completed or partial run the claims found and the items still open. `completion_provenance` proves what a completed run rests on. See `authoritative-workflows.md` and `completion-provenance.md`.
 
-Explicit `self_synthesized` delivery retains the autonomous outline/binding/draft/citation/validation pipeline. Those semantic stages remain independently retryable; stale packet revision, invented citations, or missing bindings fail closed.
-
-Neither delivery mode relaxes coverage, temporal qualification, evidence membership, or terminal completion authority.
-
-## 10. Cache behavior
-
-Semantic cache entries bind model, revision, prompt, schema, input hash, policy version, and reference hash. Cache loss cannot lose workflow state. Cache hits must be revalidated against current schema, policy, and evidence packet.
-
-Do not let cache data advance state or bypass transport/provenance recording.
-
-## 11. Embedding microbatching
+## 10. Embedding microbatching
 
 Workers:
 
@@ -190,19 +179,18 @@ Workers:
 
 Partial batch failure commits successful jobs and leaves failed jobs retryable. Expired final attempts become dead. Stale workers cannot overwrite reclaimed attempts.
 
-## 12. Resource governance
+## 11. Model endpoints
 
-Endpoint status, concurrency, queues, restarts, and resource limits remain explicit. No endpoint outage may silently switch to an unconfigured remote service.
+No endpoint outage may silently switch to an unconfigured remote service.
 
 ```bash
 rtk proxy "<skill-root>/scripts/research-db" endpoint-health
-rtk proxy "<skill-root>/scripts/research-db" resource-status
 rtk proxy "<skill-root>/scripts/research-db" doctor
 ```
 
 Valkey loss must be tolerated through PostgreSQL polling. Qdrant loss must be recoverable through index rebuild.
 
-## 13. Configuration variables
+## 12. Configuration variables
 
 Normative definitions are in `operations-runbook.md`.
 
@@ -221,7 +209,7 @@ Key variables:
 
 Never print resolved secrets.
 
-## 14. Coding conventions
+## 13. Coding conventions
 
 - Keep shell launchers thin and typed Python services authoritative.
 - Use `rtk proxy` only at the outer agent-visible boundary.
@@ -233,7 +221,7 @@ Never print resolved secrets.
 - Keep Target A boundaries unless the assigned issue explicitly changes them.
 - Avoid adjacent cleanup, formatting churn, or speculative redesign.
 
-## 15. Testing guidance
+## 14. Testing guidance
 
 Every acquisition change requires focused tests for:
 

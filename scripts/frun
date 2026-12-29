@@ -14,8 +14,6 @@ export PYTHONPATH="$SRC_DIR:$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
   exit 1
 }
 
-"$SCRIPT_DIR/research-db" ingest-ready >/dev/null
-
 usage() {
   cat >&2 <<'USAGE'
 Usage:
@@ -27,15 +25,13 @@ Usage:
   frun reject <fr_id> <promotion_subject_id> --reason TEXT
   frun seal-acquisition <fr_id>
   frun resume <fr_id>
-  frun synthesize <fr_id>
   frun finish <fr_id> --outcome <satisfied|partial|...> [--status complete|failed]
        [--source-manifest FILE] [--answer-file FILE] [--auto-audit]
   frun reopen <fr_id> [--reason TEXT]
   frun cancel <fr_id> [--reason TEXT]
   frun annotate <fr_id> --type pivot|retry|decision --reason TEXT
   frun status <fr_id>
-  frun verify <fr_id>
-  frun integrity <fr_id> [--output FILE]
+  frun integrity <fr_id>
   frun audit <fr_id> [audit options]
   frun audit-status <fr_id>
   frun compare <fr_id> [fr_id ...]
@@ -101,15 +97,6 @@ case "${1:-}" in
     shift
     [[ $# -eq 0 ]] || { echo "ERROR: resume accepts only <fr_id>" >&2; exit 2; }
     exec python3 "$SCRIPT_DIR/curated_run_cli.py" resume "$run_id"
-    ;;
-
-  synthesize)
-    shift
-    run_id="${1:-}"
-    [[ -n "$run_id" ]] || usage
-    shift
-    [[ $# -eq 0 ]] || { echo "ERROR: synthesize accepts only <fr_id>" >&2; exit 2; }
-    exec python3 "$SCRIPT_DIR/curated_run_cli.py" synthesize "$run_id"
     ;;
 
   finish)
@@ -180,31 +167,9 @@ case "${1:-}" in
     shift
     exec "$SCRIPT_DIR/research-db" run-status "$@"
     ;;
-  verify)
-    shift
-    exec "$SCRIPT_DIR/research-db" run-verify "$@"
-    ;;
   integrity)
     shift
-    run_id="${1:-}"
-    [[ -n "$run_id" ]] || usage
-    shift
-    output=""
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --output)
-          [[ $# -ge 2 ]] || { echo "ERROR: --output requires a value" >&2; exit 2; }
-          output="$2"
-          shift 2
-          ;;
-        *) echo "ERROR: unknown integrity option: $1" >&2; exit 2 ;;
-      esac
-    done
-    if [[ -z "$output" ]]; then
-      safe_run_id="${run_id//[^A-Za-z0-9_.-]/_}"
-      output="./${safe_run_id}.integrity.json"
-    fi
-    exec "$SCRIPT_DIR/research-db" integrity "$run_id" --output "$output"
+    exec "$SCRIPT_DIR/research-db" integrity "$@"
     ;;
   audit)
     shift

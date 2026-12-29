@@ -7,6 +7,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from .completion_provenance import (
+    ended_evidence_sha256,
     CompletionProvenanceError,
     load_authoritative_completion_provenance,
 )
@@ -89,7 +90,6 @@ class GuardedResearchRunService(ResearchRunService):
         transition_outcome = declared_outcome or outcome
         created = created_at or datetime.now(timezone.utc)
         permitted_prior_states = self._terminal_permitted_prior_states(next_state)
-        self._require_hold()
 
         try:
             with self.uow_factory() as uow:
@@ -200,6 +200,16 @@ class GuardedResearchRunService(ResearchRunService):
                                 "terminal completion blocked by temporal "
                                 f"evidence obligations: {exc}"
                             ) from exc
+
+                if next_state in {"completed", "partial"}:
+                    with uow.connection.cursor() as cursor:
+                        cursor.execute(
+                            "SELECT 1 FROM research_runs WHERE id=%s FOR UPDATE",
+                            (run_id,),
+                        )
+                    completion_payload["ended_evidence_sha256"] = ended_evidence_sha256(
+                        uow, run_id
+                    )
 
                 terminal_result = uow.terminal_decisions.record_terminal_decision(
                     run_id=run_id,

@@ -37,12 +37,11 @@ Treat `schema_version`, `disposition`, and the associated typed fields as machin
 - `operator_action_required`: obtain the requested human decision using the returned public `oa_<uuid>` action.
 - `terminal_completed`: objective is authoritatively satisfied.
 - `terminal_partial`: terminal, but `objective_satisfied=false`; report limitations rather than treating exit status as success.
-- `blocked` / `failed`: report the typed blocker/failure; do not invent recovery choreography.
+- `blocked` with `action_kind` `restore_service`: a service the run needs (Firecrawl, the model, blob storage or PostgreSQL) could not be used, and the diagnostics name it. This is not a research finding. Tell the user; once the service works again, run `fresearch continue` with the same `run_id`. If `run_id` is null, start the question again.
+- Other `blocked` / `failed`: report the typed blocker/failure; do not invent recovery choreography.
 - `cancelled`: terminal cancellation.
 
 After argument parsing, runtime failures that cannot be bound to an existing persisted run/action return a versioned `workflow-runtime-result-v1` machine result. Argparse usage/exit-2 behavior is reserved for actual command-line syntax or argument-shape errors.
-
-For self-synthesized recovery, a completed synthesis stage is reusable only while its durable EvidencePacket revision matches the active packet. If binding has already persisted a newer packet but a process interruption prevented the whole-pipeline restart, the next continuation resets every stale non-running stage, including previously completed prerequisites, before synthesis resumes. If another continuation has already claimed or moved that newer packet authority, an older restart claimant must yield as typed contention and must not mark the concurrent winner's running/new-packet stages failed.
 
 ## Human decisions
 
@@ -67,23 +66,15 @@ For explicitly constrained research, start through the same controller:
 <skill-root>/scripts/fresearch run --curated "<objective>"
 ```
 
-## Delivery modes and final answer authority
-
-Normal research defaults to `host_handoff`:
+## The result
 
 ```bash
-<skill-root>/scripts/fresearch run --delivery-mode host_handoff "<objective>"
+<skill-root>/scripts/fresearch result fr_<uuid>
 ```
 
-This mode prepares and validates authoritative evidence, claim bindings, coverage and provenance, then skips redundant inner-model full-prose drafting. `fresearch result fr_<uuid>` is the canonical final-answer authority and returns a bounded `research-handoff-v1` when available. It includes the public run identity, objective/spec authority, coverage disposition, citation-ready claims/passages/bindings, temporal qualification, limitations, and completion provenance. Use that bounded handoff to compose the host answer; do not rediscover evidence IDs manually.
+Every completed or partial run returns a `research-handoff-v2`: the checked claims, the passages that support each one with their source URLs, the limitations, and `unresolved_items`. The skill does not write a report. Write the answer yourself from the claims, and cite the passages bound to them; do not look for evidence IDs.
 
-Standalone generated-report workflows may explicitly request:
-
-```bash
-<skill-root>/scripts/fresearch run --delivery-mode self_synthesized "<objective>"
-```
-
-That preserves the existing internal synthesis path. Delivery mode never changes whether the objective is satisfied: terminal completion/partial authority still comes from persisted coverage, evidence, and completion provenance.
+`completed` means that every research question was answered. After `partial`, read `unresolved_items`: each one gives the question or requirement (`text`), its status, and what is missing (`remaining_gap`). Say in your answer what stayed open. A partial run can have no claims at all, for example when no page was found or none could be read.
 
 ## Specialist/operator surfaces
 

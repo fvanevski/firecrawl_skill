@@ -11,16 +11,16 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from firecrawl_skill.outage import ServiceUnavailable, stop_on_outage
 from firecrawl_skill.research_store.asset_promotion_models import AssetPromotionError
 from firecrawl_skill.research_store.composition import build_curated_run_service
 from firecrawl_skill.research_store.curated_run_service import (
     CuratedRunError,
     CuratedRunService,
 )
-from firecrawl_skill.research_store.curated_synthesis_service import (
-    CuratedSynthesisError,
-)
 from firecrawl_skill.research_store.workflow_service import WorkflowBoundaryError
+
+OUTAGE_EXIT = 75  # the same as ``fresearch``
 
 
 def _json_default(value: Any) -> Any:
@@ -64,7 +64,6 @@ def parser() -> argparse.ArgumentParser:
         "assets",
         "seal-acquisition",
         "resume",
-        "synthesize",
     ):
         command = subparsers.add_parser(name)
         command.add_argument("run_id")
@@ -90,6 +89,19 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    try:
+        with stop_on_outage():
+            return _run(args)
+    except ServiceUnavailable as exc:
+        print(
+            f"ERROR: {exc}; the run has not ended. Run the same command again when "
+            "the service is back",
+            file=sys.stderr,
+        )
+        return OUTAGE_EXIT
+
+
+def _run(args: argparse.Namespace) -> int:
     service = _service()
     try:
         if args.command == "start":
@@ -122,8 +134,6 @@ def main(argv: list[str] | None = None) -> int:
             result = service.seal_acquisition(args.run_id)
         elif args.command == "resume":
             result = service.resume(args.run_id)
-        elif args.command == "synthesize":
-            result = service.synthesize(args.run_id)
         elif args.command == "finish":
             result = service.finish(
                 args.run_id,
@@ -137,7 +147,6 @@ def main(argv: list[str] | None = None) -> int:
     except (
         AssetPromotionError,
         CuratedRunError,
-        CuratedSynthesisError,
         WorkflowBoundaryError,
         KeyError,
         ValueError,

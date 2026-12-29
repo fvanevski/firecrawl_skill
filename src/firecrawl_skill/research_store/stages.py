@@ -184,10 +184,6 @@ class ContextKeys:
     RETRIEVAL_PASSAGES = "retrieval_passages"
     RETRIEVAL_COUNT = "retrieval_count"
 
-    # Synthesis stage output
-    SYNTHESIS_ARTIFACT_ID = "synthesis_artifact_id"
-    REPORT_ID = "report_id"
-
     # Diagnostics
     DURATION_MS = "duration_ms"
     WAVE_COUNT = "wave_count"

@@ -86,6 +86,15 @@ def telemetry_connection(telemetry_database):
     conn.close()
 
 
+def _old_cache_event(connection, *, run_id, stage, event_type, key_hash, hit):
+    """Add a row as older versions wrote it, when there still was a cache."""
+    connection.execute(
+        "INSERT INTO run_cache_events(run_id,stage,event_type,key_hash,"
+        "model_fingerprint,hit,created_at) VALUES(%s,%s,%s,%s,'',%s,0)",
+        (run_id, stage, event_type, key_hash, hit),
+    )
+
+
 class TestTelemetryLifecycle:
     """Full telemetry lifecycle: record → aggregate → read."""
 
@@ -130,7 +139,8 @@ class TestTelemetryLifecycle:
         svc.record_endpoint_usage(record)
 
         # Record cache event.
-        svc.record_cache_event(
+        _old_cache_event(
+            telemetry_connection,
             run_id=run_id,
             stage="draft",
             event_type="lookup",
@@ -189,7 +199,8 @@ class TestTelemetryLifecycle:
 
         # Record 7 hits + 3 misses.
         for i in range(10):
-            svc.record_cache_event(
+            _old_cache_event(
+                telemetry_connection,
                 run_id=run_id,
                 stage="draft",
                 event_type="lookup",
@@ -202,7 +213,8 @@ class TestTelemetryLifecycle:
         assert stats["hits"] == 7
         assert stats["misses"] == 3
 
-        svc.record_cache_event(
+        _old_cache_event(
+            telemetry_connection,
             run_id=run_id,
             stage="outline",
             event_type="lookup",

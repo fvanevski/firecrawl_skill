@@ -193,66 +193,6 @@ def build_claim_service(config: StoreConfig | None = None):
     return ClaimManifestService(build_uow_factory(config))
 
 
-def build_resource_governor(
-    config: StoreConfig | None = None,
-) -> Any:
-    """Build a ResourceGovernor wired to configured persistence/endpoints."""
-    config = config or StoreConfig.from_env()
-    config.require_database()
-    from .resource_governor import (
-        EndpointConfig,
-        ResourceGovernor,
-        make_health_query,
-        make_health_store,
-    )
-
-    uow_factory = build_uow_factory(config)
-    governor = ResourceGovernor(
-        health_store=make_health_store(uow_factory),
-        health_query=make_health_query(uow_factory),
-    )
-
-    if config.generative_url:
-        governor.register_endpoint(
-            EndpointConfig(
-                name="generative",
-                url=config.generative_url,
-                max_concurrent=config.generative_max_concurrent,
-                max_input_tokens=config.generative_max_input_tokens,
-                max_batch_size=config.generative_max_batch_size,
-                health_check_interval=config.generative_health_check_interval,
-                backpressure_threshold=config.generative_backpressure_threshold,
-                token_cap=config.generative_token_cap,
-            )
-        )
-
-    if config.embedding_url:
-        governor.register_endpoint(
-            EndpointConfig(
-                name="embedding",
-                url=config.embedding_url,
-                max_concurrent=config.embedding_max_concurrent,
-                max_batch_size=config.embedding_max_batch_size,
-                health_check_interval=config.embedding_health_check_interval,
-                backpressure_threshold=config.embedding_backpressure_threshold,
-            )
-        )
-
-    if config.reranker_url:
-        governor.register_endpoint(
-            EndpointConfig(
-                name="reranker",
-                url=config.reranker_url,
-                max_concurrent=config.reranker_max_concurrent,
-                max_batch_size=config.reranker_max_batch_size,
-                health_check_interval=config.reranker_health_check_interval,
-                backpressure_threshold=config.reranker_backpressure_threshold,
-            )
-        )
-
-    return governor
-
-
 def build_audit_service(config: StoreConfig | Any | None = None):
     """Build an AuditService from a store config or existing UoW factory."""
     from .assessment.audit import AuditService
@@ -481,13 +421,10 @@ def build_production_resumable_orchestrator(
     )
 
 
-def build_curated_synthesis_service(config: StoreConfig | None = None):
-    """Build the supported post-seal evidence + synthesis application service."""
+def build_curated_evidence_service(config: StoreConfig | None = None):
+    """Build the supported service that checks the sealed sources of a curated run."""
     from .asset_promotion_service import AssetPromotionService
-    from .curated_synthesis_service import (
-        AuthorityAlignedLocalSynthesisService,
-        CuratedSynthesisService,
-    )
+    from .curated_evidence_service import CuratedEvidenceService
     from .evidence_preparation_service import EvidencePreparationService
 
     resolved = config or StoreConfig.from_env()
@@ -503,18 +440,11 @@ def build_curated_synthesis_service(config: StoreConfig | None = None):
         semantic_service=semantic_service,
         config=resolved,
     )
-    synthesis = AuthorityAlignedLocalSynthesisService(
-        semantic_service,
-        evidence_service,
-        resolved,
-        resource_governor=build_resource_governor(resolved),
-    )
-    return CuratedSynthesisService(
+    return CuratedEvidenceService(
         config=resolved,
         run_service=run_service,
         promotion_service=AssetPromotionService(run_service.uow_factory),
         evidence_preparation_service=preparation,
-        synthesis_service=synthesis,
         coverage_service=coverage_service,
     )
 
@@ -531,7 +461,7 @@ def build_curated_run_service(config: StoreConfig | None = None):
         run_service,
         build_workflow_operation_service(resolved),
         AssetPromotionService(run_service.uow_factory),
-        synthesis_service=lambda: build_curated_synthesis_service(resolved),
+        evidence_service=lambda: build_curated_evidence_service(resolved),
     )
 
 
@@ -542,7 +472,7 @@ __all__ = [
     "build_audit_service",
     "build_claim_service",
     "build_curated_run_service",
-    "build_curated_synthesis_service",
+    "build_curated_evidence_service",
     "build_direct_scrape_service",
     "build_evidence_service",
     "build_extraction_service",
@@ -553,7 +483,6 @@ __all__ = [
     "build_orchestrator_instance",
     "build_policy_fsearch_service",
     "build_production_resumable_orchestrator",
-    "build_resource_governor",
     "build_run_service",
     "build_semantic_service",
     "build_service",

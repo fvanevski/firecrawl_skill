@@ -16,6 +16,9 @@ import hashlib
 import json
 from typing import Any
 
+from .postgres_semantic_state import close_open_calls
+from .run_service import TERMINAL_STATES
+
 
 def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -296,6 +299,8 @@ class PostgresResearchRepository:
                     "research run transition rejected: "
                     f"{prior_state} -> {next_state} is not permitted"
                 )
+            if next_state in TERMINAL_STATES:
+                close_open_calls(self.__connection, run_id)
             if semantic_proposal_id is not None:
                 cur.execute(
                     """SELECT validation_status,payload FROM semantic_artifacts

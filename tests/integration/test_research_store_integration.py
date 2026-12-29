@@ -234,7 +234,7 @@ def test_wrapper_workflow_runs_entirely_from_postgresql(service):
         external_run_id,
         outcome="satisfied",
         source_manifest_sha256=provenance.source_manifest_sha256,
-        answer_sha256=provenance.answer_sha256,
+        answer_sha256=provenance.handoff_authority_sha256,
     )
     assert finished.state == "completed"
     assert finished.declared_outcome == "satisfied"
@@ -2810,69 +2810,6 @@ def test_run_annotate_handler_executes_through_service(monkeypatch, capsys):
     assert status["state"] == "created"
 
 
-def test_run_verify_handler_returns_inconclusive_without_blob_root(monkeypatch, capsys):
-    """Verify that research-db run-verify returns inconclusive without blob store.
-
-    Exercises the verify handler path to ensure it returns an explicit
-    inconclusive status when no blob store is configured (total=0 case).
-    """
-    external_id = f"fr_verify_{uuid4().hex}"
-    monkeypatch.setenv("DATABASE_URL", TEST_DSN)
-    # No BLOB_ROOT configured — verify should return inconclusive
-    monkeypatch.delenv("BLOB_ROOT", raising=False)
-
-    # Start a run
-    assert (
-        store_cli.main(
-            [
-                "run-start",
-                external_id,
-                "Verify integration test",
-                "--mode",
-                "deterministic_debug",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()  # discard run-start output
-
-    # Verify the run — should exit nonzero for inconclusive
-    assert store_cli.main(["run-verify", external_id]) == 1
-    result = json.loads(capsys.readouterr().out)
-    assert "target" in result
-    assert "verified_at" in result
-    assert result["status"] == "inconclusive"
-    assert result["total"] == 0
-    assert result["available"] == 0
-    assert "file_based_unverified" in result
-
-
-def test_run_verify_handler_allows_empty_flag(monkeypatch, capsys):
-    """Verify that --allow-empty exits 0 for inconclusive results."""
-    external_id = f"fr_verify_empty_{uuid4().hex}"
-    monkeypatch.setenv("DATABASE_URL", TEST_DSN)
-    monkeypatch.delenv("BLOB_ROOT", raising=False)
-
-    assert (
-        store_cli.main(
-            [
-                "run-start",
-                external_id,
-                "Verify allow-empty test",
-                "--mode",
-                "deterministic_debug",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-
-    # With --allow-empty, inconclusive should exit 0
-    assert store_cli.main(["run-verify", "--allow-empty", external_id]) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "inconclusive"
-
-
 def test_run_verify_service_passed_status(monkeypatch):
     """Unit test: verify returns passed when all blobs are available."""
     from firecrawl_skill.research_store.run_service import ResearchRunService
@@ -3023,60 +2960,6 @@ def test_run_verify_service_mixed_status(monkeypatch):
     assert report["hash_mismatch"] == 1
 
 
-def test_run_verify_handler_with_available_blob(monkeypatch, capsys, tmp_path):
-    """Integration test: verify exits 0 for inconclusive without --allow-empty."""
-    external_id = f"fr_verify_blob_{uuid4().hex}"
-    monkeypatch.setenv("DATABASE_URL", TEST_DSN)
-    blob_root = str(tmp_path / "blobs")
-    os.makedirs(blob_root)
-    monkeypatch.setenv("BLOB_ROOT", blob_root)
-
-    assert (
-        store_cli.main(
-            [
-                "run-start",
-                external_id,
-                "Verify blob test",
-                "--mode",
-                "deterministic_debug",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-
-    # Without invocation output containing snapshots, verify is inconclusive
-    assert store_cli.main(["run-verify", external_id]) == 1
-    result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "inconclusive"
-
-
-def test_run_verify_handler_with_missing_blob(monkeypatch, capsys, tmp_path):
-    """Integration test: verify exits nonzero when no blob store is present."""
-    external_id = f"fr_verify_missing_{uuid4().hex}"
-    monkeypatch.setenv("DATABASE_URL", TEST_DSN)
-    monkeypatch.delenv("BLOB_ROOT", raising=False)
-
-    assert (
-        store_cli.main(
-            [
-                "run-start",
-                external_id,
-                "Verify missing blob test",
-                "--mode",
-                "deterministic_debug",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()
-
-    # Without any blob store, verify is inconclusive
-    assert store_cli.main(["run-verify", external_id]) == 1
-    result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "inconclusive"
-
-
 def test_run_audit_handler_executes_through_service(monkeypatch, capsys):
     """Verify that research-db run-audit actually invokes the audit service.
 
@@ -3204,43 +3087,6 @@ def _seed_completed_indexed_asset(service, external_run_id):
                JOIN research_run_assets ra ON ra.snapshot_id=d.snapshot_id
                WHERE m.chunk_id=c.id AND ra.run_id=%s""",
             (run_id,),
-        )
-
-
-def _seed_validation_synthesis_stage(service, external_run_id):
-    """Persist a completed validation synthesis stage for the run."""
-    run_id = build_run_service(service.config).status(external_id=external_run_id).id
-    now = _utcnow()
-    stage_id = uuid4()
-    with service.uow_factory() as uow:
-        uow.synthesis_stages.insert_synthesis_stage(
-            {
-                "id": stage_id,
-                "run_id": run_id,
-                "stage_name": "validation",
-                "stage_status": "completed",
-                "semantic_call_id": None,
-                "semantic_artifact_id": None,
-                "evidence_packet_revision": 1,
-                "model_name": "local",
-                "prompt_version": "synthesis-v1",
-                "schema_version": 1,
-                "artifact": {
-                    "report_hash": "test-hash",
-                    "current_packet_revision": 1,
-                    "stale_packet": False,
-                    "validation_status": "valid",
-                    "is_complete": True,
-                    "claim_manifest": [],
-                    "validation_errors_count": 0,
-                    "validation_warnings_count": 0,
-                    "summary": "All claims supported.",
-                },
-                "error": None,
-                "attempts": 1,
-                "created_at": now,
-                "updated_at": now,
-            }
         )
 
 
@@ -4090,103 +3936,6 @@ def test_retrieval_stage_trace_batch_persistence_and_ordering(service):
     assert trace[n]["rejection_reason"] is None
     assert trace[n + 1]["selected"] is False
     assert trace[n + 1]["rejection_reason"] == "below_candidate_limit"
-
-
-def test_validation_stage_persistence(service):
-    """Verify that the ``validation`` synthesis stage can be persisted in PostgreSQL.
-
-    This is the regression test for the P0 defect identified in the Phase 7
-    release gate evaluation (issue #70): migration 0031 created the
-    ``synthesis_stages`` table with a CHECK constraint that only allowed
-    ``("outline", "binding", "draft", "citation_pass")``, which meant the
-    fifth deterministic ``validation`` stage could never be persisted.
-
-    This test inserts a ``validation`` stage record directly through the
-    synthesis-stages repository to confirm the database constraint and the Python domain
-    model both accept it.
-    """
-    from uuid import uuid4
-
-    from firecrawl_skill.research_store.domain import SynthesisStageRecord
-
-    now = _utcnow()
-    stage_id = uuid4()
-
-    # --- Domain model validation ---
-    # The frozenset _SYNTHESIS_STAGE_NAMES must include "validation".
-    record = SynthesisStageRecord(
-        id=stage_id,
-        run_id=uuid4(),  # placeholder, overwritten below
-        stage_name="validation",
-        stage_status="completed",
-        semantic_call_id=None,
-        semantic_artifact_id=None,
-        evidence_packet_revision=1,
-        model_name="local",
-        prompt_version="synthesis-v1",
-        schema_version=1,
-        artifact={
-            "report_hash": "abc123",
-            "current_packet_revision": 1,
-            "stale_packet": False,
-            "validation_status": "valid",
-            "is_complete": True,
-            "claim_manifest": [],
-            "validation_errors_count": 0,
-            "validation_warnings_count": 0,
-            "summary": "All claims supported.",
-        },
-        error=None,
-        attempts=1,
-        created_at=now,
-        updated_at=now,
-    )
-    # __post_init__ should not raise
-    assert record.stage_name == "validation"
-
-    # --- Database CHECK constraint ---
-    # Create a real run so the FK constraint is satisfied.
-    with service.uow_factory() as uow:
-        run_id = uow.runs.start_run("validation stage persistence test", {})
-
-    with service.uow_factory() as uow:
-        # Insert via the raw dict path (what ReportArtifactService uses).
-        uow.synthesis_stages.insert_synthesis_stage(
-            {
-                "id": stage_id,
-                "run_id": run_id,
-                "stage_name": "validation",
-                "stage_status": "completed",
-                "semantic_call_id": None,
-                "semantic_artifact_id": None,
-                "evidence_packet_revision": 1,
-                "model_name": "local",
-                "prompt_version": "synthesis-v1",
-                "schema_version": 1,
-                "artifact": {
-                    "report_hash": "abc123",
-                    "current_packet_revision": 1,
-                    "stale_packet": False,
-                    "validation_status": "valid",
-                    "is_complete": True,
-                    "claim_manifest": [],
-                    "validation_errors_count": 0,
-                    "validation_warnings_count": 0,
-                    "summary": "All claims supported.",
-                },
-                "error": None,
-                "attempts": 1,
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
-
-        # Retrieve the record back.
-        retrieved = uow.synthesis_stages.get_synthesis_stage(run_id, "validation")
-        assert retrieved is not None
-        assert retrieved["stage_name"] == "validation"
-        assert retrieved["stage_status"] == "completed"
-        assert retrieved["artifact"]["report_hash"] == "abc123"
 
 
 def _utcnow():

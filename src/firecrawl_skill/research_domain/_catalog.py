@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import acquisition, assessment, release, reporting, research, telemetry
+from . import acquisition, assessment, release, research, telemetry
 
 CANONICAL_MODELS = (
     research.ResearchSpec,
@@ -12,7 +12,6 @@ CANONICAL_MODELS = (
     research.StrategyRevisionProposal,
     assessment.EvidencePacket,
     research.TerminalDecision,
-    reporting.HandoffPayload,
     # Phase 7, issue #67 — Release benchmark campaign
     release.BenchmarkDataset,
     release.BenchmarkObjective,

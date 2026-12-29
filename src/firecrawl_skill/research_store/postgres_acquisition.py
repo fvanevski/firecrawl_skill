@@ -19,7 +19,7 @@ from uuid import UUID
 
 from .domain import utcnow
 from .parsing_legacy import extract_search_response_items, parse_raw_search_response
-from .read_models import CandidateOccurrenceRecord, CandidateRecord
+from .read_models import CandidateOccurrenceRecord, CandidateRecord, FailedSearch
 from .url import canonicalize_candidate_url
 
 try:
@@ -555,6 +555,26 @@ class PostgresSearchAcquisitionRepository:
                 (run_id, run_id),
             )
             return [row[0] for row in cur.fetchall()]
+
+    def failed_searches(self, run_id) -> list[FailedSearch]:
+        """Return the searches that got no answer at least once, whether or not they ran later."""
+        # A search that ran out of time is stored as cancelled.
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT input->>'query_text',
+                          count(*) FILTER (WHERE status IN ('failed','cancelled')),
+                          (array_agg(error ORDER BY completed_at DESC)
+                             FILTER (WHERE status IN ('failed','cancelled')))[1],
+                          bool_or(status='complete')
+                     FROM research_invocations
+                    WHERE run_id=%s AND operation='search_provider'
+                    GROUP BY 1 HAVING bool_or(status IN ('failed','cancelled')) ORDER BY min(created_at)""",
+                (run_id,),
+            )
+            return [
+                FailedSearch(query, count, error or "no reply", ran)
+                for query, count, error, ran in cur.fetchall()
+            ]
 
     def list_search_responses(
         self, run_id, *, plan_id=None, plan_query_id=None, status=None

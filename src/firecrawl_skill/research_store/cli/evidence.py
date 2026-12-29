@@ -12,7 +12,6 @@ COMMANDS = {
     "packet-inspect",
     "packet-diff",
     "packet-export",
-    "handoff",
     "claim-manifest",
 }
 
@@ -179,24 +178,6 @@ def run(args, config, deps):
             os.unlink(tmp_path)
             raise
         return None
-    if command == "handoff":
-        from ..handoff_admin import build_handoff
-
-        output_dict = build_handoff(config, args, uow_type=deps.PostgresUnitOfWork)
-        if args.output != "-":
-            output_path = Path(args.output)
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmpfile = tempfile.mkstemp(dir=str(output_path.parent), suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w") as file:
-                    file.write(json.dumps(output_dict, indent=2, default=str))
-                os.replace(tmpfile, str(output_path))
-                return {"exported_to": str(output_path)}
-            except BaseException:
-                os.unlink(tmpfile)
-                raise
-        print(json.dumps(output_dict, indent=2, default=str))
-        return {}
     if command == "claim-manifest":
         from firecrawl_skill.research_store.composition import build_claim_service
 

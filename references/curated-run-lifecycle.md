@@ -3,13 +3,9 @@
 Curated runs provide an explicit operator-controlled path for direct Firecrawl
 research while preserving PostgreSQL as the authority for lifecycle,
 invocation provenance, extraction budgets, asset promotion, exact completion
-membership, evidence, synthesis, and terminal completion. `BLOB_ROOT` remains
+membership, evidence, and terminal completion. `BLOB_ROOT` remains
 the immutable payload store. Qdrant remains a rebuildable projection and Valkey
 is optional transient coordination.
-
-Issue #300 extends the original curated-run contract with a supported post-seal
-evidence/synthesis phase and exact temporal provenance rules. It does not add a
-second lifecycle or completion authority.
 
 ## Run modes and execution authority
 
@@ -20,7 +16,7 @@ option selects semantic execution authority:
   endpoint/model;
 - `agent_led`: semantic work requires an explicit host artifact supplier;
 - `deterministic_debug`: test fixtures only and not accepted as production
-  curated synthesis authority.
+  curated authority.
 
 The declared run mode is stored in `research_runs.metadata.run_mode`. Historical
 rows without it are reported as `legacy_unspecified`; no migration infers or
@@ -40,15 +36,14 @@ frun assets <fr_id>
 frun retain <fr_id> <promotion_subject_id>
 frun reject <fr_id> <promotion_subject_id> --reason "..."
 frun seal-acquisition <fr_id>
-frun synthesize <fr_id>                     # evidence + five synthesis stages
-frun finish <fr_id> --outcome satisfied     # separate terminal admission
+frun finish <fr_id> --outcome satisfied     # checks the evidence, then closes
+fresearch result <fr_id>                    # claims, sources, and what is open
 ```
 
-`frun synthesize` is mandatory before a satisfied curated completion unless the
-same authoritative EvidencePacket and synthesis stages already exist and pass
-the reuse checks below. `frun synthesize` never calls `frun finish`, never
-changes a successful result to another terminal outcome, and never performs
-search expansion.
+`frun start` records the objective as the one question that the chosen pages have to
+answer. It refuses an objective whose dates it does not understand ("since last week");
+`fresearch run --curated` has the model read the objective, and can split it into several
+questions. `frun finish` never searches for more pages.
 
 ## Preparation and direct invocation
 
@@ -132,27 +127,31 @@ or `indexing`, `frun finish` fails closed while no lock exists, and rerunning
 `frun seal-acquisition` completes only the missing work without repeating the
 `extracting` or `indexing` transitions.
 
-## Next step and the synthesis boundary
+## Next step
 
 For a curated run, `frun resume <fr_id>` changes nothing and names the next command:
 
-- `created`, `planning`, or `corpus_review`: next action is `frun prepare`;
-- `acquiring`, `extracting` or `indexing`: next action is `frun seal-acquisition`;
-- `coverage_review` or `synthesizing`: next action is `frun synthesize`;
-- `validating`: `frun finish <fr_id> --outcome satisfied` is shown only when
-  current completion provenance and temporal authority already pass read-side
-  validation; otherwise the next action remains `frun synthesize`;
-- terminal states: no further lifecycle action.
+- `created`, `planning`, or `corpus_review`: `frun prepare`;
+- `acquiring`, `extracting` or `indexing`: `frun seal-acquisition`;
+- `coverage_review`, `synthesizing` or `validating`: `frun finish <fr_id> --outcome satisfied`;
+- terminal states: none.
 
-`frun synthesize` is accepted only from `coverage_review` onward and when an active
-non-empty completion membership seal exists. The command owns the legal
-lifecycle progression: it prepares evidence in `coverage_review`, enters
-`synthesizing` only when at least one research question is answered, keeps a
-failed or interrupted synthesis in `synthesizing` for explicit retry, and
-advances to `validating` only after all five synthesis stages (including the
-deterministic validation stage) complete. A satisfied `frun finish` is rejected
-until the curated run is in `validating`; there is no `coverage_review ->
-completed` shortcut.
+## Finishing
+
+`frun finish` needs the active membership seal. It turns the sealed pages into checked
+claims, or reuses the claims it already has, and then closes the run:
+
+| What the pages establish | `--outcome satisfied` | `--outcome partial` |
+|---|---|---|
+| Every question is answered | completes | ends as partial |
+| Some or no questions are answered | refused; names the partial command | ends as partial, with the claims found |
+| The evidence cannot be prepared, for example because no page meets a date limit | refused; names the partial command | ends as partial, without claims |
+| A service such as the model cannot be used (exit 75), the model's answer is unusable, or another process works on the run | refused; run the same command again later | the same |
+
+A refused or interrupted `frun finish` leaves the run as it was, except that finished
+model work is kept, so repeating the command continues it. `--status failed` closes the
+run without checking anything. A run that has ended cannot be finished with another
+outcome.
 
 ## Curated EvidencePacket preparation
 
@@ -165,8 +164,7 @@ the cited passage supports the answer. Otherwise it stays `acquired`, its
 `remaining_gap` says what is missing, and it is listed in the packet's
 `unresolved_items`.
 
-`frun synthesize` composes the existing `EvidencePreparationService` rather
-than duplicating evidence logic in the CLI. Its inputs are derived solely from
+`CuratedEvidenceService` uses the same `EvidencePreparationService` as `fresearch`. Its inputs are derived solely from
 current PostgreSQL authority:
 
 1. current persisted ResearchSpec;
@@ -176,22 +174,20 @@ current PostgreSQL authority:
    chunk IDs.
 
 No URL, filename, rank, or heuristic matching is used to reconstruct identity.
-The service first performs semantic-authority readiness checks, before evidence
-preparation can invoke semantic work.
+It checks that the model can be reached before it asks for any work.
 
 For `autonomous_local`, `GENERATIVE_URL` and `GENERATIVE_MODEL` must be
 configured and a live `/models` probe must succeed. When the endpoint advertises
 model identities, the configured model must be present. There is no silent
 commercial fallback. `agent_led` requires a real host artifact supplier and
-uses that host authority directly; it does not acquire or health-gate the local
-generative resource merely to persist host-authored stages.
+uses it directly.
 
 The current EvidencePacket may be reused only when all of the following match:
 
 - current ResearchSpec identity;
 - every packet passage is within the active sealed chunk membership;
 - an append-only `curated_evidence_prepared` marker identifies the exact packet
-  revision, membership SHA-256, and current curated-synthesis policy version.
+  revision, membership SHA-256, and current policy version.
 
 Historical packets that cannot prove those relationships are rebuilt rather
 than trusted by compatibility inference.
@@ -202,41 +198,6 @@ remain diagnostic background information. As soon as the ResearchSpec contains
 a publication window or numeric freshness obligation, the ResearchSpec-aware
 evidence and terminal guards require qualifying publication/update provenance
 and fail closed if it is absent.
-
-## Five-stage synthesis and resumability
-
-After evidence preparation, the existing `LocalSynthesisService` runs its five
-canonical stages:
-
-1. `outline`;
-2. `binding`;
-3. `draft`;
-4. `citation_pass`;
-5. `validation`.
-
-A completed stage is reusable only when its complete persisted authority
-fingerprint is current: EvidencePacket revision, persisted model identity,
-prompt version, and schema version must all match. The host-agent path uses its
-established empty persisted model identity, so that identity is compared rather
-than replaced by a local-model name. PostgreSQL `IS DISTINCT FROM` comparisons
-make `NULL`/non-`NULL` mismatches stale rather than accidentally reusable.
-
-The curated terminal-grade path deliberately bypasses the cross-run semantic
-result cache when executing incomplete stages: cached content cannot substitute
-for the current run-local semantic call/artifact identities required by
-completion provenance. Failed stages remain resumable through the existing
-stage service. If the EvidencePacket revision or any other stage-authority
-fingerprint component changes, the affected stage rows are reset to pending
-with the current fingerprint before synthesis. Their semantic-call/artifact
-pointers, stage artifact, and error are cleared, while old semantic calls and
-immutable artifacts remain historical provenance. Current-stage pointers are
-never silently reused across evidence or execution-configuration changes.
-
-A successful `frun synthesize` reports `frun finish <fr_id> --outcome satisfied`
-as the next action when every coverage item is satisfied, and `--outcome partial`
-when some are not; a satisfied finish is refused in that case. If no question is
-answered, it writes no report and leaves the run in `coverage_review`. A failed/incomplete synthesis reports `frun synthesize
-<fr_id>` for explicit retry. It does not terminalize the run.
 
 ## Exact recency and temporal provenance
 
@@ -319,8 +280,8 @@ provenance/temporal reads while completion is committing.
 ## Schema and compatibility impact
 
 No DDL migration is required for issue #300. The revisions use existing
-PostgreSQL columns, JSONB provenance, coverage events, EvidencePacket revisions,
-synthesis stage rows, and membership seals. The canonical composition root
+PostgreSQL columns, JSONB provenance, coverage events, EvidencePacket revisions, and
+membership seals. The canonical composition root
 continues to return `PostgresUnitOfWork`; issue-300 temporal strengthening lives
 inside its shared connection-bound repository context instead of introducing a
 second production UoW type. The former issue-300 `temporal_postgres.py`
@@ -350,12 +311,8 @@ Before merge, the issue-specific gate must exercise all of the following:
 - missing publication, retrieval-only, out-of-window, future publication,
   future update, old-but-validly-updated, and exact five-day boundary cases;
 - multi-item coverage seeding creates and reuses every logical item;
-- endpoint unavailable fails before curated semantic work;
-- no-evidence curated synthesis builds a canonical EvidencePacket;
-- valid packet/stages resume idempotently while stale packet/model/prompt/schema
-  stage pointers are invalidated/reset rather than reused;
-- successful curated synthesis produces the authorities required by the
-  existing completion gate but does not itself finish the run;
+- an unavailable endpoint stops `frun finish` before any model work;
+- a valid packet is reused, and a stale one is prepared again;
 - one fresh passage cannot globally satisfy a different freshness coverage
   item;
 - satisfied terminal admission is rejected transactionally if any exact

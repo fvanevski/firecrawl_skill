@@ -33,7 +33,8 @@ from firecrawl_skill.research_store.stages import StageOutcome
 class _Uow:
     def __init__(self, service: _RunService) -> None:
         self.search_responses = SimpleNamespace(
-            queries_before_this_round=lambda _run: list(service.executed)
+            queries_before_this_round=lambda _run: list(service.executed),
+            failed_searches=lambda _run: [],
         )
         attempts = [
             {"candidate_id": page, "exit_status": "succeeded"} for page in service.read
@@ -94,6 +95,7 @@ class _Search(DeterministicPlannedTemporalAcquisitionService):
             for rank, url in enumerate(self.urls[query_text], 1)
         ][: kwargs["selection_limit"]]
         return SimpleNamespace(
+            status="succeeded",
             search_response_id=response_id,
             candidate_count=len(found),
             candidates=found,

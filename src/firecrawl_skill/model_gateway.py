@@ -9,15 +9,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
-from firecrawl_skill.research_store.semantic_service import (
-    redact_sensitive,
-    validate_structured_payload,
-)
+from .outage import report_outage
+from .redaction import redact_sensitive
 
 DEFAULT_LOCAL_URL = "http://192.168.4.115:8002/v1"
 MAX_RAW_EXCERPT = 4096
@@ -30,8 +29,38 @@ def estimate_tokens(value) -> int:
     return max(1, (len(text.encode("utf-8")) + 3) // 4)
 
 
+_OWN_SECRET = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
+
+
+def _own_secrets() -> list[str]:
+    """Return the credentials this process was given, in every form text may have."""
+    plain = set()
+    for name, setting in os.environ.items():
+        if _OWN_SECRET.search(name):
+            plain.add(setting)
+        if "://" in setting:
+            address = setting.split("://", 1)[1]
+            if "@" in address:
+                password = address.rsplit("@", 1)[0].partition(":")[2]
+                plain |= {password, unquote(password)}
+            for parameter in address.partition("?")[2].split("&"):
+                key, _, secret = parameter.partition("=")
+                if _OWN_SECRET.search(key):
+                    plain |= {secret, unquote(secret)}
+    forms = {secret for secret in plain if len(secret) >= 8}  # Else maybe a word.
+    # Page text is JSON inside the prompt, and may have been JSON before.
+    for _ in range(2):
+        for ascii_only in (True, False):
+            forms |= {json.dumps(form, ensure_ascii=ascii_only)[1:-1] for form in forms}
+    return sorted(forms, key=len, reverse=True)
+
+
 def _redact(value):
-    return redact_sensitive(str(value or ""))
+    """Remove credentials. All text that is sent or stored goes through here once."""
+    text = str(value or "")
+    for secret in _own_secrets():
+        text = text.replace(secret, "[REDACTED]")
+    return redact_sensitive(text)
 
 
 def _json_content(raw):
@@ -72,6 +101,9 @@ def _gemini_content(raw):
 
 def schema_errors(value, schema, path="$"):
     """Compatibility wrapper around the shared deterministic validator."""
+    # The store imports this module, so it can only be imported once that is done.
+    from .research_store.semantic_service import validate_structured_payload
+
     return validate_structured_payload(value, schema, path)
 
 
@@ -177,6 +209,10 @@ class StructuredResult:
         self.artifact_ids = tuple(artifact_ids)
 
 
+class _RequestRefused(RuntimeError):
+    """The model server works, but not with this request."""
+
+
 def _request_json(url, payload, headers, timeout):
     request = Request(
         url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
@@ -191,7 +227,8 @@ def _request_json(url, payload, headers, timeout):
             )
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:MAX_RAW_EXCERPT]
-        raise RuntimeError(f"HTTP {exc.code}: {_redact(body)}") from exc
+        error = _RequestRefused if exc.code in {400, 413, 422} else RuntimeError
+        raise error(f"HTTP {exc.code}: {_redact(body)}") from exc
 
 
 def call_structured(
@@ -235,6 +272,8 @@ def call_structured(
             schema=schema,
             input_token_estimate=estimate_tokens(system_prompt + user_prompt),
             system_prompt_hash=system_prompt_hash,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
         )
     capability = (
         probe_local(config["base_url"], config["api_key"])
@@ -245,7 +284,9 @@ def call_structured(
     artifacts = []
     output_budget = max_output_tokens
     last_error = ""
+    unanswered = False
     for attempt_number in range(1, max_attempts + 1):
+        repair = ""
         started = time.monotonic()
         structured_mode = "json_schema"
         if config["api_surface"] == "responses":
@@ -286,7 +327,6 @@ def call_structured(
                     "schema": schema,
                 },
             }
-            repair = ""
             if attempt_number > 1:
                 prior = attempts[-1] if attempts else {}
                 prior_errors = (
@@ -310,6 +350,7 @@ def call_structured(
                         "required array items, do not repeat identifiers, and "
                         "omit explanatory prose outside schema fields."
                     )
+                repair = _redact(repair)
             payload = {
                 "model": config["model"],
                 "temperature": 0,
@@ -325,6 +366,7 @@ def call_structured(
             url = config["base_url"] + "/chat/completions"
         try:
             raw, request_id, http_status = _request_json(url, payload, headers, timeout)
+            unanswered = False
             content, envelope = (
                 _gemini_content(raw) if provider == "gemini" else _json_content(raw)
             )
@@ -335,6 +377,7 @@ def call_structured(
                 attempts.append(
                     {
                         "attempt": attempt_number,
+                        "prompt_addition": repair,
                         "api_surface": config["api_surface"],
                         "structured_mode": structured_mode,
                         "thinking_enabled": (
@@ -382,6 +425,7 @@ def call_structured(
                     validation_errors = [f"post_validate failed: {exc}"]
             attempt = {
                 "attempt": attempt_number,
+                "prompt_addition": repair,
                 "api_surface": config["api_surface"],
                 "structured_mode": structured_mode,
                 "thinking_enabled": (
@@ -481,9 +525,11 @@ def call_structured(
                     output_budget = min(output_budget * 2, 32768)
         except (RuntimeError, URLError, TimeoutError, ValueError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
+            unanswered = not isinstance(exc, _RequestRefused)
             attempts.append(
                 {
                     "attempt": attempt_number,
+                    "prompt_addition": repair,
                     "api_surface": config["api_surface"],
                     "structured_mode": structured_mode,
                     "thinking_enabled": (
@@ -534,6 +580,8 @@ def call_structured(
         if semantic_persistence is not None
         else ()
     )
+    if unanswered:
+        report_outage("model", final_error)
     return StructuredResult(
         None,
         provenance,

@@ -36,6 +36,12 @@ def parser() -> argparse.ArgumentParser:
     invocations.add_argument("--run", required=True)
     page(invocations)
 
+    prompts = sub.add_parser(
+        "prompts", help="show each model call of a run: what was asked and answered"
+    )
+    prompts.add_argument("--run", required=True)
+    prompts.add_argument("--stage", help="only calls of this step")
+
     operations = sub.add_parser(
         "operations",
         help="list unified run provider operations without merging persistence identity",
@@ -131,6 +137,8 @@ def execute(args: argparse.Namespace, service: Any) -> dict[str, Any]:
         return service.list_runs(_page(args))
     if args.command == "invocations":
         return service.list_invocations(args.run, _page(args))
+    if args.command == "prompts":
+        return service.list_prompts(args.run, stage=args.stage)
     if args.command == "operations":
         return service.list_operations(args.run, _page(args))
     if args.command == "search-responses":

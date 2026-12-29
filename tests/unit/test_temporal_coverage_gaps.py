@@ -44,9 +44,9 @@ from firecrawl_skill.research_store.evidence_preparation_service import (
 )
 from firecrawl_skill.research_store.semantic_service import SemanticCallService
 from firecrawl_skill.research_store.coverage_seed_service import CompleteCoverageService
-from firecrawl_skill.research_store.curated_synthesis_service import (
-    CuratedSynthesisError,
-    CuratedSynthesisService,
+from firecrawl_skill.research_store.curated_evidence_service import (
+    CuratedEvidenceError,
+    CuratedEvidenceService,
 )
 from firecrawl_skill.research_store.research_controller import (
     ResearchWorkflowController,
@@ -64,7 +64,7 @@ CLOCK = datetime(2026, 8, 23, 12, 0, tzinfo=timezone.utc)
 def _held(monkeypatch: pytest.MonkeyPatch) -> None:
     """These services have no database, so there is nothing to hold."""
     monkeypatch.setattr(
-        "firecrawl_skill.research_store.curated_synthesis_service.hold_run",
+        "firecrawl_skill.research_store.curated_evidence_service.hold_run",
         lambda *_args: nullcontext(object()),
     )
 
@@ -844,54 +844,54 @@ class _GenericFailurePreparation:
 
 def _service_curated_temporal_boundary(
     preparation: object,
-) -> tuple[CuratedSynthesisService, SimpleNamespace]:
+) -> tuple[CuratedEvidenceService, SimpleNamespace]:
     status = SimpleNamespace(
         state="coverage_review",
         id=uuid4(),
+        external_id="fr_curated_temporal",
         lifecycle_revision=3,
         execution_mode="operator_led",
     )
-    service = CuratedSynthesisService(
+    service = CuratedEvidenceService(
         config=SimpleNamespace(generative_model="", database_url=""),
-        run_service=SimpleNamespace(uow_factory=lambda: None),
+        run_service=SimpleNamespace(
+            uow_factory=lambda: None, status=lambda run_id: status
+        ),
         promotion_service=SimpleNamespace(
             get_active_seal=lambda run_id: SimpleNamespace(
                 members={"asset-1"}, membership_sha256="sha256:x"
             )
         ),
         evidence_preparation_service=preparation,
-        synthesis_service=SimpleNamespace(),
         coverage_service=cast(
             CompleteCoverageService,
             SimpleNamespace(get_current_revision=lambda run_id: 1),
         ),
     )
-    service._status = lambda external_run_id: status  # type: ignore[method-assign]
-    service._preflight_semantic = lambda status: {"ready": True}  # type: ignore[method-assign]
+    service._require_model = lambda status: None  # type: ignore[method-assign]
     service._research_spec = lambda run_id: {"payload": {}}  # type: ignore[method-assign]
     service._database_research_spec_id = lambda spec_record: uuid4()  # type: ignore[method-assign]
     service._coverage_items = lambda run_id, spec, execution_mode: []  # type: ignore[method-assign]
     service._sealed_assets = lambda run_id, seal: []  # type: ignore[method-assign]
-    service._ensure_synthesizing = lambda external_run_id, status: status  # type: ignore[method-assign]
-    service._current_packet = lambda run_id, **kwargs: (None, "prepared")  # type: ignore[method-assign]
+    service._current_packet = lambda run_id, **kwargs: None  # type: ignore[method-assign]
     return service, status
 
 
-def test_curated_synthesis_converts_typed_temporal_gap_to_controlled_error() -> None:
+def test_curated_evidence_converts_typed_temporal_gap_to_controlled_error() -> None:
     service, _status = _service_curated_temporal_boundary(_GapRaisingPreparation())
     with pytest.raises(
-        CuratedSynthesisError, match="temporal evidence coverage unsatisfied"
+        CuratedEvidenceError, match="no temporally qualifying authoritative passages"
     ) as excinfo:
-        service.synthesize("fr_curated_temporal")
+        service.prepare(uuid4())
     assert isinstance(excinfo.value.__cause__, TemporalCoverageUnsatisfied)
 
 
 def test_generic_evidence_failure_remains_generic_in_curated_boundary() -> None:
     service, _status = _service_curated_temporal_boundary(_GenericFailurePreparation())
     with pytest.raises(
-        CuratedSynthesisError, match="authoritative evidence preparation failed"
+        CuratedEvidenceError, match="evidence could not be prepared"
     ) as excinfo:
-        service.synthesize("fr_curated_temporal")
+        service.prepare(uuid4())
     assert isinstance(excinfo.value.__cause__, EvidencePreparationError)
     assert not isinstance(excinfo.value.__cause__, TemporalCoverageUnsatisfied)
 

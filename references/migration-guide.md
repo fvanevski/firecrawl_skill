@@ -63,7 +63,7 @@ Expected schema state:
 | `0007_budget_snapshots` | Immutable run resource authorization |
 | `0009_search_plans`–`0016_invocation_events` | Search planning, retained responses, stable candidates, coverage, decisions, and invocation events |
 | `0017_claims_evidence`–`0030_duplicate_groups` | Claims, evidence, audits, extraction provenance, derivations, retrieval traces, packets, and duplicate groups |
-| `0031_synthesis_stages`, `0032_semantic_cache`, `0033_resource_governance`, `0034_add_validation_stage` | Synthesis, cache, resource governance, and validation |
+| `0031_synthesis_stages`, `0032_semantic_cache`, `0033_resource_governance`, `0034_add_validation_stage` | Report stages, answer cache and endpoint health. The code no longer uses these tables; `synthesis_stages` keeps the records of old report runs |
 | `0035_index_point_counts`–`0038_postgres_authority` | Index verification, measured telemetry, and consolidated PostgreSQL authority |
 | `0039_index_checkpoint_guard` | Exact indexing checkpoint membership, lifecycle CAS, bounded recovery, and terminal transition guards |
 | `0040_asset_promotion_membership` | Explicit asset-promotion stages, append-only provenance, PostgreSQL-verified membership seals, and checkpoint binding |

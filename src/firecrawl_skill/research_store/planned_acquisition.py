@@ -22,6 +22,8 @@ from .acquisition.candidate_ranking import (
     is_generic_url_type,
     limit_generic_pages,
 )
+from ..outage import report_outage
+from .acquisition.adapters.bounded_firecrawl import search_got_no_reply
 from .acquisition.models import AcquisitionResult
 from .acquisition.ports import AcquisitionExecutor
 from .assessment.coverage import CoverageService
@@ -529,6 +531,12 @@ class DeterministicPlannedAcquisitionStage:
             ),
         )
         searches: list[_PlannedSearch] = []
+        failure = failed_service = ""
+        with self.run_service.uow_factory() as uow:
+            earlier_failures = {
+                item.query_text: item.failures
+                for item in uow.search_responses.failed_searches(run_id)
+            }
         for query in queries if replay is None else ():
             query_text = str(query.get("query") or "").strip()
             if not query_text or query_text in executed_queries:
@@ -569,6 +577,11 @@ class DeterministicPlannedAcquisitionStage:
                 if plan_id is not None and query_id in plan_query_ids
                 else None
             )
+            key = (
+                f"acquire:{run_id}:{query_id or query_text}:selection:{selection_limit}"
+            )
+            if tries := earlier_failures.get(query_text):
+                key += f":retry:{tries}"
             try:
                 # Search is discovery-only. Semantic facet/purpose is metadata and
                 # can never select a provider scrape operation.
@@ -578,15 +591,18 @@ class DeterministicPlannedAcquisitionStage:
                     backend="firecrawl",
                     plan_id=plan_id if plan_query_id is not None else None,
                     plan_query_id=plan_query_id,
-                    idempotency_key=(
-                        f"acquire:{run_id}:{query_id or query_text}:"
-                        f"selection:{selection_limit}"
-                    ),
+                    idempotency_key=key,
                     limit=caps.results_per_branch,
                     selection_limit=selection_limit,
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("acquisition query failed: %s — %s", query_text, exc)
+                self.run_service.status(run_id=run_id)  # Stops if PostgreSQL is gone.
+                failure, failed_service = str(exc), "search"
+                continue
+            if result.status not in {"succeeded", "empty"}:
+                failure = str(result.search_response.get("error_message") or "no reply")
+                failed_service = "Firecrawl"
                 continue
             executed_queries.add(query_text)
             response_ids.append(str(result.search_response_id))
@@ -633,6 +649,15 @@ class DeterministicPlannedAcquisitionStage:
                     exact_requirements=exact_requirement_ids_by_candidate,
                 )
             )
+
+        # Once other searches have worked, one that Firecrawl keeps rejecting is a
+        # limitation of the answer and not a reason to stop.
+        if (
+            failure
+            and not searches
+            and (not authority.executed_query_texts or search_got_no_reply(failure))
+        ):
+            report_outage(failed_service, f"no search could run: {failure}")
 
         follow_up_possible = (
             not follow_up_pending and len(executed_queries) < caps.max_search_branches

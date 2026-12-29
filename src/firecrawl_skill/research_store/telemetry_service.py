@@ -60,41 +60,6 @@ class PerformanceTelemetryService:
     # Cache events
     # ------------------------------------------------------------------
 
-    def record_cache_event(
-        self,
-        run_id: UUID,
-        stage: str,
-        event_type: str,
-        key_hash: str = "",
-        model_fingerprint: str = "",
-        hit: bool | None = None,
-    ) -> None:
-        """Record a single cache event.
-
-        Args:
-            run_id: Research run UUID.
-            stage: Semantic stage.
-            event_type: lookup, hit, miss, invalidation, or reuse.
-            key_hash: SHA-256 key hash.
-            model_fingerprint: Model fingerprint.
-            hit: Whether the lookup was a hit.
-        """
-        now = time.time()
-        self._connection.execute(
-            """INSERT INTO run_cache_events
-               (run_id, stage, event_type, key_hash, model_fingerprint, hit, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-            (
-                str(run_id),
-                stage,
-                event_type,
-                key_hash,
-                model_fingerprint,
-                hit,
-                now,
-            ),
-        )
-
     def get_cache_stats(
         self, run_id: UUID, stages: tuple[str, ...] | None = None
     ) -> dict[str, int]:

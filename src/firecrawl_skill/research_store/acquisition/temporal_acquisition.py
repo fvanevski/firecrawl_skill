@@ -35,7 +35,8 @@ from ..candidate_temporal_policy import assess_candidate_temporal
 from ..plan_recency import plan_query_recency_tbs
 from ..read_models import CandidateOccurrenceRecord
 from ..recency import RecencyWindow, normalize_recency_window
-from ..semantic_service import SemanticCallService, redact_sensitive
+from ...redaction import redact_sensitive
+from ..semantic_service import SemanticCallService
 from ..temporal_candidate import ranking_safe_raw_item
 from .models import AcquisitionResult
 from .service import AcquisitionIdempotencyConflictError
