@@ -1062,6 +1062,8 @@ class EvidencePreparationStage:
             EvidencePreparationError,
             EvidencePreparationService,
         )
+        from .research_controller_contract import ControllerBlockedError
+        from .retained_review_service import with_retained_assets
         from .semantic_service import SemanticCallService
 
         service = EvidencePreparationService(
@@ -1103,10 +1105,19 @@ class EvidencePreparationStage:
                 spec=context["spec"],
                 research_spec_id=self._database_research_spec_id(run_id),
                 coverage_revision=packet_coverage_revision,
-                extracted_assets=context.get("extracted_assets", []),
+                extracted_assets=with_retained_assets(
+                    self.run_service.uow_factory,
+                    run_id,
+                    context.get("extracted_assets", []),
+                ),
                 coverage_items=context.get("coverage_items", []),
             )
-        except (EvidencePreparationError, KeyError, ValueError) as exc:
+        except (
+            ControllerBlockedError,
+            EvidencePreparationError,
+            KeyError,
+            ValueError,
+        ) as exc:
             return StageResult.failed("evidence_preparation", str(exc))
         context["evidence_packet_revision"] = prepared.packet_revision
         context["evidence_packet_coverage_revision"] = prepared.coverage_revision

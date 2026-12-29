@@ -966,7 +966,9 @@ class EvidencePreparationService:
         for item_id in answered_ids:
             generated = by_item[item_id]
             statement = str(generated["statement"]).strip()
-            claim_id = uuid5(run_id, f"{item_id}:{statement}")
+            # A run can prepare evidence more than once. Each preparation owns its
+            # claims, so the same statement and passage never collide.
+            claim_id = uuid5(run_id, f"{coverage_revision}:{item_id}:{statement}")
             claim_to_item[claim_id] = UUID(item_id)
             claims.append(
                 EvidenceClaim(

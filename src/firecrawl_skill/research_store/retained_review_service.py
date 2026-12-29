@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -31,6 +31,7 @@ from .temporal_policy import (
     has_temporal_obligations,
     passage_temporally_qualifies,
 )
+from .url import canonicalize_url
 
 _RETAINED_SELECTION_EVENT = "controller.retained_selection_recorded"
 _RETAINED_EVALUATION_EVENT = "controller.retained_evaluation_recorded"
@@ -263,48 +264,7 @@ class RetainedReviewService:
             ) from exc
 
     def load_selection(self, run_id: UUID) -> list[dict[str, str]] | None:
-        event = self._single_event(run_id, _RETAINED_SELECTION_EVENT)
-        if event is None:
-            return None
-        payload = event.get("payload") or {}
-        if not isinstance(payload, Mapping):
-            raise ControllerBlockedError("persisted retained selection is malformed")
-        if payload.get("schema_version") != "retained-selection-v1":
-            raise ControllerBlockedError("persisted retained selection is malformed")
-        selection = payload.get("selection")
-        if not isinstance(selection, list):
-            raise ControllerBlockedError("persisted retained selection is malformed")
-
-        normalized: list[dict[str, str]] = []
-        for raw_item in selection:
-            if not isinstance(raw_item, Mapping):
-                raise ControllerBlockedError(
-                    "persisted retained selection contains a malformed item"
-                )
-            chunk_id = str(raw_item.get("chunk_id") or "")
-            snapshot_id = str(raw_item.get("snapshot_id") or "")
-            url = str(raw_item.get("url") or "")
-            try:
-                UUID(chunk_id)
-                UUID(snapshot_id)
-            except ValueError as exc:
-                raise ControllerBlockedError(
-                    "persisted retained selection contains invalid identities"
-                ) from exc
-            if not url:
-                raise ControllerBlockedError(
-                    "persisted retained selection contains an empty source URL"
-                )
-            normalized.append(
-                {
-                    "chunk_id": chunk_id,
-                    "snapshot_id": snapshot_id,
-                    "url": url,
-                    "query_index": str(raw_item.get("query_index") or "0"),
-                    "rank": str(raw_item.get("rank") or "0"),
-                }
-            )
-        return normalized
+        return load_retained_selection(self.run_service.uow_factory, run_id)
 
     def _select(
         self,
@@ -442,18 +402,6 @@ class RetainedReviewService:
             ),
         )
         coverage_items = _coverage_items(bundle.spec, ledger)
-        extracted_assets = [
-            ExtractedAssetRecord.retained(
-                # Retained chunks do not have Firecrawl search-candidate rows.
-                # The immutable chunk UUID is the deterministic packet identity.
-                candidate_id=UUID(item["chunk_id"]),
-                snapshot_id=UUID(item["snapshot_id"]),
-                requested_url=item["url"],
-                chunk_ids=(UUID(item["chunk_id"]),),
-                ordinal=index,
-            )
-            for index, item in enumerate(selection)
-        ]
         preparation = EvidencePreparationService(
             corpus_service=self.corpus_service,
             evidence_service=self.evidence_service,
@@ -467,7 +415,7 @@ class RetainedReviewService:
             spec=serialize_model(bundle.spec),
             research_spec_id=bundle.spec_row_id,
             coverage_revision=coverage_revision,
-            extracted_assets=extracted_assets,
+            extracted_assets=_retained_assets(selection),
             coverage_items=coverage_items,
         )
         sufficient = prepared.coverage_status == "sufficient"
@@ -512,20 +460,119 @@ class RetainedReviewService:
             uow.commit()
 
     def _single_event(self, run_id: UUID, event_type: str) -> dict[str, Any] | None:
-        with self.run_service.uow_factory() as uow:
-            events = uow.runs.list_events(
-                run_id,
-                event_type=event_type,
-                limit=_MAX_EVENT_READ,
-                offset=0,
-            )
-        if not events:
-            return None
-        if len(events) > 1:
+        return _single_event(self.run_service.uow_factory, run_id, event_type)
+
+
+def load_retained_selection(
+    uow_factory: Any, run_id: UUID
+) -> list[dict[str, str]] | None:
+    event = _single_event(uow_factory, run_id, _RETAINED_SELECTION_EVENT)
+    if event is None:
+        return None
+    payload = event.get("payload") or {}
+    if not isinstance(payload, Mapping):
+        raise ControllerBlockedError("persisted retained selection is malformed")
+    if payload.get("schema_version") != "retained-selection-v1":
+        raise ControllerBlockedError("persisted retained selection is malformed")
+    selection = payload.get("selection")
+    if not isinstance(selection, list):
+        raise ControllerBlockedError("persisted retained selection is malformed")
+
+    normalized: list[dict[str, str]] = []
+    for raw_item in selection:
+        if not isinstance(raw_item, Mapping):
             raise ControllerBlockedError(
-                f"multiple authoritative {event_type} events exist for one run"
+                "persisted retained selection contains a malformed item"
             )
-        return events[0]
+        chunk_id = str(raw_item.get("chunk_id") or "")
+        snapshot_id = str(raw_item.get("snapshot_id") or "")
+        url = str(raw_item.get("url") or "")
+        try:
+            UUID(chunk_id)
+            UUID(snapshot_id)
+        except ValueError as exc:
+            raise ControllerBlockedError(
+                "persisted retained selection contains invalid identities"
+            ) from exc
+        if not url:
+            raise ControllerBlockedError(
+                "persisted retained selection contains an empty source URL"
+            )
+        normalized.append(
+            {
+                "chunk_id": chunk_id,
+                "snapshot_id": snapshot_id,
+                "url": url,
+                "query_index": str(raw_item.get("query_index") or "0"),
+                "rank": str(raw_item.get("rank") or "0"),
+            }
+        )
+    return normalized
+
+
+def with_retained_assets(
+    uow_factory: Any, run_id: UUID, acquired: Sequence[ExtractedAssetRecord]
+) -> list[ExtractedAssetRecord]:
+    """Add the run's retained passages to the pages it has just fetched.
+
+    Without them, an answer found in the retained corpus would be lost as soon as
+    the run searched for anything else. A retained copy is left out when the run
+    fetched the same page again, or when a person rejected it.
+    """
+
+    selection = load_retained_selection(uow_factory, run_id) or []
+    if not selection:
+        return list(acquired)
+    with uow_factory() as uow:
+        rejected = uow.snapshots.rejected_snapshot_ids(run_id)
+    fetched_snapshots = {str(asset.snapshot_id) for asset in acquired}
+    fetched_pages = {
+        canonicalize_url(url) for asset in acquired for url in asset.identity_urls
+    }
+    kept = [
+        item
+        for item in selection
+        if item["snapshot_id"] not in fetched_snapshots | rejected
+        and canonicalize_url(item["url"]) not in fetched_pages
+    ]
+    first = max((asset.ordinal for asset in acquired), default=-1) + 1
+    return [*acquired, *_retained_assets(kept, first_ordinal=first)]
+
+
+def _retained_assets(
+    selection: Sequence[Mapping[str, str]], *, first_ordinal: int = 0
+) -> list[ExtractedAssetRecord]:
+    return [
+        ExtractedAssetRecord.retained(
+            # Retained chunks do not have Firecrawl search-candidate rows.
+            # The immutable chunk UUID is the deterministic packet identity.
+            candidate_id=UUID(item["chunk_id"]),
+            snapshot_id=UUID(item["snapshot_id"]),
+            requested_url=item["url"],
+            chunk_ids=(UUID(item["chunk_id"]),),
+            ordinal=index,
+        )
+        for index, item in enumerate(selection, first_ordinal)
+    ]
+
+
+def _single_event(
+    uow_factory: Any, run_id: UUID, event_type: str
+) -> dict[str, Any] | None:
+    with uow_factory() as uow:
+        events = uow.runs.list_events(
+            run_id,
+            event_type=event_type,
+            limit=_MAX_EVENT_READ,
+            offset=0,
+        )
+    if not events:
+        return None
+    if len(events) > 1:
+        raise ControllerBlockedError(
+            f"multiple authoritative {event_type} events exist for one run"
+        )
+    return events[0]
 
 
 def _retained_query_texts(spec: ResearchSpec) -> tuple[str, ...]:

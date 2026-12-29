@@ -22,6 +22,8 @@ Do not insert low-level lifecycle operations between those commands. The control
 
 A terminal partial result remains partial and has `objective_satisfied=false`. Process exit `0` is not evidence that the objective was satisfied.
 
+Passages selected in the retained review stay in play after acquisition: the final evidence step ranks them together with the newly fetched pages. A retained copy is left out when the run fetched the same page again or when a person rejected it.
+
 ## Canonical final delivery
 
 `host_handoff` is the default normal-agent delivery mode:

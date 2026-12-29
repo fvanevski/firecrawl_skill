@@ -54,6 +54,10 @@ from firecrawl_skill.research_store.research_controller_contract import (
     ResearchResult,
     WorkflowDirective,
 )
+from firecrawl_skill.research_store.retained_review_service import (
+    RetainedEvaluation,
+    RetainedReviewService,
+)
 
 TEST_DSN = os.environ.get("RESEARCH_STORE_TEST_DATABASE_URL") or ""
 pytestmark = pytest.mark.skipif(
@@ -489,3 +493,87 @@ def test_curated_mode_uses_one_selection_then_controller_completes_handoff(
     resolved = workflow.action(directive.action_id)
     assert resolved["status"] == "resolved"
     assert resolved["resolution"]["payload"]["decision"] == "curated"
+
+
+def test_retained_evidence_stays_in_play_after_new_pages_are_fetched(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objective = "retained evidence survives acquisition"
+    workflow, adapter = _provider_controller(tmp_path, monkeypatch, label="keep")
+    kept_url = "https://retained.example/still-relevant"
+    refetched_url = "https://docs.python.org/3/reference/"
+    for url, text in (
+        (kept_url, "The retained answer is forty-two."),
+        (refetched_url, "An older copy of a page that this run fetches again."),
+    ):
+        workflow.corpus_service.ingest(
+            IngestRequest(
+                requested_url=url,
+                content=f"{objective}\n\n{text}".encode(),
+                title=objective,
+            )
+        )
+
+    def select_but_not_enough(
+        self: RetainedReviewService, status: Any, bundle: Any, **_kwargs: Any
+    ) -> RetainedEvaluation:
+        selection = self.ensure_selection(status, bundle)
+        evaluation = RetainedEvaluation("insufficient", "test", len(selection))
+        self._record_evaluation(status, evaluation)
+        return evaluation
+
+    monkeypatch.setattr(RetainedReviewService, "evaluate", select_but_not_enough)
+
+    result = workflow.run(objective, execution_mode="deterministic_debug")
+
+    assert isinstance(result, ResearchResult)
+    assert result.lifecycle_state == "completed"
+    assert adapter.calls
+    run = workflow.run_service.status(external_id=result.run_id)
+    with workflow.run_service.uow_factory() as uow:
+        packet = uow.evidence_packets.get_evidence_packet(run.id)
+    assert packet is not None
+    passages = packet.payload["passages"]
+    texts = " ".join(passage["text"] for passage in passages)
+    assert kept_url in {passage["source_url"] for passage in passages}
+    assert "Minimal-agent orchestration authority" in texts
+    assert "An older copy" not in texts
+
+
+def test_a_claim_can_cite_the_same_retained_passage_before_and_after_a_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objective = "repeated claim citation"
+    workflow, adapter = _provider_controller(tmp_path, monkeypatch, label="repeat")
+    kept_url = "https://retained.example/cited-twice"
+    workflow.corpus_service.ingest(
+        IngestRequest(
+            requested_url=kept_url,
+            content=f"{objective} is answered by this page.".encode(),
+            title=objective,
+        )
+    )
+    prepare = RetainedReviewService._prepare_evidence
+
+    def evaluated_but_not_enough(
+        self: RetainedReviewService, *args: Any
+    ) -> RetainedEvaluation:
+        return replace(prepare(self, *args), outcome="insufficient")
+
+    monkeypatch.setattr(
+        RetainedReviewService, "_prepare_evidence", evaluated_but_not_enough
+    )
+
+    result = workflow.run(objective, execution_mode="deterministic_debug")
+
+    assert isinstance(result, ResearchResult)
+    assert result.lifecycle_state == "completed"
+    assert adapter.calls
+    assert result.handoff is not None
+    cited = result.handoff["citation_ready"]
+    passages = {row["passage_ref"]: row["source_url"] for row in cited["passages"]}
+    assert {
+        passages[ref] for row in cited["bindings"] for ref in row["passage_refs"]
+    } == {kept_url}
