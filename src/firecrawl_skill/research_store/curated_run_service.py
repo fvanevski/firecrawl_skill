@@ -2,23 +2,20 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from .asset_promotion_service import AssetMembershipSeal, AssetPromotionService
 from .candidate_policy_service import CandidatePolicyError, decision_error_message
-from .completion_provenance import (
-    CompletionProvenanceError,
-    load_authoritative_completion_provenance,
-)
+from .curated_evidence_service import CuratedEvidenceError, CuratedEvidenceNotNow
 from .evidence_lock import lock_evidence
-from .run_service import ResearchRunService, RunStatus
-from .temporal_provenance import (
-    TemporalEvidenceError,
-    assert_temporal_evidence_satisfied,
-)
+from .run_service import TERMINAL_STATES, ResearchRunService, RunStateError, RunStatus
 from .workflow_service import WorkflowBoundaryError, WorkflowOperationService
+
+logger = logging.getLogger(__name__)
 
 RUN_MODES = frozenset({"autonomous", "curated"})
 LEGACY_RUN_MODE = "legacy_unspecified"
@@ -40,19 +37,19 @@ class RunModeStatus:
 
 
 class CuratedRunService:
-    """Coordinate explicit direct-acquisition, curation, and synthesis commands."""
+    """Coordinate explicit direct-acquisition and curation commands."""
 
     def __init__(
         self,
         run_service: ResearchRunService,
         workflow_service: WorkflowOperationService,
         promotion_service: AssetPromotionService | Any,
-        synthesis_service: Any | None = None,
+        evidence_service: Callable[[], Any] | None = None,
     ) -> None:
         self.run_service = run_service
         self.workflow_service = workflow_service
         self.promotion_service = promotion_service
-        self.synthesis_service = synthesis_service
+        self.evidence_service = evidence_service
         self.uow_factory = run_service.uow_factory
 
     @staticmethod
@@ -113,8 +110,7 @@ class CuratedRunService:
         if mode_status.run_mode != "curated":
             raise CuratedRunError(
                 f"run {external_run_id} is {mode_status.run_mode}, not curated; "
-                "assets, retain, reject, seal-acquisition, and synthesize are "
-                "curated-only commands"
+                "assets, retain, reject and seal-acquisition are curated-only commands"
             )
         return mode_status.run
 
@@ -294,20 +290,6 @@ class CuratedRunService:
             "expected_chunk_count": seal.expected_chunk_count,
         }
 
-    def synthesize(self, external_run_id: str) -> dict[str, Any]:
-        """Prepare/reuse evidence and run the supported five synthesis stages."""
-        self._require_curated(external_run_id)
-        if self.synthesis_service is None:
-            raise CuratedRunError(
-                "curated synthesis dependency was not injected; construct the service "
-                "through the canonical composition root"
-            )
-        service = self.synthesis_service
-        if callable(service) and not hasattr(service, "synthesize"):
-            service = service()
-            self.synthesis_service = service
-        return service.synthesize(external_run_id)
-
     def resume(self, external_run_id: str) -> dict[str, Any]:
         mode_status = self.status(external_run_id)
         status = mode_status.run
@@ -320,27 +302,36 @@ class CuratedRunService:
             next_action = f"frun prepare {external_run_id}"
         elif status.state in {"acquiring", "extracting", "indexing"}:
             next_action = f"frun seal-acquisition {external_run_id}"
-        elif status.state in {"coverage_review", "synthesizing"}:
-            next_action = f"frun synthesize {external_run_id}"
-        elif status.state == "validating":
-            next_action = (
-                f"frun finish {external_run_id} --outcome satisfied"
-                if self._satisfied_finish_ready(status.id)
-                else f"frun synthesize {external_run_id}"
-            )
+        elif status.state in {"coverage_review", "synthesizing", "validating"}:
+            next_action = f"frun finish {external_run_id} --outcome satisfied"
         else:
             next_action = "none"
         return {**mode_status.to_dict(), "next_action": next_action}
 
-    def _satisfied_finish_ready(self, run_id: UUID) -> bool:
-        """Whether read-side authority already admits a satisfied finish."""
+    def _check_evidence(self, status: RunStatus, outcome: str) -> None:
+        """Turn the sealed sources into checked claims before the run closes."""
+        if self.evidence_service is None:
+            raise CuratedRunError(
+                "curated evidence dependency was not injected; construct the service "
+                "through the canonical composition root"
+            )
+        partial = f"frun finish {status.external_id} --outcome partial"
         try:
-            with self.uow_factory() as uow:
-                load_authoritative_completion_provenance(uow, run_id, for_update=False)
-                assert_temporal_evidence_satisfied(uow, run_id, for_update=False)
-        except (CompletionProvenanceError, TemporalEvidenceError, KeyError, ValueError):
-            return False
-        return True
+            evidence = self.evidence_service().prepare(status.id)
+        except (CuratedEvidenceNotNow, RunStateError) as exc:
+            raise CuratedRunError(f"{exc}; run the same command again later") from exc
+        except CuratedEvidenceError as exc:
+            if outcome == "partial":
+                # Nothing more can be learned from these sources, and the operator
+                # has already said that the result is incomplete.
+                logger.warning("finishing without checked claims: %s", exc)
+                return
+            raise CuratedRunError(f"{exc}; to finish anyway, run '{partial}'") from exc
+        if outcome != "partial" and evidence.coverage_status != "sufficient":
+            raise CuratedRunError(
+                "the retained sources do not answer every research question "
+                f"(coverage: {evidence.coverage_status}); finish with '{partial}'"
+            )
 
     def finish(
         self,
@@ -353,27 +344,13 @@ class CuratedRunService:
         provenance_type: str | None = None,
     ) -> RunModeStatus:
         current = self._require_curated(external_run_id)
-        # Interrupted seal recovery remains the first actionable invariant while
-        # indexing. Synthesis cannot be authoritative before exact membership
-        # exists, so report the missing seal rather than a later-stage hint.
-        if (
-            status_name != "failed"
-            and current.state == "indexing"
-            and self.promotion_service.get_active_seal(current.id) is None
-        ):
-            raise CuratedRunError(
-                f"run {external_run_id} has no active completion membership; "
-                f"run 'frun seal-acquisition {external_run_id}' before finish"
-            )
-        if (
-            status_name != "failed"
-            and outcome == "satisfied"
-            and current.state not in {"validating", "completed"}
-        ):
-            raise CuratedRunError(
-                f"run {external_run_id} must complete authoritative synthesis before "
-                f"satisfied finish; run 'frun synthesize {external_run_id}'"
-            )
+        if status_name != "failed" and current.state not in TERMINAL_STATES:
+            if self.promotion_service.get_active_seal(current.id) is None:
+                raise CuratedRunError(
+                    f"run {external_run_id} has no active completion membership; "
+                    f"run 'frun seal-acquisition {external_run_id}' before finish"
+                )
+            self._check_evidence(current, outcome)
         status = self.workflow_service.finish_run(
             external_run_id,
             outcome=outcome,

@@ -11,6 +11,11 @@ from uuid import UUID, uuid4
 import pytest
 
 from firecrawl_skill.research_store.completion_provenance import CompletionProvenance
+from firecrawl_skill.research_store.curated_evidence_service import (
+    CuratedEvidence,
+    CuratedEvidenceError,
+    CuratedEvidenceNotNow,
+)
 from firecrawl_skill.research_store.curated_run_service import (
     CuratedRunError,
     CuratedRunService,
@@ -234,6 +239,18 @@ class _PromotionService:
         return self.seal
 
 
+class _Evidence:
+    """The checked evidence of a run, or the reason there is none."""
+
+    def __init__(self) -> None:
+        self.result: Any = CuratedEvidence(1, "sufficient", 4)
+
+    def prepare(self, _run_id: UUID) -> CuratedEvidence:
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
 class _CuratedService(CuratedRunService):
     def __init__(
         self,
@@ -242,10 +259,12 @@ class _CuratedService(CuratedRunService):
         promotion_service: Any,
     ) -> None:
         self._test_runs = run_service
+        self.evidence = _Evidence()
         super().__init__(
             cast(ResearchRunService, run_service),
             workflow_service,
             promotion_service,
+            lambda: self.evidence,
         )
 
     def mode(self, run_id: UUID) -> str:
@@ -336,19 +355,6 @@ def test_curated_four_asset_flow_completes_without_smart_expansion():
     assert first_seal == second_seal
     assert first_seal["state"] == "coverage_review"
 
-    # Issue #300 makes synthesis an explicit operator boundary. The older
-    # issue-212 fixture has no semantic service, so assert the direct shortcut
-    # is rejected and then model the already-tested synthesis state progression
-    # before exercising the terminal wrapper contract.
-    with pytest.raises(CuratedRunError, match="complete authoritative synthesis"):
-        service.finish(runs.external_id, outcome="satisfied")
-    for next_state in ("synthesizing", "validating"):
-        runs.transition(
-            runs.run_id,
-            next_state,
-            expected_revision=runs.current.lifecycle_revision,
-        )
-
     first_finish = service.finish(runs.external_id, outcome="satisfied")
     second_finish = service.finish(runs.external_id, outcome="satisfied")
     assert first_finish.run.state == second_finish.run.state == "completed"
@@ -391,8 +397,39 @@ def test_an_interrupted_lock_is_completed_by_repeating_the_command():
     assert runs.transitions.count("extracting") == 1
     assert runs.transitions.count("indexing") == 1
     assert service.resume(runs.external_id)["next_action"] == (
-        f"frun synthesize {runs.external_id}"
+        f"frun finish {runs.external_id} --outcome satisfied"
     )
+
+
+@pytest.mark.parametrize(
+    ("evidence", "said", "partial_is_possible"),
+    [
+        (CuratedEvidence(1, "partial", 1), "--outcome partial", True),
+        (CuratedEvidence(1, "insufficient", 0), "--outcome partial", True),
+        (CuratedEvidenceError("no page was usable"), "--outcome partial", True),
+        (CuratedEvidenceNotNow("the model is down"), "again later", False),
+    ],
+)
+def test_finish_depends_on_what_the_retained_sources_answer(
+    evidence: Any, said: str, partial_is_possible: bool
+) -> None:
+    runs, _workflow, subjects, _promotions, service = _service(subject_count=1)
+    service.start("unanswered", runs.external_id, run_mode="curated")
+    service.prepare(runs.external_id)
+    service.retain(runs.external_id, subjects[0])
+    service.seal_acquisition(runs.external_id)
+    service.evidence.result = evidence
+
+    with pytest.raises(CuratedRunError, match=said):
+        service.finish(runs.external_id, outcome="satisfied")
+    assert runs.current.state == "coverage_review"
+    if partial_is_possible:
+        finished = service.finish(runs.external_id, outcome="partial")
+        assert finished.run.state == "partial"
+    else:
+        with pytest.raises(CuratedRunError, match=said):
+            service.finish(runs.external_id, outcome="partial")
+        assert runs.current.state == "coverage_review"
 
 
 def test_curated_commands_reject_autonomous_or_legacy_modes():

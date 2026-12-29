@@ -1,4 +1,4 @@
-# Assessment and reporting capability boundary
+# Assessment capability boundary
 
 This document describes the **final** issue #269 topology. The issue #264 migration arrangement, where canonical packages bridged to flat implementation files to preserve path-keyed Pyrefly debt, is no longer an accepted production state.
 
@@ -18,17 +18,7 @@ This document describes the **final** issue #269 topology. The issue #264 migrat
 
 The flat `coverage_service.py`, `quality_service.py`, `duplicate_service.py`, `evidence_grouping.py`, `audit_packet.py`, `evidence.py`, `claim_binding_service.py`, and `packet_validator.py` paths are migration artifacts and are forbidden after final cleanup.
 
-## Reporting ownership
-
-`firecrawl_skill.research_store.reporting` is the implementation neighborhood for report behavior:
-
-- `construction` — bounded synthesis, stage persistence/resume, citation-pass orchestration, and deterministic validation-stage integration;
-- `validation` — deterministic report/citation/packet-revision validation;
-- `artifacts` — PostgreSQL-backed report-validation artifact persistence.
-
-The flat `report_service.py`, `report_validator.py`, and `report_artifact_service.py` paths are migration artifacts and are forbidden after final cleanup.
-
-`ReportValidationSeverity` and EvidencePacket `ValidationSeverity` are typed string enums (`str, Enum`). Serializers emit their string `.value`; callers do not depend on untyped string-constant pseudo-enums.
+EvidencePacket `ValidationSeverity` is a typed string enum (`str, Enum`). Serializers emit its string `.value`.
 
 ## Generic service aggregation
 
@@ -53,6 +43,6 @@ The #264 bridge files existed only to avoid silently laundering path-keyed type 
 
 ## Regression authority
 
-`tests/contract/test_issue_264_assessment_reporting_slice.py` is a final-state structural contract. It asserts physical canonical ownership and absence of the flat capability paths; it no longer proves identity with temporary facades.
+`tests/contract/test_package_boundary.py` asserts physical canonical ownership and absence of the flat capability paths.
 
-Behavioral authority remains cumulative: claims/evidence tests, audit tests, coverage/quality/grouping tests, packet-validation tests, report synthesis/validation/artifact tests, terminal completion-provenance tests, isolated-wheel tests, full Pyrefly, and exact-head CI. PostgreSQL/Qdrant mutation tests must use the repository disposable-service helper.
+Behavioral authority remains cumulative: claims/evidence tests, audit tests, coverage/quality/grouping tests, packet-validation tests, terminal completion-provenance tests, isolated-wheel tests, full Pyrefly, and exact-head CI. PostgreSQL/Qdrant mutation tests must use the repository disposable-service helper.

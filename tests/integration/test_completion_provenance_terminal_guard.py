@@ -109,6 +109,13 @@ def test_terminal_run_rejects_public_provenance_mutation_families(
     terminal_guard_config: StoreConfig,
 ):
     runs, status, _provenance, workflow = _ready(terminal_guard_config)
+    with runs.uow_factory() as uow:
+        call_id = uow.semantic_calls.record_semantic_call(
+            status.id, "claims", "local", "model", "v1", {}, "guard:call"
+        )
+        uow.semantic_calls.record_semantic_artifact(
+            status.id, call_id, "claims", "claims-v1", 1, {}, "guard:artifact"
+        )
     assert status.external_id is not None
     finished = workflow.finish_run(status.external_id, outcome="satisfied")
     assert finished.state == "completed"
@@ -117,10 +124,7 @@ def test_terminal_run_rejects_public_provenance_mutation_families(
         packet = uow.evidence_packets.get_evidence_packet(status.id)
         claims = uow.claims.list_claims(status.id)
         links = uow.claims.list_evidence_links(status.id)
-        draft = uow.synthesis_stages.get_synthesis_stage(status.id, "draft")
-        semantic = uow.semantic_calls.get_semantic_call(
-            status.id, draft["semantic_call_id"]
-        )
+        semantic = uow.semantic_calls.get_semantic_call(status.id, call_id)
 
     assert packet is not None
     assert claims
@@ -174,12 +178,6 @@ def test_terminal_run_rejects_public_provenance_mutation_families(
         with runs.uow_factory() as uow:
             uow.claims.delete_evidence_links(status.id)
 
-    def mutate_synthesis_stage():
-        with runs.uow_factory() as uow:
-            record = dict(draft)
-            record["attempts"] = int(record["attempts"]) + 1
-            uow.synthesis_stages.update_synthesis_stage(record)
-
     def append_semantic_call():
         with runs.uow_factory() as uow:
             uow.semantic_calls.record_semantic_call(
@@ -222,7 +220,6 @@ def test_terminal_run_rejects_public_provenance_mutation_families(
         delete_claims,
         append_evidence_link,
         delete_evidence_links,
-        mutate_synthesis_stage,
         append_semantic_call,
         mutate_semantic_call,
         append_semantic_artifact,
@@ -366,8 +363,7 @@ def test_update_writer_waits_for_fully_locked_terminal_snapshot_then_rejects(
 ):
     runs, status, _provenance, workflow = _ready(terminal_guard_config)
     with runs.uow_factory() as uow:
-        draft = uow.synthesis_stages.get_synthesis_stage(status.id, "draft")
-    original_attempts = int(draft["attempts"])
+        (claim,) = uow.claims.list_claims(status.id)
 
     from firecrawl_skill.research_store import lifecycle_guard
 
@@ -407,9 +403,7 @@ def test_update_writer_waits_for_fully_locked_terminal_snapshot_then_rejects(
         try:
             with connect(TEST_DSN) as connection, connection.cursor() as cursor:
                 cursor.execute(
-                    """UPDATE synthesis_stages
-                          SET attempts=attempts+1
-                        WHERE run_id=%s AND stage_name='draft'""",
+                    "UPDATE research_claims SET statement='changed' WHERE run_id=%s",
                     (status.id,),
                 )
         except Exception as exc:  # noqa: BLE001 - asserted below
@@ -437,13 +431,9 @@ def test_update_writer_waits_for_fully_locked_terminal_snapshot_then_rejects(
 
     with connect(TEST_DSN) as connection, connection.cursor() as cursor:
         cursor.execute(
-            """SELECT attempts FROM synthesis_stages
-                WHERE run_id=%s AND stage_name='draft'""",
-            (status.id,),
+            "SELECT statement FROM research_claims WHERE run_id=%s", (status.id,)
         )
-        row = cursor.fetchone()
-        assert row is not None
-        assert int(row[0]) == original_attempts
+        assert cursor.fetchone() == (claim["statement"],)
 
 
 def test_writer_that_commits_first_forces_terminal_revalidation_to_fail(

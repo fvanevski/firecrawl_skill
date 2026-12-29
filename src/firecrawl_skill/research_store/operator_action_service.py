@@ -19,8 +19,6 @@ from .coverage_gap_authority import (
 )
 from .research_controller_contract import (
     CONTROLLER_POLICY_SCHEMA_VERSION,
-    DELIVERY_SELF_SYNTHESIZED,
-    validate_delivery_mode,
 )
 from .run_service import RunStatus
 
@@ -737,7 +735,6 @@ class OperatorActionService:
                         ),
                         "lineage_parent_run_id": action.public_run_id,
                         "lineage_operator_action_id": action.action_id,
-                        "delivery_mode": parent_policy["delivery_mode"],
                     },
                 },
             )
@@ -764,7 +761,6 @@ class OperatorActionService:
                     "retained_only": parent_policy["retained_only"],
                     "curated": parent_policy["curated"],
                     "evaluated_at": self._utc_now_iso(),
-                    "delivery_mode": parent_policy["delivery_mode"],
                 },
             )
             uow.operator_actions.record_lineage(
@@ -1060,18 +1056,9 @@ class OperatorActionService:
             raise OperatorActionError(
                 "scope-fork parent controller policy is malformed"
             )
-        try:
-            delivery_mode = validate_delivery_mode(
-                str(payload.get("delivery_mode", DELIVERY_SELF_SYNTHESIZED))
-            )
-        except ValueError as exc:
-            raise OperatorActionError(
-                "scope-fork parent controller delivery mode is malformed"
-            ) from exc
         return {
             "retained_only": retained_only,
             "curated": curated,
-            "delivery_mode": delivery_mode,
         }
 
     @staticmethod

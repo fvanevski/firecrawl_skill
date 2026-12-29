@@ -17,9 +17,6 @@ from firecrawl_skill.research_store.curated_run_service import (
     CuratedRunError,
     CuratedRunService,
 )
-from firecrawl_skill.research_store.curated_synthesis_service import (
-    CuratedSynthesisError,
-)
 from firecrawl_skill.research_store.workflow_service import WorkflowBoundaryError
 
 
@@ -64,7 +61,6 @@ def parser() -> argparse.ArgumentParser:
         "assets",
         "seal-acquisition",
         "resume",
-        "synthesize",
     ):
         command = subparsers.add_parser(name)
         command.add_argument("run_id")
@@ -122,8 +118,6 @@ def main(argv: list[str] | None = None) -> int:
             result = service.seal_acquisition(args.run_id)
         elif args.command == "resume":
             result = service.resume(args.run_id)
-        elif args.command == "synthesize":
-            result = service.synthesize(args.run_id)
         elif args.command == "finish":
             result = service.finish(
                 args.run_id,
@@ -137,7 +131,6 @@ def main(argv: list[str] | None = None) -> int:
     except (
         AssetPromotionError,
         CuratedRunError,
-        CuratedSynthesisError,
         WorkflowBoundaryError,
         KeyError,
         ValueError,

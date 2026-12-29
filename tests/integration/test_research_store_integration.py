@@ -234,7 +234,7 @@ def test_wrapper_workflow_runs_entirely_from_postgresql(service):
         external_run_id,
         outcome="satisfied",
         source_manifest_sha256=provenance.source_manifest_sha256,
-        answer_sha256=provenance.answer_sha256,
+        answer_sha256=provenance.handoff_authority_sha256,
     )
     assert finished.state == "completed"
     assert finished.declared_outcome == "satisfied"
@@ -3207,43 +3207,6 @@ def _seed_completed_indexed_asset(service, external_run_id):
         )
 
 
-def _seed_validation_synthesis_stage(service, external_run_id):
-    """Persist a completed validation synthesis stage for the run."""
-    run_id = build_run_service(service.config).status(external_id=external_run_id).id
-    now = _utcnow()
-    stage_id = uuid4()
-    with service.uow_factory() as uow:
-        uow.synthesis_stages.insert_synthesis_stage(
-            {
-                "id": stage_id,
-                "run_id": run_id,
-                "stage_name": "validation",
-                "stage_status": "completed",
-                "semantic_call_id": None,
-                "semantic_artifact_id": None,
-                "evidence_packet_revision": 1,
-                "model_name": "local",
-                "prompt_version": "synthesis-v1",
-                "schema_version": 1,
-                "artifact": {
-                    "report_hash": "test-hash",
-                    "current_packet_revision": 1,
-                    "stale_packet": False,
-                    "validation_status": "valid",
-                    "is_complete": True,
-                    "claim_manifest": [],
-                    "validation_errors_count": 0,
-                    "validation_warnings_count": 0,
-                    "summary": "All claims supported.",
-                },
-                "error": None,
-                "attempts": 1,
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
-
-
 def _seed_cli_completion_provenance(service, external_id):
     """Seed authoritative completion provenance for CLI integration tests."""
     from firecrawl_skill.research_store.completion_provenance import (
@@ -4090,103 +4053,6 @@ def test_retrieval_stage_trace_batch_persistence_and_ordering(service):
     assert trace[n]["rejection_reason"] is None
     assert trace[n + 1]["selected"] is False
     assert trace[n + 1]["rejection_reason"] == "below_candidate_limit"
-
-
-def test_validation_stage_persistence(service):
-    """Verify that the ``validation`` synthesis stage can be persisted in PostgreSQL.
-
-    This is the regression test for the P0 defect identified in the Phase 7
-    release gate evaluation (issue #70): migration 0031 created the
-    ``synthesis_stages`` table with a CHECK constraint that only allowed
-    ``("outline", "binding", "draft", "citation_pass")``, which meant the
-    fifth deterministic ``validation`` stage could never be persisted.
-
-    This test inserts a ``validation`` stage record directly through the
-    synthesis-stages repository to confirm the database constraint and the Python domain
-    model both accept it.
-    """
-    from uuid import uuid4
-
-    from firecrawl_skill.research_store.domain import SynthesisStageRecord
-
-    now = _utcnow()
-    stage_id = uuid4()
-
-    # --- Domain model validation ---
-    # The frozenset _SYNTHESIS_STAGE_NAMES must include "validation".
-    record = SynthesisStageRecord(
-        id=stage_id,
-        run_id=uuid4(),  # placeholder, overwritten below
-        stage_name="validation",
-        stage_status="completed",
-        semantic_call_id=None,
-        semantic_artifact_id=None,
-        evidence_packet_revision=1,
-        model_name="local",
-        prompt_version="synthesis-v1",
-        schema_version=1,
-        artifact={
-            "report_hash": "abc123",
-            "current_packet_revision": 1,
-            "stale_packet": False,
-            "validation_status": "valid",
-            "is_complete": True,
-            "claim_manifest": [],
-            "validation_errors_count": 0,
-            "validation_warnings_count": 0,
-            "summary": "All claims supported.",
-        },
-        error=None,
-        attempts=1,
-        created_at=now,
-        updated_at=now,
-    )
-    # __post_init__ should not raise
-    assert record.stage_name == "validation"
-
-    # --- Database CHECK constraint ---
-    # Create a real run so the FK constraint is satisfied.
-    with service.uow_factory() as uow:
-        run_id = uow.runs.start_run("validation stage persistence test", {})
-
-    with service.uow_factory() as uow:
-        # Insert via the raw dict path (what ReportArtifactService uses).
-        uow.synthesis_stages.insert_synthesis_stage(
-            {
-                "id": stage_id,
-                "run_id": run_id,
-                "stage_name": "validation",
-                "stage_status": "completed",
-                "semantic_call_id": None,
-                "semantic_artifact_id": None,
-                "evidence_packet_revision": 1,
-                "model_name": "local",
-                "prompt_version": "synthesis-v1",
-                "schema_version": 1,
-                "artifact": {
-                    "report_hash": "abc123",
-                    "current_packet_revision": 1,
-                    "stale_packet": False,
-                    "validation_status": "valid",
-                    "is_complete": True,
-                    "claim_manifest": [],
-                    "validation_errors_count": 0,
-                    "validation_warnings_count": 0,
-                    "summary": "All claims supported.",
-                },
-                "error": None,
-                "attempts": 1,
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
-
-        # Retrieve the record back.
-        retrieved = uow.synthesis_stages.get_synthesis_stage(run_id, "validation")
-        assert retrieved is not None
-        assert retrieved["stage_name"] == "validation"
-        assert retrieved["stage_status"] == "completed"
-        assert retrieved["artifact"]["report_hash"] == "abc123"
 
 
 def _utcnow():

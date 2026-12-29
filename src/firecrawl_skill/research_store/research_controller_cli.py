@@ -12,8 +12,6 @@ from .operator_action_service import validate_public_action_id
 from ..outage import ServiceUnavailable, stop_on_outage
 from .research_controller_contract import (
     ACTION_RESTORE_SERVICE,
-    DELIVERY_HOST_HANDOFF,
-    DELIVERY_MODES,
     DISPOSITION_BLOCKED,
     DISPOSITION_CANCELLED,
     DISPOSITION_CONTINUE,
@@ -66,12 +64,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--curated",
         action="store_true",
         help="require one durable human evidence-selection action before completion",
-    )
-    run.add_argument(
-        "--delivery-mode",
-        choices=tuple(sorted(DELIVERY_MODES)),
-        default=DELIVERY_HOST_HANDOFF,
-        help="terminal delivery contract (default: host_handoff)",
     )
 
     for name in ("continue", "status", "result"):
@@ -177,7 +169,6 @@ def _run_command(args: argparse.Namespace) -> Any:
             " ".join(args.objective),
             retained_only=bool(args.retained_only),
             curated=bool(args.curated),
-            delivery_mode=args.delivery_mode,
         )
     if args.command == "continue":
         return controller.continue_run(args.run_id)

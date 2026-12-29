@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from threading import Event, Thread
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -20,8 +21,8 @@ from firecrawl_skill.research_store.composition import (
     build_workflow_operation_service,
 )
 from firecrawl_skill.research_store.config import StoreConfig
+from firecrawl_skill.research_store.curated_evidence_service import CuratedEvidence
 from firecrawl_skill.research_store.curated_run_service import (
-    CuratedRunError,
     CuratedRunService,
 )
 from firecrawl_skill.research_store.direct_invocation_service import (
@@ -225,27 +226,16 @@ def test_curated_four_asset_lifecycle_uses_real_direct_wrappers(
     assert first_seal["expected_asset_count"] == 4
     assert first_seal["expected_chunk_count"] >= 4
     assert curated.resume(external_id)["next_action"] == (
-        f"frun synthesize {external_id}"
+        f"frun finish {external_id} --outcome satisfied"
     )
 
     provenance = seed_authoritative_completion_provenance(
         runs.uow_factory, started.run.id
     )
 
-    with pytest.raises(CuratedRunError, match="must complete authoritative synthesis"):
-        curated.finish(external_id, outcome="satisfied")
-
-    current = runs.status(run_id=started.run.id)
-    for next_state in ("synthesizing", "validating"):
-        runs.transition(
-            started.run.id,
-            next_state,
-            expected_revision=current.lifecycle_revision,
-            idempotency_key=f"test:curated-synthesis-fixture:{external_id}:{next_state}",
-            actor_type="integration-test",
-            reason="authoritative synthesis provenance was seeded by the test fixture",
-        )
-        current = runs.status(run_id=started.run.id)
+    # The evidence was seeded, so the model has nothing left to check.
+    checked = CuratedEvidence(provenance.evidence_packet_revision, "sufficient", 1)
+    curated.evidence_service = lambda: SimpleNamespace(prepare=lambda _run_id: checked)
 
     first_finish = curated.finish(external_id, outcome="satisfied")
     second_finish = curated.finish(external_id, outcome="satisfied")
@@ -260,7 +250,7 @@ def test_curated_four_asset_lifecycle_uses_real_direct_wrappers(
         )
         assert cursor.fetchone() == (
             provenance.source_manifest_sha256,
-            provenance.answer_sha256,
+            provenance.handoff_authority_sha256,
         )
         cursor.execute(
             """SELECT next_state,count(*)

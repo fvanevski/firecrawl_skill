@@ -413,7 +413,7 @@ def test_finish_derives_hashes_when_callers_omit_them(authoritative_gate):
         ("source_manifest_sha256", "x", "64 hexadecimal"),
         ("answer_sha256", "not-a-digest", "64 hexadecimal"),
         ("source_manifest_sha256", "c" * 64, "active sealed membership"),
-        ("answer_sha256", "d" * 64, "immutable synthesis artifact"),
+        ("answer_sha256", "d" * 64, "handoff"),
     ],
 )
 def test_finish_rejects_malformed_or_mismatched_hash_assertions(

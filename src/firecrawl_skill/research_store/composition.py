@@ -481,13 +481,10 @@ def build_production_resumable_orchestrator(
     )
 
 
-def build_curated_synthesis_service(config: StoreConfig | None = None):
-    """Build the supported post-seal evidence + synthesis application service."""
+def build_curated_evidence_service(config: StoreConfig | None = None):
+    """Build the supported service that checks the sealed sources of a curated run."""
     from .asset_promotion_service import AssetPromotionService
-    from .curated_synthesis_service import (
-        AuthorityAlignedLocalSynthesisService,
-        CuratedSynthesisService,
-    )
+    from .curated_evidence_service import CuratedEvidenceService
     from .evidence_preparation_service import EvidencePreparationService
 
     resolved = config or StoreConfig.from_env()
@@ -503,18 +500,11 @@ def build_curated_synthesis_service(config: StoreConfig | None = None):
         semantic_service=semantic_service,
         config=resolved,
     )
-    synthesis = AuthorityAlignedLocalSynthesisService(
-        semantic_service,
-        evidence_service,
-        resolved,
-        resource_governor=build_resource_governor(resolved),
-    )
-    return CuratedSynthesisService(
+    return CuratedEvidenceService(
         config=resolved,
         run_service=run_service,
         promotion_service=AssetPromotionService(run_service.uow_factory),
         evidence_preparation_service=preparation,
-        synthesis_service=synthesis,
         coverage_service=coverage_service,
     )
 
@@ -531,7 +521,7 @@ def build_curated_run_service(config: StoreConfig | None = None):
         run_service,
         build_workflow_operation_service(resolved),
         AssetPromotionService(run_service.uow_factory),
-        synthesis_service=lambda: build_curated_synthesis_service(resolved),
+        evidence_service=lambda: build_curated_evidence_service(resolved),
     )
 
 
@@ -542,7 +532,7 @@ __all__ = [
     "build_audit_service",
     "build_claim_service",
     "build_curated_run_service",
-    "build_curated_synthesis_service",
+    "build_curated_evidence_service",
     "build_direct_scrape_service",
     "build_evidence_service",
     "build_extraction_service",

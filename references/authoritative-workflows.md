@@ -28,7 +28,8 @@ Passages selected in the retained review stay in play after acquisition: the fin
 
 `fresearch` holds a run while it works on it (`run_hold.py`). A second `continue`
 waits up to 2 seconds, then changes nothing and returns `continue_automatic` with
-`action_kind` `wait`; `status` says the same. `frun synthesize` takes the same hold
+`action_kind` `wait`; `status` says the same. `frun finish` takes the same hold while it
+checks the evidence of a curated run
 and stops with an error if another process has it.
 
 - **The holder is killed.** The hold is a PostgreSQL session lock, so it ends with the
@@ -62,24 +63,27 @@ The signal is a `BaseException`, so that no broad `except Exception` can turn an
 into a result. It is raised only while `fresearch` runs; other commands get the original
 error.
 
-## Canonical final delivery
-
-`host_handoff` is the default normal-agent delivery mode:
+## The result
 
 ```bash
-scripts/fresearch run --delivery-mode host_handoff "Research objective"
 scripts/fresearch result fr_<uuid>
 ```
 
-The terminal result returns/references a bounded citation-ready handoff tied to the exact public run, persisted ResearchSpec, coverage/evidence revisions, and completion provenance. The host agent may draft prose from that handoff without invoking a redundant inner full-prose synthesis model.
+`result` returns a `research-handoff-v2` for every completed or partial run, also for
+one that was started with `frun`. It only reads. `handoff.py` builds it:
 
-For an explicit standalone internally generated report, select the existing synthesis path at run creation:
+- **Claims, passages and bindings** come from the latest evidence packet, with the
+  coverage snapshot that was sealed with it. A run that ended before any evidence was
+  checked has none, and says so in `limitations`.
+- **`unresolved_items`** lists every question and requirement that is not satisfied, with
+  its text and what is missing.
+- **`authority`** gives the packet and coverage hashes. For a completed run they must be
+  the ones it was completed with; otherwise there is no handoff and the run is reported
+  as blocked.
 
-```bash
-scripts/fresearch run --delivery-mode self_synthesized "Research objective"
-```
-
-Delivery choice does not alter completion authority.
+The skill does not write reports. The agent that asked writes its answer from the
+claims. (Until December 2026 `--delivery-mode self_synthesized` had the local model write
+one. Such runs can still be read, and an unfinished one finishes without a report.)
 
 ## Operator actions
 
@@ -113,7 +117,7 @@ the run's saved state and does what is left:
 | Reading pages | The saved page selection is the list of work. Pages with a finished attempt are skipped, whether they were stored or unreadable. |
 | Preparing evidence | It is prepared again from the start, until an `evidence.prepared` event says it is done for this lock. |
 | Waiting for the model | It is asked again under a new key. The interrupted call is marked `cancelled` when the run ends. |
-| Writing the report | Finished steps are kept. The interrupted step is asked again, even if its reply was saved but the step was not marked complete. A draft that the citation check rejected is written again, not checked again. |
+| Finishing | The evidence is kept, and only the last steps are repeated. |
 
 Everything about one page (its attempt, its text, its index jobs and its coverage
 events) is saved in one transaction, so a page is stored whole or not at all. Only

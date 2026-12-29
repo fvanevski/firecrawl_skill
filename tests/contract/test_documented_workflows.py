@@ -37,8 +37,6 @@ def test_canonical_workflow_uses_controller_parser_and_projection_order() -> Non
     parser = build_parser()
     documented_commands = (
         ["run", "Research objective"],
-        ["run", "--delivery-mode", "host_handoff", "Research objective"],
-        ["run", "--delivery-mode", "self_synthesized", "Research objective"],
         ["run", "--retained-only", "Research objective"],
         ["run", "--curated", "Research objective"],
         ["continue", RUN_ID],

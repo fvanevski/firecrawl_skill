@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from types import MethodType
-from uuid import UUID, uuid4
+from uuid import uuid4
 from firecrawl_skill import model_gateway
 from firecrawl_skill.model_gateway import StructuredResult
 from firecrawl_skill.research_store import authorized_semantic, lifecycle_guard
@@ -72,91 +72,6 @@ class _SemanticRecorder:
         self.finished_provenance = dict(provenance)
         self.finished_artifacts = list(artifacts)
         return tuple(uuid4() for _ in artifacts)
-
-
-def _citation_schema() -> dict:
-    return {
-        "type": "object",
-        "required": [
-            "schema_version",
-            "run_id",
-            "evidence_packet_revision",
-            "draft_revision",
-            "pass_status",
-            "validation_results",
-            "invented_citations",
-            "unsupported_claims",
-            "entailment_mismatches",
-        ],
-        "properties": {
-            "schema_version": {"type": "string"},
-            "run_id": {"type": "string"},
-            "evidence_packet_revision": {"type": "integer"},
-            "draft_revision": {"type": "integer"},
-            "pass_status": {"type": "string"},
-            "validation_results": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": [
-                        "section_id",
-                        "claim_id",
-                        "passage_ids",
-                        "status",
-                        "issue",
-                    ],
-                    "properties": {
-                        "section_id": {"type": "string"},
-                        "claim_id": {"type": "string"},
-                        "passage_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                        },
-                        "status": {
-                            "type": "string",
-                            "enum": [
-                                "valid",
-                                "invalid",
-                                "unsupported",
-                                "entailment_mismatch",
-                            ],
-                        },
-                        "issue": {"type": "string"},
-                    },
-                    "additionalProperties": False,
-                },
-            },
-            "invented_citations": {"type": "array", "items": {"type": "object"}},
-            "unsupported_claims": {"type": "array", "items": {"type": "object"}},
-            "entailment_mismatches": {
-                "type": "array",
-                "items": {"type": "object"},
-            },
-        },
-        "additionalProperties": False,
-    }
-
-
-def _citation_fixture(run_id: UUID) -> dict:
-    return {
-        "schema_version": "synthesis-citation-pass-v1",
-        "run_id": str(run_id),
-        "evidence_packet_revision": 3,
-        "draft_revision": 1,
-        "pass_status": "passed",
-        "validation_results": [
-            {
-                "section_id": "section-1",
-                "claim_id": "claim-1",
-                "passage_ids": ["passage-1", "passage-2"],
-                "status": "valid",
-                "issue": "",
-            }
-        ],
-        "invented_citations": [],
-        "unsupported_claims": [],
-        "entailment_mismatches": [],
-    }
 
 
 def test_json_decode_length_retry_expands_output_budget(monkeypatch):
@@ -314,94 +229,6 @@ def test_claim_binding_forces_length_expansion(monkeypatch):
     assert captured["expand_output_on_length"] is True
 
 
-def test_citation_model_supplies_verdicts_but_persisted_artifact_has_exact_ids(
-    monkeypatch,
-):
-    service = _SemanticRecorder()
-    run_id = uuid4()
-    fixture = _citation_fixture(run_id)
-    full_schema = _citation_schema()
-    observed_model_schema = {}
-
-    def fake_call(**kwargs):
-        observed_model_schema.update(kwargs["schema"])
-        persistence = kwargs["semantic_persistence"]
-        context = kwargs["semantic_context"]
-        call_id = persistence.start_model_call(
-            context,
-            provider="local",
-            requested_model="chat",
-            model_revision="",
-            endpoint_alias="local",
-            prompt_version="citation-v1",
-            prompt_hash="hash",
-            schema=kwargs["schema"],
-            input_token_estimate=10,
-        )
-        verdict = {"validation_results": [{"status": "valid", "issue": ""}]}
-        kwargs["post_validate"](verdict)
-        artifact_ids = persistence.finish_model_call(
-            context,
-            call_id,
-            status="complete",
-            provenance={"provider": "local"},
-            attempts=[],
-            artifacts=[
-                {
-                    "attempt": 1,
-                    "payload": verdict,
-                    "validation_errors": [],
-                }
-            ],
-        )
-        return StructuredResult(
-            verdict,
-            {"provider": "local"},
-            (),
-            semantic_call_id=call_id,
-            artifact_ids=artifact_ids,
-        )
-
-    monkeypatch.setattr(authorized_semantic.model_gateway, "call_structured", fake_call)
-    result = call_authorized_structured(
-        semantic_service=service,
-        semantic_context={
-            "run_id": str(run_id),
-            "run_revision": 7,
-            "stage": "citation_pass",
-            "schema_name": "synthesis-citation-pass-v1",
-            "schema_version": 1,
-            "idempotency_key": "citation-test",
-        },
-        deterministic_fixture=fixture,
-        actor_identifier="test",
-        provider="local",
-        model="chat",
-        schema=full_schema,
-        system_prompt="validate citations",
-        user_prompt="draft references",
-        prompt_version="citation-v1",
-    )
-
-    assert result.error == ""
-    assert result.value == fixture
-    assert result.provenance["citation_identity_binding"] == "deterministic"
-    verdict_item = observed_model_schema["properties"]["validation_results"]["items"]
-    assert set(verdict_item["properties"]) == {"status", "issue"}
-    assert service.finished_status == "complete"
-    assert service.finished_provenance is not None
-    assert service.finished_provenance["citation_identity_binding"] == "deterministic"
-    assert service.finished_artifacts is not None
-    persisted = service.finished_artifacts[-1]["payload"]
-    assert persisted == fixture
-    assert persisted["validation_results"][0]["section_id"] == "section-1"
-    assert persisted["validation_results"][0]["claim_id"] == "claim-1"
-    assert persisted["validation_results"][0]["passage_ids"] == [
-        "passage-1",
-        "passage-2",
-    ]
-
-
 class _PreparedProvenance:
     def completion_fields(self):
         return {
@@ -438,32 +265,6 @@ def _guard_with_captured_commit():
 
     service.commit_terminal_decision = MethodType(commit, service)
     return service, captured
-
-
-def test_local_model_objections_reach_the_caller(monkeypatch):
-    run_id = uuid4()
-    objection = {"status": "entailment_mismatch", "issue": "Invented date."}
-    monkeypatch.setattr(
-        model_gateway,
-        "call_structured",
-        lambda **_kwargs: StructuredResult({"validation_results": [objection]}, {}, ()),
-    )
-
-    result = call_authorized_structured(
-        semantic_service=_SemanticRecorder(),
-        semantic_context={"run_id": str(run_id), "stage": "citation_pass"},
-        deterministic_fixture=_citation_fixture(run_id),
-        actor_identifier="test",
-        provider="local",
-        schema=_citation_schema(),
-        system_prompt="check",
-        user_prompt="{}",
-    )
-
-    assert result.error is not None
-    assert result.provenance["rejected_citations"] == [
-        {"section_id": "section-1", "claim_id": "claim-1", "issue": "Invented date."}
-    ]
 
 
 def test_terminal_stage_completion_hydrates_authoritative_provenance(monkeypatch):
@@ -552,7 +353,6 @@ def test_orchestrator_propagates_supplier_to_semantic_stages():
     )
 
     assert orchestrator._evidence_preparation.host_artifact_supplier is supplier
-    assert orchestrator._synthesis.host_artifact_supplier is supplier
 
 
 def test_model_gateway_retry_keeps_schema_constraint(monkeypatch):

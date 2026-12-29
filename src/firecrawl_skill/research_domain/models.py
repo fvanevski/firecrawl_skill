@@ -12,7 +12,6 @@ from ._catalog import CANONICAL_MODELS as _CANONICAL_MODELS
 from .acquisition import *  # noqa: F403
 from .assessment import *  # noqa: F403
 from .release import *  # noqa: F403
-from .reporting import *  # noqa: F403
 from .research import *  # noqa: F403
 from .telemetry import *  # noqa: F403
 

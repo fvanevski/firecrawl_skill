@@ -615,12 +615,11 @@ def _diagnostics(
     if run.get("state") == "completed":
         required = (
             "evidence_packets",
-            "semantic_calls",
-            "semantic_artifacts",
-            "synthesis_stages",
+            "research_claims",
+            "claim_evidence_links",
         )
         missing = [name for name in required if completion_counts.get(name, 0) <= 0]
-        domains["synthesis_completion"] = {
+        domains["completion"] = {
             "status": "failure" if missing else "pass",
             "reason_code": (
                 "completed_run_missing_persisted_completion_provenance"
@@ -631,7 +630,7 @@ def _diagnostics(
             "note": "The production completion guard remains the semantic authority.",
         }
     else:
-        domains["synthesis_completion"] = {
+        domains["completion"] = {
             "status": "inconclusive",
             "reason_code": "noncompleted_run_has_no_required_authoritative_completion",
         }

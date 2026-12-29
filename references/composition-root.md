@@ -48,9 +48,7 @@ orchestrator subclass -> build(...) production factory
 | smart-search budget/plan/provenance application behavior | `research_store.smart_search_application` |
 | operator UoW helpers | `research_store.store_runtime`, `research_store.index_admin` reusing the canonical factory |
 
-`handoff_admin.build_handoff` remains distinct because its injectable UoW
-constructor has a different signature; it is not an equivalent composition
-root.
+`handoff.build_handoff` takes the UoW factory as an argument and only reads.
 
 ## Application injection rules
 

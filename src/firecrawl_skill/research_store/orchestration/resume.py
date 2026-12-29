@@ -33,7 +33,7 @@ from ..orchestrator import OrchestratorResult
 from ..read_models import ExtractedAssetRecord
 from ..run_service import RunStateError, StaleRunRevisionError
 from ..smart_result import OperatorActionOrchestratorResult
-from ..stages import ContextKeys, StageOutcome
+from ..stages import ContextKeys
 from ..temporal_coverage import (
     TemporalCoverageUnsatisfied,
     diagnose_temporal_coverage,
@@ -545,33 +545,21 @@ def run_resume(
                 continue
 
             if state == "synthesizing":
-                ctx["evidence_packet_revision"] = state_port.packet_revision(run_id)
-                result = orchestrator._execute_stage(
-                    "synthesis",
+                # The checked claims are the result; there is nothing left to write.
+                packet_revision = state_port.packet_revision(run_id)
+                orchestrator.run_service.transition(
                     run_id,
-                    revision,
-                    coverage_revision,
-                    state,
-                    ctx,
+                    "validating",
+                    expected_revision=revision,
+                    idempotency_key=(
+                        f"stage:host_handoff_ready:{run_id}:{packet_revision}"
+                    ),
+                    actor_type="orchestrator",
+                    actor_identifier="ResumableResearchOrchestrator",
+                    triggering_event="run.validating",
+                    reason="checked evidence is ready to hand over",
                 )
-                if result.error:
-                    return orchestrator._failed_result(run_id, result.error)
                 state, revision = orchestrator._refresh(run_id)
-                if result.outcome == StageOutcome.DEGRADED:
-                    # One public continuation owns one bounded synthesis
-                    # attempt.  Return control to the typed controller instead
-                    # of immediately retrying the same failed stage inside this
-                    # invocation; the next explicit ``fresearch continue`` may
-                    # consume the next durable attempt generation.
-                    counts = state_port.counts(run_id)
-                    return OrchestratorResult(
-                        run_id=run_id,
-                        final_state=state,
-                        outcome="resumable",
-                        coverage_revision=coverage_revision,
-                        wave_count=counts.waves,
-                        successful_urls=counts.assets,
-                    )
                 checkpoint = orchestrator._checkpoint(run_id, ctx, state)
                 if checkpoint:
                     return checkpoint

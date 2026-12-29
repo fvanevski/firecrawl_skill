@@ -325,7 +325,6 @@ def test_candidate_budget_soft_gate_uses_public_action_and_same_run_resume(
     assert result.lifecycle_state == "completed"
     assert result.result_ready is True
     assert result.handoff_ready is True
-    assert result.delivery_mode == "host_handoff"
     assert provider_calls == []
     resolved = workflow.action(directive.action_id)
     assert resolved["status"] == "resolved"
@@ -350,7 +349,6 @@ def test_autonomous_acquisition_reaches_terminal_host_handoff_without_outer_chor
     assert response.lifecycle_state == "completed"
     assert response.result_ready is True
     assert response.handoff_ready is True
-    assert response.delivery_mode == "host_handoff"
     assert response.handoff is not None
     assert adapter.calls
     assert len(adapter.calls) <= 10
@@ -488,7 +486,6 @@ def test_curated_mode_uses_one_selection_then_controller_completes_handoff(
     assert result.lifecycle_state == "completed"
     assert result.result_ready is True
     assert result.handoff_ready is True
-    assert result.delivery_mode == "host_handoff"
     assert provider_calls == []
     resolved = workflow.action(directive.action_id)
     assert resolved["status"] == "resolved"

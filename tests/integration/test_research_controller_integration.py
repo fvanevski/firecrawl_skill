@@ -376,7 +376,6 @@ def test_semantic_scope_change_uses_fork_and_preserves_parent_authority(
     first = workflow.run(
         parent_objective,
         execution_mode="deterministic_debug",
-        delivery_mode="host_handoff",
     )
     assert first.disposition == DISPOSITION_OPERATOR
     assert first.action_id is not None
@@ -424,7 +423,6 @@ def test_semantic_scope_change_uses_fork_and_preserves_parent_authority(
     assert lineage["parent_run_id"] == parent_after.id
     assert lineage["operator_action_id"] is not None
     assert len(policy_events) == 1
-    assert policy_events[0]["payload"]["delivery_mode"] == "host_handoff"
     assert workflow.action(first.action_id)["resolution"]["payload"] == {
         "decision": "forked",
         "child_run_id": child_result.run_id,
@@ -468,7 +466,6 @@ def test_semantic_fork_parent_continue_recovers_running_planning_invocation(
     first = workflow.run(
         parent_objective,
         execution_mode="deterministic_debug",
-        delivery_mode="host_handoff",
     )
     assert first.disposition == DISPOSITION_OPERATOR
     assert first.action_id is not None
@@ -520,7 +517,6 @@ def test_semantic_fork_resolution_race_reuses_committed_authority(
     first = workflow.run(
         parent_objective,
         execution_mode="deterministic_debug",
-        delivery_mode="host_handoff",
     )
     assert first.disposition == DISPOSITION_OPERATOR
     assert first.action_id is not None
@@ -599,7 +595,6 @@ def test_semantic_fork_rejects_conflicting_failed_invocation_provenance(
     first = workflow.run(
         parent_objective,
         execution_mode="deterministic_debug",
-        delivery_mode="host_handoff",
     )
     assert first.disposition == DISPOSITION_OPERATOR
     assert first.action_id is not None

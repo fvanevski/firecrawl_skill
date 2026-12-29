@@ -29,7 +29,6 @@ from firecrawl_skill.research_store.postgres_semantic_state import (
     PostgresModelEndpointRepository,
     PostgresSemanticCacheRepository,
     PostgresSemanticCallRepository,
-    PostgresSynthesisStageRepository,
 )
 from firecrawl_skill.research_store.retrieval.postgres import (
     PostgresRetrievalRepository,
@@ -67,7 +66,6 @@ FINAL_ROLES = {
     "semantic_calls": ("record_semantic_call", PostgresSemanticCallRepository),
     "semantic_cache": ("get_cache_entry_by_key", PostgresSemanticCacheRepository),
     "model_endpoints": ("upsert_health", PostgresModelEndpointRepository),
-    "synthesis_stages": ("get_synthesis_stage", PostgresSynthesisStageRepository),
 }
 
 

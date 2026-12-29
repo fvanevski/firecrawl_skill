@@ -34,7 +34,7 @@ The controller owns lifecycle progression. The outer agent does not select or fo
 
 ### Typed continuation/result authority
 
-`workflow-directive-v2` and `research-result-v3` are machine contracts. Free-text diagnostics are explanatory only.
+`workflow-directive-v2` and `research-result-v4` are machine contracts. Free-text diagnostics are explanatory only.
 
 - `continue_automatic` → continue the same `fr_<uuid>` with `fresearch continue`. With `action_kind` `wait`, another process is already working on the run; check `fresearch status` later.
 - `operator_action_required` → inspect/resolve the returned `oa_<uuid>` human action.
@@ -77,7 +77,7 @@ validating → completed | partial | failed
 
 `cancelled` is available from nonterminal states through explicit cancellation. `completed`, `partial`, `failed`, and `cancelled` are terminal.
 
-The state name `synthesizing` is an internal lifecycle boundary, not proof that prose generation occurred. In default `host_handoff` delivery, a validated EvidencePacket crosses that boundary without redundant full-prose model synthesis and proceeds to validation/completion under host-handoff provenance. Explicit `self_synthesized` delivery retains the full internal synthesis path.
+The state name `synthesizing` dates from when the skill wrote reports. A run passes through it once its evidence is checked, and nothing is written there.
 
 ## Retained-first progression
 
@@ -121,11 +121,9 @@ Normal terminal delivery uses:
 scripts/fresearch result 'fr_<uuid>'
 ```
 
-Default `host_handoff` completion is bound to exact sealed source membership, the exact validated EvidencePacket revision/hash, persisted claim/evidence links, coverage authority, and a deterministic handoff-authority digest. It does not fabricate placeholder synthesis artifacts merely to satisfy the older full-report path.
+Completion is bound to the exact sealed source membership, the exact EvidencePacket revision and hash, the persisted claim/evidence links and the coverage snapshot. A partial run has the same handoff, with what is missing.
 
-Explicit `self_synthesized` mode retains the pre-existing semantic draft/citation/validation provenance chain. Delivery mode does not relax coverage, temporal, membership, evidence, or terminal-decision gates.
-
-The public `research-handoff-v1` surface sanitizes application-generated internal identities. It exposes the public run ID, semantic objective/spec authority, bounded citation-ready aliases, coverage/temporal qualification, limitations, unresolved-item summaries, and exact evidence-delivery hashes needed to bind the handoff.
+The public `research-handoff-v2` surface sanitizes application-generated internal identities. It exposes the public run ID, semantic objective/spec authority, bounded citation-ready aliases, coverage/temporal qualification, limitations, unresolved-item summaries, and exact evidence-delivery hashes needed to bind the handoff.
 
 ## RTK argv contract
 

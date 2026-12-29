@@ -40,35 +40,22 @@ def _run_python(source: str, *, cwd: Path = ROOT) -> subprocess.CompletedProcess
 
 
 def _build_wheel(wheel_dir: Path) -> subprocess.CompletedProcess[str]:
+    # A build in the checkout would pick up deleted modules from an old build/lib.
+    clean = wheel_dir / "checkout"
+    for part in ("src", "references"):
+        shutil.copytree(
+            ROOT / part, clean / part, ignore=shutil.ignore_patterns("__pycache__")
+        )
+    shutil.copy(ROOT / "pyproject.toml", clean)
     uv = shutil.which("uv")
     if uv is not None:
-        command = [
-            uv,
-            "build",
-            "--wheel",
-            "--out-dir",
-            str(wheel_dir),
-            "--python",
-            sys.executable,
-            str(ROOT),
-        ]
+        command = [uv, "build", "--wheel", "--out-dir", str(wheel_dir)]
+        command += ["--python", sys.executable, str(clean)]
     else:
-        command = [
-            sys.executable,
-            "-m",
-            "pip",
-            "wheel",
-            "--no-deps",
-            "--wheel-dir",
-            str(wheel_dir),
-            str(ROOT),
-        ]
+        command = [sys.executable, "-m", "pip", "wheel", "--no-deps"]
+        command += ["--wheel-dir", str(wheel_dir), str(clean)]
     return subprocess.run(
-        command,
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
+        command, cwd=clean, check=False, capture_output=True, text=True
     )
 
 
@@ -108,7 +95,6 @@ def test_wheel_contains_only_canonical_runtime_modules(tmp_path: Path) -> None:
         "firecrawl_skill/research_store/postgres.py",
         "firecrawl_skill/research_store/production_topology.py",
         "firecrawl_skill/research_store/acquisition/__init__.py",
-        "firecrawl_skill/research_store/reporting/__init__.py",
         "firecrawl_skill/research_store/retrieval/__init__.py",
         "firecrawl_skill/research_store/retrieval/projection/indexing.py",
         "firecrawl_skill/research_store/alembic/versions/0044_terminal_provenance_guard.py",
@@ -205,22 +191,7 @@ _REQUIRED_RETRIEVAL_FILES = {
 def test_retrieval_projection_packages_build_and_import_in_isolation(
     tmp_path: Path,
 ) -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "wheel",
-            "--no-deps",
-            "--wheel-dir",
-            str(tmp_path),
-            str(ROOT),
-        ],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = _build_wheel(tmp_path)
     assert result.returncode == 0, result.stderr
 
     wheels = list(tmp_path.glob("firecrawl_skill-1.0.0-*.whl"))
@@ -323,32 +294,13 @@ _REQUIRED_FILES = {
     "firecrawl_skill/research_store/assessment/grouping.py",
     "firecrawl_skill/research_store/assessment/quality.py",
     "firecrawl_skill/research_store/assessment/validation.py",
-    "firecrawl_skill/research_store/reporting/__init__.py",
-    "firecrawl_skill/research_store/reporting/artifacts.py",
-    "firecrawl_skill/research_store/reporting/construction.py",
-    "firecrawl_skill/research_store/reporting/validation.py",
 }
 
 
-def test_assessment_reporting_packages_build_and_import_in_isolation(
+def test_assessment_package_builds_and_imports_in_isolation(
     tmp_path: Path,
 ) -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "wheel",
-            "--no-deps",
-            "--wheel-dir",
-            str(tmp_path),
-            str(ROOT),
-        ],
-        cwd=ROOT,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    result = _build_wheel(tmp_path)
     assert result.returncode == 0, result.stderr
 
     wheels = list(tmp_path.glob("firecrawl_skill-1.0.0-*.whl"))
@@ -399,15 +351,6 @@ def test_assessment_reporting_packages_build_and_import_in_isolation(
                 packet_validation = importlib.import_module(
                     "firecrawl_skill.research_store.assessment.validation"
                 )
-                construction = importlib.import_module(
-                    "firecrawl_skill.research_store.reporting.construction"
-                )
-                report_validation = importlib.import_module(
-                    "firecrawl_skill.research_store.reporting.validation"
-                )
-                artifacts = importlib.import_module(
-                    "firecrawl_skill.research_store.reporting.artifacts"
-                )
 
                 assert claims.ClaimManifestService.__module__ == (
                     "firecrawl_skill.research_store.assessment.claims"
@@ -430,9 +373,6 @@ def test_assessment_reporting_packages_build_and_import_in_isolation(
                 assert audit_packet.compute_audit_packet_hash_from_db.__module__ == (
                     "firecrawl_skill.research_store.assessment.audit_packet"
                 )
-                assert artifacts.ReportArtifactService.__module__ == (
-                    "firecrawl_skill.research_store.reporting.artifacts"
-                )
                 assert evidence.EvidenceService.__module__ == (
                     "firecrawl_skill.research_store.assessment.evidence"
                 )
@@ -441,12 +381,6 @@ def test_assessment_reporting_packages_build_and_import_in_isolation(
                 )
                 assert packet_validation.EvidencePacketValidator.__module__ == (
                     "firecrawl_skill.research_store.assessment.validation"
-                )
-                assert construction.LocalSynthesisService.__module__ == (
-                    "firecrawl_skill.research_store.reporting.construction"
-                )
-                assert report_validation.ReportValidator.__module__ == (
-                    "firecrawl_skill.research_store.reporting.validation"
                 )
 
                 for obsolete in (
@@ -459,6 +393,7 @@ def test_assessment_reporting_packages_build_and_import_in_isolation(
                     "firecrawl_skill.research_store.evidence",
                     "firecrawl_skill.research_store.claim_binding_service",
                     "firecrawl_skill.research_store.packet_validator",
+                    "firecrawl_skill.research_store.reporting",
                     "firecrawl_skill.research_store.report_service",
                     "firecrawl_skill.research_store.report_validator",
                     "firecrawl_skill.research_store.report_artifact_service",

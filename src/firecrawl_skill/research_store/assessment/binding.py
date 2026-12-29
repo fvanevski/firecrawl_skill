@@ -41,8 +41,6 @@ class ClaimBindingService:
         provider: str = "local",
         required_passage_ids_by_claim: dict[str, list[str]] | None = None,
         idempotency_key: str | None = None,
-        synthesis_attempt: int | None = None,
-        synthesis_packet_revision: int | None = None,
     ) -> int:
         packet_record = self.evidence.export_packet(run_id, packet_revision)
         if not packet_record:
@@ -133,16 +131,6 @@ class ClaimBindingService:
             ),
             "input_artifact_ids": [f"packet-{run_id}-r{packet_revision}"],
         }
-        if (synthesis_attempt is None) != (synthesis_packet_revision is None):
-            raise ValueError("synthesis binding claim is incomplete")
-        if synthesis_attempt is not None and synthesis_packet_revision is not None:
-            context.update(
-                {
-                    "synthesis_stage_name": "binding",
-                    "synthesis_attempt": synthesis_attempt,
-                    "synthesis_packet_revision": synthesis_packet_revision,
-                }
-            )
         with self.semantic.uow_factory() as uow:
             status = uow.runs.get_run_status(run_id=run_id)
             context["run_revision"] = status["lifecycle_revision"]
@@ -305,6 +293,7 @@ class ClaimBindingService:
 
         new_bindings = []
         updated_claims_map: dict[str, str] = {}
+        uncertainties: dict[str, list[str]] = {}
         for evaluation in evaluations:
             claim_id_value = evaluation.get("claim_id")
             semantic_status = evaluation.get("semantic_status")
@@ -321,6 +310,11 @@ class ClaimBindingService:
                     f"invalid semantic_status '{semantic_status}' for claim {claim_id_value}"
                 )
             updated_claims_map[claim_id_value] = semantic_status
+            uncertainties[claim_id_value] = [
+                text
+                for binding in evaluation.get("bindings", [])
+                if (text := str(binding.get("uncertainty") or "").strip())
+            ]
             for binding in evaluation.get("bindings", []):
                 passage_ids = binding.get("passage_ids", [])
                 if not passage_ids:
@@ -345,6 +339,7 @@ class ClaimBindingService:
             claim_id = claim["claim_id"]
             if claim_id in updated_claims_map:
                 claim["semantic_status"] = updated_claims_map[claim_id]
+                claim["uncertainty"] = "; ".join(dict.fromkeys(uncertainties[claim_id]))
         packet_dict["claim_evidence_bindings"].extend(new_bindings)
         new_packet = load_model(packet_dict)
         return self.evidence.persist_packet(new_packet)

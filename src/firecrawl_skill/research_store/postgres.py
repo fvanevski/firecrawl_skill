@@ -164,7 +164,6 @@ class PostgresUnitOfWork:
     semantic_calls: PostgresRepositoryView
     semantic_cache: PostgresRepositoryView
     model_endpoints: PostgresRepositoryView
-    synthesis_stages: PostgresRepositoryView
     _repository_context: PostgresRepositoryContext
 
     # Explicit, published direct-UoW compatibility APIs only. These annotations

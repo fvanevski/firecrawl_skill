@@ -14,7 +14,7 @@ Authoritative implementation guide for agents modifying the Firecrawl Research S
 6. [State machine](#6-state-machine)
 7. [Extraction and derivations](#7-extraction-and-derivations)
 8. [Retrieval and evidence](#8-retrieval-and-evidence)
-9. [Report synthesis and validation](#9-report-synthesis-and-validation)
+9. [The result](#9-the-result)
 10. [Cache behavior](#10-cache-behavior)
 11. [Embedding microbatching](#11-embedding-microbatching)
 12. [Resource governance](#12-resource-governance)
@@ -164,13 +164,9 @@ History and retained provider replay use `finspect`. Candidate selection uses st
 
 Evidence packets are the exclusive report evidence input. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
 
-## 9. Final delivery, synthesis, and validation
+## 9. The result
 
-Default `host_handoff` delivery crosses the internal synthesis lifecycle boundary without generating redundant full-prose draft/citation artifacts. Terminal completion instead binds the exact sealed membership and validated EvidencePacket to deterministic host-handoff provenance, and the public result exposes a bounded citation-ready handoff.
-
-Explicit `self_synthesized` delivery retains the autonomous outline/binding/draft/citation/validation pipeline. Those semantic stages remain independently retryable; stale packet revision, invented citations, or missing bindings fail closed.
-
-Neither delivery mode relaxes coverage, temporal qualification, evidence membership, or terminal completion authority.
+The skill returns checked claims with their sources and does not write reports. `handoff.build_handoff` is the only builder: it reads the evidence packet and its coverage snapshot, and gives every completed or partial run the claims found and the items still open. `completion_provenance` proves what a completed run rests on. See `authoritative-workflows.md` and `completion-provenance.md`.
 
 ## 10. Cache behavior
 

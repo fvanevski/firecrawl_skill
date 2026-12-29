@@ -423,47 +423,6 @@ def parser():
     packet_export.add_argument("--max-passages", type=int, default=20)
     packet_export.add_argument("--max-claims", type=int, default=10)
 
-    handoff = sub.add_parser(
-        "handoff",
-        help="Produce a bounded host-agent handoff payload (issue #62)",
-    )
-    handoff.add_argument("run_id", help="Research run UUID")
-    handoff.add_argument(
-        "--output",
-        default="-",
-        help="Output file (default: stdout)",
-    )
-    handoff.add_argument(
-        "--max-passages",
-        type=int,
-        default=128,
-        help="Max passages in citation-ready output (default: 128)",
-    )
-    handoff.add_argument(
-        "--max-claims",
-        type=int,
-        default=64,
-        help="Max claims in citation-ready output (default: 64)",
-    )
-    handoff.add_argument(
-        "--token-limit-max-input",
-        type=int,
-        default=None,
-        help="Override max_input_tokens cap",
-    )
-    handoff.add_argument(
-        "--token-limit-max-output",
-        type=int,
-        default=None,
-        help="Override max_output_tokens cap",
-    )
-    handoff.add_argument(
-        "--token-limit-max-retrieval",
-        type=int,
-        default=None,
-        help="Override max_retrieval_candidates cap",
-    )
-
     claim = sub.add_parser("claim-manifest")
     claim_sub = claim.add_subparsers(dest="claim_command", required=True)
     claim_import = claim_sub.add_parser("import")

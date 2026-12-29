@@ -73,7 +73,7 @@ The audited 1,376-member scenario is covered at both layers: the exact census re
 - `indexing`: uses the exact PostgreSQL census. Work the worker will still finish is inconclusive (`index_work_pending`); dead, missing or inconsistent work is a failure. For an old run with an index checkpoint, any non-complete class is a failure. Unavailable exact census is inconclusive.
 - `terminal_decision`: fails when the persisted terminal census contains non-complete index work; passes for a locked run without a checkpoint, because it did not wait for the index; absent/unstructured historical census is inconclusive.
 - `search_provenance`: persisted `historical_unresolved` or `unresolved_compatibility` responses are reported as inconclusive rather than reconstructed.
-- `synthesis_completion`: a `completed` run must at minimum expose persisted evidence packets, semantic calls/artifacts, and synthesis stages. Missing persisted provenance is a failure. Presence is diagnostic evidence only; the production completion guard remains authoritative for semantic validity, current packet binding, hashes, claim/evidence coverage, and external/provisional rejection.
+- `completion`: a `completed` run must have persisted evidence packets, claims and claim/evidence links. A missing one is a failure. Presence is diagnostic evidence only; the production completion guard decides whether they are valid.
 
 A failure outranks inconclusive; inconclusive outranks pass. The export itself never mutates lifecycle state or satisfies a completion gate.
 

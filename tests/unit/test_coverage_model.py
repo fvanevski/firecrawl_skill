@@ -25,6 +25,7 @@ from firecrawl_skill.research_store.assessment.coverage import (
     CoverageService,
     CoverageSnapshot,
     UnknownCoverageItemError,
+    summarize_coverage,
 )
 
 # ---------------------------------------------------------------------------
@@ -1216,79 +1217,31 @@ class TestInvalidInput:
             service.create_items_from_spec(cast(UUID, None), spec)
 
 
-class TestCoverageSummary:
-    """Test the coverage_summary() convenience API."""
-
-    def test_summary_after_initialization(self):
-        _repo, service = coverage_fixture()
-        run_id = uuid4()
-        spec = {
-            "questions": [
-                {"question_id": uuid4(), "text": "Q1"},
-                {"question_id": uuid4(), "text": "Q2"},
-            ],
-            "claims_to_validate": [{"claim_id": uuid4(), "statement": "C1"}],
-        }
-        service.create_items_from_spec(run_id, spec)
-        summary = service.coverage_summary(run_id)
-        assert summary["total_items"] == 3
-        assert summary["type_counts"]["question"] == 2
-        assert summary["type_counts"]["claim"] == 1
-        # Memory repo projection: all-unassessed → "insufficient"
-        assert summary["overall_status"] == "insufficient"
-        assert summary["status_counts"]["unassessed"] == 3
-
-    def test_summary_after_status_changes(self):
-        repo, service = coverage_fixture()
-        run_id = uuid4()
-        spec = {
-            "questions": [
-                {"question_id": uuid4(), "text": "Q1"},
-                {"question_id": uuid4(), "text": "Q2"},
-            ],
-        }
-        service.create_items_from_spec(run_id, spec)
-        item_id = next(iter(repo.items.keys()))
-        service.apply_event(
-            run_id,
-            "item_status_changed",
-            item_id=UUID(item_id),
-            new_status="supported",
-            idempotency_key="evt:1",
-        )
-        summary = service.coverage_summary(run_id)
-        assert summary["status_counts"]["unassessed"] == 1
-        assert summary["status_counts"]["supported"] == 1
-        # Memory repo only counts "satisfied"/"waived" as resolved,
-        # so "supported" does not make the run "partial".
-        assert summary["overall_status"] == "insufficient"
-
-    def test_summary_empty_run(self):
-        """A run with no items returns zero counts."""
-        _repo, service = coverage_fixture()
-        run_id = uuid4()
-        summary = service.coverage_summary(run_id)
-        assert summary["total_items"] == 0
-        assert summary["overall_status"] == "unassessed"
-        assert summary["status_counts"] == {}
-        assert summary["type_counts"] == {}
-
-    def test_summary_contains_schema_version(self):
-        _repo, service = coverage_fixture()
-        run_id = uuid4()
-        service.create_items_from_spec(
-            run_id,
-            {"questions": [{"question_id": uuid4(), "text": "Q1"}]},
-        )
-        summary = service.coverage_summary(run_id)
-        assert summary["schema_version"] == "coverage-ledger-v1"
-        assert summary["run_id"] == str(run_id)
-        assert summary["coverage_revision"] >= 1
-
-
 # ---------------------------------------------------------------------------
 # Issue #25 — Workflow observation events (FR-012, FR-013)
 # ---------------------------------------------------------------------------
+
+
+def test_coverage_summary_counts_items_by_status_and_type() -> None:
+    items = [
+        {"status": "satisfied", "item_type": "question"},
+        {"status": "unassessed", "item_type": "question"},
+        {"status": "unassessed", "item_type": "claim"},
+    ]
+    ledger = {
+        "schema_version": "coverage-ledger-v1",
+        "revision": 4,
+        "overall_status": "partial",
+        "items": items,
+    }
+    assert summarize_coverage(ledger) == {
+        "schema_version": "coverage-ledger-v1",
+        "coverage_revision": 4,
+        "total_items": 3,
+        "status_counts": {"satisfied": 1, "unassessed": 2},
+        "type_counts": {"claim": 1, "question": 2},
+        "overall_status": "partial",
+    }
 
 
 class TestCandidateIdentified:
