@@ -466,7 +466,7 @@ class ResearchWorkflowController:
         status = self.run_service.status(external_id=external_id)
         ready = self._handoff_ready(status)
         if status.state in TERMINAL_STATES:
-            if status.state == "completed" and not ready:
+            if status.state in {"completed", "partial"} and not ready:
                 return self._directive(
                     status,
                     DISPOSITION_BLOCKED,
@@ -474,7 +474,7 @@ class ResearchWorkflowController:
                     handoff_ready=False,
                     diagnostics=[
                         status.error,
-                        "completed lifecycle has no verifiable canonical handoff",
+                        "the run has no verifiable canonical handoff",
                     ],
                 )
             return self._directive(
@@ -583,17 +583,11 @@ class ResearchWorkflowController:
                 ValueError,
             ) as exc:
                 message = f"authoritative handoff unavailable: {bounded_text(exc)}"
-                if status.state == "completed" or isinstance(
-                    exc, CompletionProvenanceError
-                ):
-                    # A completed lifecycle cannot be presented as a usable final
-                    # result when its canonical handoff no longer verifies. Keep
-                    # the persisted lifecycle fact visible, but fail the delivery
-                    # contract closed instead of silently downgrading authority.
-                    delivery_blocked = True
-                    diagnostics.append(message)
-                else:
-                    limitations.append(message)
+                # An ended lifecycle cannot be presented as a usable result when its
+                # stored evidence no longer verifies. Keep the state visible, but
+                # deliver nothing.
+                delivery_blocked = True
+                diagnostics.append(message)
         handoff_ready = handoff is not None
         return ResearchResult(
             schema_version=RESULT_SCHEMA_VERSION,

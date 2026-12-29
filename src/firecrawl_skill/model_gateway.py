@@ -16,11 +16,7 @@ from urllib.parse import quote, unquote
 from urllib.request import Request, urlopen
 
 from .outage import report_outage
-
-from firecrawl_skill.research_store.semantic_service import (
-    redact_sensitive,
-    validate_structured_payload,
-)
+from .redaction import redact_sensitive
 
 DEFAULT_LOCAL_URL = "http://192.168.4.115:8002/v1"
 MAX_RAW_EXCERPT = 4096
@@ -33,25 +29,38 @@ def estimate_tokens(value) -> int:
     return max(1, (len(text.encode("utf-8")) + 3) // 4)
 
 
-_OWN_SECRET = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD)$")
+_OWN_SECRET = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
 
 
-def _without_own_secrets(value):
-    """Remove the credentials this process was given, wherever they appear."""
-    text = str(value or "")
+def _own_secrets() -> list[str]:
+    """Return the credentials this process was given, in every form text may have."""
+    plain = set()
     for name, setting in os.environ.items():
-        secrets = [setting] if _OWN_SECRET.search(name) else []
-        if "://" in setting and "@" in setting:
-            password = setting.split("://", 1)[1].rsplit("@", 1)[0].partition(":")[2]
-            secrets += [password, unquote(password)]
-        for secret in secrets:
-            if len(secret) >= 8:  # A shorter one may be an ordinary word.
-                text = text.replace(secret, "[REDACTED]")
-    return text
+        if _OWN_SECRET.search(name):
+            plain.add(setting)
+        if "://" in setting:
+            address = setting.split("://", 1)[1]
+            if "@" in address:
+                password = address.rsplit("@", 1)[0].partition(":")[2]
+                plain |= {password, unquote(password)}
+            for parameter in address.partition("?")[2].split("&"):
+                key, _, secret = parameter.partition("=")
+                if _OWN_SECRET.search(key):
+                    plain |= {secret, unquote(secret)}
+    forms = {secret for secret in plain if len(secret) >= 8}  # Else maybe a word.
+    # Page text is JSON inside the prompt, and may have been JSON before.
+    for _ in range(2):
+        for ascii_only in (True, False):
+            forms |= {json.dumps(form, ensure_ascii=ascii_only)[1:-1] for form in forms}
+    return sorted(forms, key=len, reverse=True)
 
 
 def _redact(value):
-    return redact_sensitive(str(value or ""))
+    """Remove credentials. All text that is sent or stored goes through here once."""
+    text = str(value or "")
+    for secret in _own_secrets():
+        text = text.replace(secret, "[REDACTED]")
+    return redact_sensitive(text)
 
 
 def _json_content(raw):
@@ -92,6 +101,9 @@ def _gemini_content(raw):
 
 def schema_errors(value, schema, path="$"):
     """Compatibility wrapper around the shared deterministic validator."""
+    # The store imports this module, so it can only be imported once that is done.
+    from .research_store.semantic_service import validate_structured_payload
+
     return validate_structured_payload(value, schema, path)
 
 
@@ -236,8 +248,8 @@ def call_structured(
     enable_thinking=False,
     post_validate=None,
 ):
-    system_prompt = _redact(_without_own_secrets(system_prompt))
-    user_prompt = _redact(_without_own_secrets(user_prompt))
+    system_prompt = _redact(system_prompt)
+    user_prompt = _redact(user_prompt)
     config = provider_config(provider, model)
     context = semantic_context or {}
     system_prompt_hash = hashlib.sha256(system_prompt.encode()).hexdigest()
@@ -338,6 +350,7 @@ def call_structured(
                         "required array items, do not repeat identifiers, and "
                         "omit explanatory prose outside schema fields."
                     )
+                repair = _redact(repair)
             payload = {
                 "model": config["model"],
                 "temperature": 0,

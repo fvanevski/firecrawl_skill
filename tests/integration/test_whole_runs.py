@@ -74,6 +74,7 @@ class World:
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
         self.nonsense: set[str] = set()
+        self.refusals: list[tuple[int, str]] = []
         self.hanging: set[str] = set()
         self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
         self.failing_search = ""
@@ -333,6 +334,12 @@ def _serve(world: World) -> ThreadingHTTPServer:
                     vector = [1.0, 0.0, 0.0, 0.0]
                     self._reply({"data": [{"embedding": vector}] * count})
                 else:
+                    if world.refusals:
+                        code, said = world.refusals.pop(0)
+                        system, user = (item["content"] for item in body["messages"])
+                        world.prompts.append((system, user))
+                        self._reply({"error": said}, code)
+                        return
                     content = json.dumps(world.model(body))
                     message = {"content": content}
                     self._reply(
@@ -1137,6 +1144,7 @@ def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
         "connect ETIMEDOUT 192.0.2.1:3002",
         "Request failed with status code 502",
         "Request failed with status code 401",
+        "Request failed with status code 429",
     ],
 )
 def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
@@ -1181,7 +1189,8 @@ def test_a_result_says_when_no_page_could_be_read(lab: Any) -> None:
     result = lab(world).run("run", QUESTION)
     assert result["disposition"] == "terminal_partial"
     assert any(
-        "none of the 2 pages" in text for text in result["handoff"]["limitations"]
+        "none of the 2 pages" in text and "page could not be read" in text
+        for text in result["handoff"]["limitations"]
     )
 
 
@@ -1378,6 +1387,9 @@ _NEW_PACKET_CLAIM = (
         ),
         (["DELETE FROM research_specs"], "completion"),
         (["UPDATE chunks SET text='Port 1 is used.'"], "stored_pages"),
+        (["DELETE FROM chunks"], "stored_pages"),
+        (["DELETE FROM documents"], "stored_pages"),
+        (["DELETE FROM asset_snapshots"], "stored_pages"),
         ([], "stored_pages"),
     ],
     ids=[
@@ -1390,6 +1402,9 @@ _NEW_PACKET_CLAIM = (
         "question",
         "no question",
         "page text",
+        "no page text",
+        "no document",
+        "no snapshot",
         "page",
     ],
 )
@@ -1426,6 +1441,7 @@ def test_the_integrity_check_fails_a_damaged_run(
         "UPDATE coverage_snapshots SET ledger=jsonb_set("
         "ledger,'{items,0,status}','\"satisfied\"')",
         "UPDATE run_asset_membership_seals SET membership_sha256=repeat('0',64)",
+        "DELETE FROM coverage_events",
         "UPDATE research_specs SET payload="
         "jsonb_set(payload,'{questions,0,text}','\"Another question?\"')",
     ],
@@ -1439,6 +1455,7 @@ def test_the_integrity_check_fails_a_damaged_run(
         "links",
         "coverage",
         "seal",
+        "coverage events",
         "question",
     ],
 )
@@ -1451,6 +1468,7 @@ def test_the_integrity_check_fails_a_damaged_partial_run(lab: Any, damage: str) 
     assert (code, "completion" in _faults(verdict)) == (1, True), verdict
     result = run.run("result", run_id)
     assert (result.get("handoff"), result["disposition"]) == (None, "blocked")
+    assert run.run("status", run_id)["disposition"] == "blocked"
 
 
 @pytest.mark.parametrize("step", ["claims", "bindings"])
@@ -1498,6 +1516,35 @@ def test_a_curated_finish_without_a_model_names_it(lab: Any) -> None:
     assert _frun(run, *finish)[0] == 0
 
 
+def test_claims_that_were_never_checked_are_not_returned(lab: Any) -> None:
+    run = lab(_half_answered())
+    run.world.stop_at("bindings")
+    run_id = run.kill(run.start("run", BOTH))
+    code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+    assert code == 0, said
+    held = "SELECT payload->'claims'->0->>'semantic_status' FROM evidence_packets"
+    assert run.sql(held) == [("unassessed",)]
+    assert _statements(run.run("result", run_id)) == []
+
+
+def test_a_request_the_model_refuses_is_not_an_outage(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.stop_at("claims")
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    run.world.refusals = [(400, "too long")] * 100
+    run.world.release()
+    result = run.finish(process)
+    assert result.get("action_kind") != "restore_service", result
+
+
+def test_integrity_names_missing_blob_storage(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.run("run", QUESTION)["run_id"]
+    code, said = _frun(run, "integrity", run_id, BLOB_ROOT="/proc/nowhere")
+    assert code == 75 and "blob storage could not be used" in said, said
+
+
 def test_an_ended_run_cannot_be_finished_with_another_outcome(lab: Any) -> None:
     run, run_id = _curated(lab, _half_answered())
     assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
@@ -1535,9 +1582,11 @@ def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
     # Removing secrets twice would change the first; the second is one of ours.
     (page,) = run.world.pages
-    run.world.pages[page] += " Set the cache key: token:v2 here. Ask zebra-lamp-moon."
+    ours = 'zebra"lamp\\moon'
+    run.world.pages[page] += f" Set the cache key: token:v2 here. Ask {ours}."
     run.world.bad_plans = 1
-    run_id = run.run("run", QUESTION, QDRANT_API_KEY="zebra-lamp-moon")["run_id"]
+    run.world.refusals = [(500, f"Invalid API key {ours}, key: token:v3 bad")]
+    run_id = run.run("run", QUESTION, GENERATIVE_API_KEY=ours)["run_id"]
     shown = run.run("prompts", "--run", run_id, script="finspect")["items"]
     sent = [
         (attempt["system_prompt"], attempt["user_prompt"])
@@ -1546,7 +1595,8 @@ def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
     ]
     assert sorted(sent) == sorted(run.world.prompts)
     assert "key: token:[REDACTED] here" in str(sent)
-    assert "Ask [REDACTED]" in str(sent) and "zebra-lamp-moon" not in str(sent)
+    assert "Ask [REDACTED]" in str(sent) and "zebra" not in str(sent)
+    assert "Invalid API key [REDACTED]" in str(sent)
     assert all(call["matches_recorded_hash"] for call in shown)
     assert any(len(call["attempts"]) == 2 for call in shown), "no retry was shown"
     (claims,) = run.run(

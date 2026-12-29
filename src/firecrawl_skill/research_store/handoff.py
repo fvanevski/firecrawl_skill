@@ -58,7 +58,9 @@ def build_handoff(
             else uow.coverage.current_ledger(status.id)
         )
         completion = check_ended_run(uow, status.id)
-        unread = 0 if packet is not None else uow.snapshots.pages_never_read(status.id)
+        unread, reason = (
+            (0, "") if packet is not None else uow.snapshots.pages_never_read(status.id)
+        )
 
     authority: dict[str, Any] = {}
     if record is not None:
@@ -77,7 +79,7 @@ def build_handoff(
     limitations = [str(item) for item in evidence.get("limitations", ())]
     if packet is None:
         limitations.append(
-            f"none of the {unread} pages chosen could be read"
+            f"none of the {unread} pages chosen could be read: {reason}"
             if unread
             else "the run ended before any evidence was checked"
         )
@@ -134,6 +136,11 @@ def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
     ready = bounded_citation_ready_output(
         load_model(packet), max_passages=MAX_PASSAGES, max_claims=MAX_CLAIMS
     )
+    # A run that was stopped early may hold claims that nothing has checked yet.
+    ready["claims"] = [
+        item for item in ready["claims"] if item["semantic_status"] != "unassessed"
+    ]
+    ready["metadata"]["claim_count"] = len(ready["claims"])
     claim_refs = {
         item["claim_id"]: f"claim_{index}"
         for index, item in enumerate(ready["claims"], start=1)

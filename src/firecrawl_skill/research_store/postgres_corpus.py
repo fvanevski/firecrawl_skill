@@ -476,17 +476,19 @@ class PostgresCorpusRepository:
             )
             return {str(row[0]) for row in cur.fetchall()}
 
-    def pages_never_read(self, run_id: UUID) -> int:
-        """Count the pages that were tried, if not one of them could be read."""
+    def pages_never_read(self, run_id: UUID) -> tuple[int, str]:
+        """Count the pages tried and give the last error, if none could be read."""
         with self.__connection.cursor() as cur:
             cur.execute(
-                """SELECT count(DISTINCT candidate_id) FROM extraction_attempts
-                    WHERE run_id=%s
+                """SELECT count(DISTINCT candidate_id),
+                          (array_agg(error_message ORDER BY end_time DESC NULLS LAST)
+                             FILTER (WHERE error_message IS NOT NULL))[1]
+                     FROM extraction_attempts WHERE run_id=%s
                    HAVING NOT bool_or(exit_status='succeeded')""",
                 (run_id,),
             )
             row = cur.fetchone()
-        return int(row[0]) if row else 0
+        return (int(row[0]), str(row[1] or "no reason given")) if row else (0, "")
 
     def resume_assets_for_run(self, run_id) -> list[ExtractedAssetRecord]:
         """Return exact run-owned resume assets, including reused snapshots.

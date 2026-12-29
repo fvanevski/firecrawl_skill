@@ -971,7 +971,7 @@ def build_integrity_report(config: Any, identifier: str) -> dict[str, Any]:
     run_id = UUID(str(export["run"]["id"]))
     service = build_run_service(config)
     domains["stored_pages"] = _stored_pages_domain(
-        service.verify(run_id), _changed_chunks(service, run_id)
+        service.verify(run_id), _damaged_records(service, run_id)
     )
     return {
         "schema_version": "integrity-v2",
@@ -982,35 +982,46 @@ def build_integrity_report(config: Any, identifier: str) -> dict[str, Any]:
     }
 
 
-def _changed_chunks(service: Any, run_id: UUID) -> list[str]:
-    """Return the sealed passages whose text no longer has its stored digest."""
+_SEALED_RECORDS = """
+    WITH member AS (
+      SELECT snapshot_id,unnest(chunk_ids) AS chunk_id
+        FROM run_asset_membership_members WHERE run_id=%s
+    )
+    SELECT DISTINCT 'chunks',member.chunk_id::text,
+           CASE WHEN chunk.id IS NULL THEN 'missing' ELSE 'hash_mismatch' END
+      FROM member LEFT JOIN chunks chunk ON chunk.id=member.chunk_id
+     WHERE chunk.id IS NULL OR chunk.content_sha256
+           <> encode(sha256(convert_to(chunk.text,'UTF8')),'hex')
+    UNION SELECT 'documents',chunk.document_id::text,'missing'
+      FROM member JOIN chunks chunk ON chunk.id=member.chunk_id
+     WHERE NOT EXISTS (SELECT 1 FROM documents WHERE id=chunk.document_id)
+    UNION SELECT 'asset_snapshots',member.snapshot_id::text,'missing'
+      FROM member
+     WHERE NOT EXISTS (SELECT 1 FROM asset_snapshots WHERE id=member.snapshot_id)
+    ORDER BY 1,2"""
+
+
+def _damaged_records(service: Any, run_id: UUID) -> list[dict[str, str]]:
+    """Return the sealed passages and their pages that are gone or changed."""
     with service.uow_factory() as uow, uow.connection.cursor() as cursor:
-        cursor.execute(
-            """SELECT DISTINCT chunk.id::text FROM chunks chunk
-                 JOIN run_asset_membership_members member
-                   ON chunk.id=ANY(member.chunk_ids)
-                WHERE member.run_id=%s AND chunk.content_sha256
-                      <> encode(sha256(convert_to(chunk.text,'UTF8')),'hex')
-                ORDER BY 1""",
-            (run_id,),
-        )
-        return [row[0] for row in cursor.fetchall()]
+        cursor.execute(_SEALED_RECORDS, (run_id,))
+        return [
+            {"source": source, "record_id": record_id, "state": state}
+            for source, record_id, state in cursor.fetchall()
+        ]
 
 
 def _stored_pages_domain(
-    report: Mapping[str, Any], changed_chunks: Sequence[str]
+    report: Mapping[str, Any], damaged_records: Sequence[Mapping[str, str]]
 ) -> dict[str, Any]:
-    if not report["total"]:
+    if not report["total"] and not damaged_records:
         return {"status": "not_applicable", "reason_code": "run_stored_no_pages"}
     damaged = [
         {key: item[key] for key in ("source", "record_id", "sha256", "state")}
         for item in report["artifacts"]
         if item["state"] in {"missing", "hash_mismatch"}
     ]
-    damaged += [
-        {"source": "chunks", "record_id": chunk_id, "state": "hash_mismatch"}
-        for chunk_id in changed_chunks
-    ]
+    damaged += [dict(record) for record in damaged_records]
     return {
         "status": "failure" if damaged else "pass",
         "reason_code": (

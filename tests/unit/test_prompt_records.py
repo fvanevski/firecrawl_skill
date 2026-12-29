@@ -1,11 +1,16 @@
 """What is stored of a prompt must not contain a secret."""
 
 import json
+import re
 import time
+from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 
-from firecrawl_skill.research_store.semantic_service import redact_sensitive
+from firecrawl_skill import model_gateway
+from firecrawl_skill.redaction import redact_sensitive
+from firecrawl_skill.research_store.semantic_service import SemanticCallService
 
 SECRET = "s3cr3t-value"
 
@@ -111,3 +116,72 @@ def test_removing_secrets_from_a_large_page_is_quick(part: str) -> None:
     started = time.process_time()
     redact_sensitive(part * (200_000 // len(part)))
     assert time.process_time() - started < 5
+
+
+def test_every_form_of_our_own_credentials_is_removed(monkeypatch) -> None:
+    monkeypatch.setenv("FIRST_API_KEY", "lamp-moon")
+    monkeypatch.setenv("SECOND_API_KEY", "lamp-moon-12345-zz")
+    monkeypatch.setenv("THIRD_TOKEN", 'zebra"é\\moon')
+    monkeypatch.setenv("SOME_URL", "https://db.test/x?user=joe&password=stripes%20now")
+    text = 'lamp-moon-12345-zz, lamp-moon, zebra"é\\moon, stripes%20now, stripes now'
+    for prompt in (text, json.dumps(text), json.dumps([json.dumps(text)])):
+        shown = model_gateway._redact(prompt)
+        assert shown.count("[REDACTED]") == 5, shown
+        assert not re.search("lamp|zebra|moon|stripes|12345", shown), shown
+
+
+def test_a_quote_that_never_closes_hides_only_the_next_word() -> None:
+    text = json.dumps({"a": 'password="s3cr3t and more\nnext line', "b": 'say "x"'})
+    shown = redact_sensitive(text)
+    assert "s3cr3t" not in shown and "next line" in shown and "say" in shown
+
+
+def test_the_correction_of_a_retry_holds_none_of_our_credentials(monkeypatch) -> None:
+    monkeypatch.setenv("SOME_API_KEY", "zebra-lamp-moon")
+    sent = []
+
+    def answer(_url, payload, _headers, _timeout):
+        sent.append(payload["messages"][-1]["content"])
+        content = json.dumps({"value": "x"})
+        reply = {"choices": [{"message": {"content": content}}]}
+        return reply, None, 200
+
+    def refuse_once(_value) -> None:
+        if len(sent) == 1:
+            raise ValueError("unexpected zebra-lamp-moon")
+
+    monkeypatch.setattr(model_gateway, "_request_json", answer)
+    model_gateway.call_structured(
+        "local",
+        "scripted",
+        "system",
+        "user",
+        {"type": "object", "properties": {"value": {"type": "string"}}},
+        post_validate=refuse_once,
+    )
+    assert len(sent) == 2
+    assert "unexpected [REDACTED]" in sent[1] and "zebra" not in sent[1]
+
+
+def test_the_correction_of_a_retry_is_stored_as_sent() -> None:
+    sent = "key: token:[REDACTED] here"
+    assert redact_sensitive(sent) != sent, "a second pass must be able to change it"
+    uow = MagicMock()
+    uow.__enter__.return_value = uow
+    context = {
+        "run_id": uuid4(),
+        "stage": "claims",
+        "schema_name": "claims",
+        "schema_version": 1,
+        "idempotency_key": "one",
+    }
+    SemanticCallService(lambda: uow).finish_model_call(
+        context,
+        uuid4(),
+        status="complete",
+        provenance={},
+        attempts=[{"attempt": 1}, {"attempt": 2, "prompt_addition": sent}],
+        artifacts=[],
+    )
+    metadata = uow.semantic_calls.finalize_semantic_call.call_args.args[3]
+    assert metadata["attempts"][1]["prompt_addition"] == sent

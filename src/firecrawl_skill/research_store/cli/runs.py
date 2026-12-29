@@ -182,6 +182,10 @@ def run(args, config, deps) -> int:
         return 0
     if command == "integrity":
         verdict = deps.build_integrity_report(config, args.id)
+        pages = verdict["domains"].get("stored_pages", {})
+        if pages.get("status") == "failure" and not Path(config.blob_root).is_dir():
+            print("ERROR: blob storage could not be used", file=sys.stderr)
+            return 75
         print(deps.dumps(verdict))
         return 1 if verdict["overall_status"] == "failure" else 0
     if command == "run-audit":
