@@ -12,7 +12,15 @@ from firecrawl_skill.research_store.acquisition.candidate_ranking import (
 )
 from firecrawl_skill.research_store.acquisition.models import ScrapeTransportResult
 from firecrawl_skill.research_store.asset_promotion_service import AssetPromotionService
+from firecrawl_skill.research_store.operator_action_service import (
+    OperatorActionService,
+)
+from firecrawl_skill.research_store.resume_state_repository import (
+    PostgresResumeStateReader,
+)
+from firecrawl_skill.research_store.domain import IngestRequest
 from firecrawl_skill.research_store.composition import (
+    build_service,
     build_fscrape_service,
     build_run_service,
     build_workflow_operation_service,
@@ -649,3 +657,108 @@ def test_hard_completion_violation_cannot_be_overridden_or_sealed(
     assert service.get_active_seal(run_id) is None
     assert runs.status(run_id=run_id).state == "indexing"
     assert runs.status(run_id=run_id).lifecycle_revision == revision
+
+
+def _seed_mixed_run(config: StoreConfig, *, articles: int, hubs: int, metadata=None):
+    runs = build_run_service(config)
+    external_id = f"fr_{uuid4().hex}"
+    status = runs.create(
+        "generic page share at sealing", external_id, metadata=metadata or {}
+    )
+    urls = [
+        *(f"https://promotion.example/article/{uuid4().hex}" for _ in range(articles)),
+        *(f"https://promotion.example/hub/{uuid4().hex}" for _ in range(hubs)),
+    ]
+    manifest = build_service(config).ingest_batch(
+        f"fc_{uuid4().hex}",
+        "scrape",
+        [IngestRequest(url, f"# Page\n\nEvidence {url}.".encode()) for url in urls],
+        research_run_external_id=external_id,
+    )
+    assert manifest["failure_count"] == 0
+    return runs, _promotion_support._advance_to_indexing(runs, status), urls
+
+
+def test_sealing_drops_extra_generic_pages_and_continues(
+    promotion_config: StoreConfig,
+) -> None:
+    runs, status, _urls = _seed_mixed_run(promotion_config, articles=6, hubs=3)
+    promotion = AssetPromotionService(runs.uow_factory)
+
+    seal = promotion.prepare_for_indexing(
+        status.id, lifecycle_revision=status.lifecycle_revision
+    )
+
+    assert seal.expected_asset_count == 8
+    rejected = [
+        item
+        for item in promotion.list_assets(status.id)
+        if item["current_stage"] == "rejected"
+    ]
+    assert [item["reason_code"] for item in rejected] == ["generic_page_share_exceeded"]
+    assert "/hub/" in _subject_urls(status.id)[str(rejected[0]["id"])]
+    evidence = PostgresResumeStateReader(runs.uow_factory).assets(status.id)
+    assert str(rejected[0]["snapshot_id"]) not in {
+        str(item.snapshot_id) for item in evidence
+    }
+
+
+@pytest.mark.parametrize("case", ["curated", "only_generic", "named_by_objective"])
+def test_sealing_asks_with_the_numbers_when_dropping_is_not_its_call(
+    promotion_config: StoreConfig, case: str
+) -> None:
+    articles, hubs = {
+        "curated": (1, 1),
+        "only_generic": (0, 2),
+        "named_by_objective": (1, 1),
+    }[case]
+    runs, status, urls = _seed_mixed_run(
+        promotion_config,
+        articles=articles,
+        hubs=hubs,
+        metadata={"run_mode": "curated"} if case == "curated" else None,
+    )
+    if case == "named_by_objective":
+        with runs.uow_factory() as uow:
+            uow.runs.record_research_spec(
+                status.id,
+                spec_revision=1,
+                schema_name="research_spec",
+                schema_version=1,
+                payload={
+                    "exact_source_requirements": [
+                        {"requirement_id": str(uuid4()), "canonical_url": urls[-1]}
+                    ]
+                },
+                idempotency_key=f"spec:{status.id}",
+            )
+            uow.commit()
+    promotion = AssetPromotionService(runs.uow_factory)
+
+    with pytest.raises(CandidateBudgetOverrideRequired) as stopped:
+        promotion.prepare_for_indexing(
+            status.id, lifecycle_revision=status.lifecycle_revision
+        )
+
+    assert all(
+        item["current_stage"] == "evidence_eligible"
+        for item in promotion.list_assets(status.id)
+    )
+    action = OperatorActionService(
+        runs.uow_factory,
+        candidate_policy=promotion.candidate_policy_service,
+        promotion_service=promotion,
+    ).ensure_budget_action(status, stopped.value.context)
+    public = action.to_public_dict()["public_payload"]
+    share = hubs / (articles + hubs)
+    assert public["exceeded_limits"] == [
+        {
+            "limit": "max_generic_page_share",
+            "observed": share,
+            "allowed": 0.25,
+            "generic_pages": hubs,
+            "pages": articles + hubs,
+        }
+    ]
+    assert f"{hubs} of 2 pages ({share:.0%}) are generic" in public["reason"]
+    assert "the limit is 25%" in public["reason"]

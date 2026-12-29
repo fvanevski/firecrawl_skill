@@ -11,9 +11,7 @@ import pytest
 from firecrawl_skill.research_domain import serialize_model
 from firecrawl_skill.research_store.acquisition.candidate_ranking import (
     CandidateBudget,
-    UrlType,
     check_corpus_budget,
-    is_generic_url_type,
 )
 from firecrawl_skill.research_store.budget_policy import (
     DEFAULT_POLICY,
@@ -26,6 +24,7 @@ from firecrawl_skill.research_store.candidate_budget_outcomes import (
 from firecrawl_skill.research_store.candidate_policy_service import (
     CandidatePolicyError,
     CandidatePolicyService,
+    pre_extraction_generic_pages,
     pre_extraction_scope,
 )
 from firecrawl_skill.research_store.planned_acquisition import (
@@ -176,7 +175,9 @@ class _AcquisitionService(DeterministicPlannedTemporalAcquisitionService):
         candidate_count: int = 20,
         *,
         url_template: str = "https://example.test/evidence/{index}",
+        generic_indexes: frozenset[int] = frozenset(),
     ) -> None:
+        self.generic_indexes = generic_indexes
         self.candidate_count = candidate_count
         self.url_template = url_template
         self.calls: list[dict[str, Any]] = []
@@ -188,7 +189,11 @@ class _AcquisitionService(DeterministicPlannedTemporalAcquisitionService):
         candidates = []
         for index in range(self.candidate_count):
             candidate_id = uuid4()
-            url = self.url_template.format(index=index)
+            url = (
+                f"https://example.test/hub/topic-{index}"
+                if index in self.generic_indexes
+                else self.url_template.format(index=index)
+            )
             candidates.append(
                 CandidateOccurrenceRecord(
                     occurrence_id=uuid4(),
@@ -246,8 +251,8 @@ class _CandidatePolicyService:
         lifecycle_revision: int | None = None,
     ) -> Any:
         del invocation_id
-        generic_page_count = sum(
-            is_generic_url_type(UrlType(str(row["url_type"]))) for row in rankings
+        generic_page_count, generic_page_base = pre_extraction_generic_pages(
+            rankings, selected_candidate_ids
         )
         result = check_corpus_budget(
             (None,) * len(rankings),
@@ -257,6 +262,7 @@ class _CandidatePolicyService:
             len(selected_candidate_ids),
             {},
             budget=budget,
+            generic_page_base=generic_page_base,
         )
         self.calls.append(
             {
@@ -588,6 +594,93 @@ def test_planned_pre_extraction_requires_soft_override_before_handoff() -> None:
     assert [item.limit_name for item in policy.calls[0]["result"].soft_violations] == [
         "max_generic_page_share"
     ]
+
+
+@pytest.mark.parametrize(
+    ("named_hub", "dropped_index"),
+    [(None, 7), (7, 4)],
+)
+def test_planned_acquisition_drops_extra_generic_pages_and_continues(
+    named_hub: int | None, dropped_index: int
+) -> None:
+    run_service = _RunService()
+    acquisition = _AcquisitionService(
+        candidate_count=10, generic_indexes=frozenset({1, 4, 7})
+    )
+    policy = _CandidatePolicyService()
+    stage = DeterministicPlannedAcquisitionStage(
+        run_service,
+        acquisition,
+        _CoverageService(),
+        object(),
+        SimpleNamespace(),
+        candidate_policy_service=policy,
+    )
+    context = _context(planning_attempts=18, candidate_attempts=10)
+    if named_hub is not None:
+        context["spec"]["exact_source_requirements"] = [
+            {
+                "requirement_id": str(uuid4()),
+                "canonical_url": f"https://example.test/hub/topic-{named_hub}",
+            }
+        ]
+
+    result = stage.execute(
+        uuid4(),
+        run_revision=3,
+        coverage_revision=None,
+        run_state="acquiring",
+        context=context,
+    )
+
+    assert result.outcome is StageOutcome.CONTINUE
+    dropped = str(acquisition.last_result.candidates[dropped_index].candidate_id)
+    fetched = {
+        item["metadata"]["candidate_id"] for item in context["raw_ingest_requests"]
+    }
+    everything = {str(item.candidate_id) for item in acquisition.last_result.candidates}
+    assert fetched == everything - {dropped}
+    assert context["extraction_attempt_count"] == 9
+    (check,) = policy.calls
+    assert check["result"].accepted
+    rows = {
+        row["candidate_id"]: row for row in policy.replay["scope"]["ranked_candidates"]
+    }
+    assert rows[dropped]["decision"] == "rejected"
+    assert rows[dropped]["decision_reason"] == "extra generic page"
+    assert sorted(
+        row["selected_ordinal"] for key, row in rows.items() if key != dropped
+    ) == list(range(9))
+
+
+def test_planned_acquisition_asks_before_dropping_a_page_the_objective_names() -> None:
+    policy = _CandidatePolicyService()
+    stage = DeterministicPlannedAcquisitionStage(
+        _RunService(),
+        _AcquisitionService(candidate_count=2, generic_indexes=frozenset({0})),
+        _CoverageService(),
+        object(),
+        SimpleNamespace(),
+        candidate_policy_service=policy,
+    )
+    context = _context(planning_attempts=18, candidate_attempts=10)
+    context["spec"]["exact_source_requirements"] = [
+        {
+            "requirement_id": str(uuid4()),
+            "canonical_url": "https://example.test/hub/topic-0",
+        }
+    ]
+
+    with pytest.raises(CandidateBudgetOverrideRequired):
+        stage.execute(
+            uuid4(),
+            run_revision=3,
+            coverage_revision=None,
+            run_state="acquiring",
+            context=context,
+        )
+
+    assert len(policy.calls[0]["selected_candidate_ids"]) == 2
 
 
 def test_planned_soft_override_replays_exact_scope_without_new_search() -> None:

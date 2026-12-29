@@ -16,6 +16,7 @@ from firecrawl_skill.research_store.acquisition.candidate_ranking import (
     compute_ranking_score,
     rank_to_base_score,
     validate_override_justification,
+    limit_generic_pages,
 )
 from firecrawl_skill.research_store.acquisition.classifier import classify_url_type
 from uuid import uuid4
@@ -357,3 +358,32 @@ def test_missing_snapshot_or_repository_conservatively_keeps_questions_open() ->
         uuid4(),
         spec,
     ) == (question_id,)
+
+
+@pytest.mark.parametrize(
+    ("generic", "count", "protected", "expected"),
+    [
+        # 3 of 10 is over 25%: the last generic page goes, leaving 2 of 9.
+        ([0, 1, 0, 0, 1, 0, 0, 1, 0, 0], 10, (), (0, 1, 2, 3, 4, 5, 6, 8, 9)),
+        # A dropped page is replaced by the next ordinary result.
+        ([1, 0, 1, 0], 1, (), (1,)),
+        # Exactly at the limit nothing changes.
+        ([1, 0, 0, 0], 4, (), (0, 1, 2, 3)),
+        # A page the objective names stays; another generic page goes instead.
+        ([1, 0, 0, 0, 1], 5, (4,), (1, 2, 3, 4)),
+        # Dropping cannot help, so the selection is left for a person to judge.
+        ([1, 1], 2, (), (0, 1)),
+        ([1, 1, 0], 3, (0, 1), (0, 1, 2)),
+        ([], 5, (), ()),
+        ([1, 0], 0, (), ()),
+    ],
+)
+def test_extra_generic_pages_are_dropped_lowest_ranked_first(
+    generic, count, protected, expected
+):
+    assert (
+        limit_generic_pages(
+            [bool(item) for item in generic], count, 0.25, protected=protected
+        )
+        == expected
+    )

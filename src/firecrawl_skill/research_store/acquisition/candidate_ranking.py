@@ -9,7 +9,7 @@ PostgreSQL persistence and override authorization live in
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
@@ -487,6 +487,40 @@ class OverrideJustification:
             raise ValueError("run_id must be non-empty")
 
 
+def limit_generic_pages(
+    generic: Sequence[bool],
+    count: int,
+    max_share: float,
+    *,
+    protected: Collection[int] = (),
+) -> tuple[int, ...]:
+    """Pick up to ``count`` pages, best first, within the generic-page share.
+
+    ``generic`` flags each page in rank order. The lowest-ranked extra generic
+    pages are dropped, and the next ordinary page takes a dropped page's place
+    when there is one. Protected positions are never dropped. When dropping
+    cannot meet the share (only generic or protected pages are available), the
+    plain best ``count`` pages are returned so that the caller's check asks a
+    person instead.
+    """
+    best = tuple(range(min(count, len(generic))))
+    selected = list(best)
+    spare = (index for index in range(len(best), len(generic)) if not generic[index])
+    while selected and (
+        sum(generic[index] for index in selected) / len(selected) > max_share
+    ):
+        droppable = [
+            index for index in selected if generic[index] and index not in protected
+        ]
+        if not droppable:
+            return best
+        selected.remove(droppable[-1])
+        replacement = next(spare, None)
+        if replacement is not None:
+            selected.append(replacement)
+    return tuple(selected) or best
+
+
 def check_corpus_budget(
     candidates: Sequence[Any],
     total_bytes: int,
@@ -496,7 +530,13 @@ def check_corpus_budget(
     per_asset_chunk_counts: Mapping[str, int],
     *,
     budget: CandidateBudget | None = None,
+    generic_page_base: int | None = None,
 ) -> BudgetCheckResult:
+    """Check one page set. ``generic_page_base`` is what the share is a share of.
+
+    It defaults to every candidate. Before extraction it is the number of pages
+    selected for fetching, because unselected results never enter the corpus.
+    """
     budget = budget or CandidateBudget()
     for name, value in (
         ("total_bytes", total_bytes),
@@ -535,10 +575,12 @@ def check_corpus_budget(
             extraction_attempts,
             is_hard=True,
         )
-    if generic_page_count > candidate_count:
+    if generic_page_base is None:
+        generic_page_base = candidate_count
+    if generic_page_count > generic_page_base:
         raise ValueError("generic_page_count cannot exceed candidate_count")
-    if candidate_count:
-        generic_share = generic_page_count / candidate_count
+    if generic_page_base:
+        generic_share = generic_page_count / generic_page_base
         if generic_share > budget.max_generic_page_share:
             add(
                 "max_generic_page_share",

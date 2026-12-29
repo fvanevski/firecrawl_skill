@@ -468,6 +468,51 @@ def test_unrelated_asset_promotion_error_is_not_masked_by_stale_soft_check(
     assert result.outcome.value == "terminal"
 
 
+def test_evidence_uses_only_pages_that_were_sealed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept_chunk, dropped_chunk = uuid4(), uuid4()
+    checkpoint = SimpleNamespace(
+        id=uuid4(), status="active", entity_ids=(kept_chunk,), to_dict=dict
+    )
+
+    class _Checkpoints:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def ensure(self, *_args, **_kwargs):
+            return checkpoint
+
+        def finalize(self, *_args, **_kwargs):
+            return SimpleNamespace(status="advanced", advanced=True, to_dict=dict)
+
+    monkeypatch.setattr(stage_module, "IndexCheckpointService", _Checkpoints)
+    monkeypatch.setattr(stage_module, "IndexWorker", lambda **_kwargs: object())
+    monkeypatch.setattr(
+        stage_module,
+        "drain_index_jobs_result",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            status="complete", reason="", to_dict=dict
+        ),
+    )
+    stage = CheckpointIndexingStage(
+        SimpleNamespace(uow_factory=object()),
+        SimpleNamespace(),
+        SimpleNamespace(
+            index=object(),
+            embedder=SimpleNamespace(fingerprint="fp"),
+            uow_factory=object(),
+        ),
+    )
+    kept = SimpleNamespace(chunk_ids=(kept_chunk,))
+    context = {"extracted_assets": [SimpleNamespace(chunk_ids=(dropped_chunk,)), kept]}
+
+    result = stage.execute(uuid4(), 7, None, "indexing", context)
+
+    assert result.error is None
+    assert context["extracted_assets"] == [kept]
+
+
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
