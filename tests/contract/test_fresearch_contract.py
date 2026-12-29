@@ -194,6 +194,7 @@ def test_completed_result_without_verifiable_handoff_is_blocked() -> None:
             "EvidencePacket-bound coverage snapshot"
         )
     )
+    controller._searched_questions_as_written = lambda _status_value: False
     controller._source_compliance = lambda _status_value: None
 
     result = controller.result(PUBLIC_ID)

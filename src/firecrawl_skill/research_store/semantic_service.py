@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -70,6 +70,22 @@ def _context_invocation_id(context: Mapping[str, Any]) -> UUID | None:
     if isinstance(value, UUID):
         return value
     return UUID(str(value))
+
+
+def allow_only_ids(field: dict[str, Any], ids: Iterable[object]) -> None:
+    """Limit an ID field of a reply schema, or a list of IDs, to ``ids``.
+
+    Every model call that returns IDs uses this, so the server cannot produce an
+    ID that was not offered. A prompt shows the model other IDs too, and without
+    the limit it sometimes copies one of those.
+    """
+    allowed = list(dict.fromkeys(str(value) for value in ids))
+    if field.get("type") == "array":
+        field["maxItems"] = min(len(allowed), field.get("maxItems", len(allowed)))
+        if not allowed:
+            return
+        field = field["items"]
+    field["enum"] = allowed
 
 
 def validate_structured_payload(
@@ -203,7 +219,7 @@ class SemanticCallService:
     ) -> tuple[UUID, dict[str, Any]]:
         """Authorize the narrow local query-planner capability at persistence."""
 
-        from .query_policy import QUERY_PLANNER_SYSTEM_PROMPT, QUERY_PROPOSAL_SCHEMA
+        from .query_policy import QUERY_PLANNER_SYSTEM_PROMPT, is_query_proposal_schema
 
         run_id, stage, schema_name, schema_version, _ = self._required_context(context)
         expected_system_prompt_hash = hashlib.sha256(
@@ -228,7 +244,7 @@ class SemanticCallService:
             and endpoint_alias == "local"
             and prompt_version == LOCAL_QUERY_PLANNER_PROMPT_VERSION
             and system_prompt_hash == expected_system_prompt_hash
-            and schema == QUERY_PROPOSAL_SCHEMA
+            and is_query_proposal_schema(schema)
             and schema.get("$id") == LOCAL_QUERY_PLANNER_SCHEMA_NAME
             and schema.get("type") == "object"
             and schema.get("additionalProperties") is False

@@ -39,7 +39,7 @@ from .exact_source_authority import (
 )
 from .passage_ranking import rank_passages
 from .read_models import ExtractedAssetRecord
-from .semantic_service import SemanticCallService
+from .semantic_service import SemanticCallService, allow_only_ids
 from .temporal_coverage import (
     TemporalCoverageUnsatisfied,
     diagnose_temporal_coverage,
@@ -785,19 +785,16 @@ class EvidencePreparationService:
         ]
 
         schema = json.loads(json.dumps(self.schema))
-        schema["properties"]["claims"]["items"]["properties"]["coverage_item_id"][
-            "enum"
-        ] = allowed_item_ids
+        claim_fields = schema["properties"]["claims"]["items"]["properties"]
+        allow_only_ids(claim_fields["coverage_item_id"], allowed_item_ids)
+        allow_only_ids(claim_fields["source_passage_id"]["anyOf"][0], offered_ids)
         required_authority_classes = [
             str(requirement["source_class"])
             for requirement in spec.get("required_source_classes", ())
         ]
-        schema["properties"]["claims"]["items"]["properties"]["authority_class"][
-            "enum"
-        ] = sorted(set(required_authority_classes + ["unclassified"]))
-        schema["properties"]["claims"]["items"]["properties"]["source_passage_id"][
-            "anyOf"
-        ][0]["enum"] = offered_ids
+        claim_fields["authority_class"]["enum"] = sorted(
+            {*required_authority_classes, "unclassified"}
+        )
         schema["properties"]["claims"]["minItems"] = len(allowed_item_ids)
         schema["properties"]["claims"]["maxItems"] = len(allowed_item_ids)
         prompt_payload = {

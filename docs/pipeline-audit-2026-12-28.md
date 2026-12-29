@@ -37,7 +37,7 @@ Severity: **1** loses runs or gives wrong answers, **2** misleads or wastes work
 | F2 | 1 | Two processes continuing one healthy run make it fail permanently. | Losing the race raises a stale-revision error, which is recorded as a failed run instead of a harmless conflict. |
 | F3 | 1 | A run killed while reading pages can fail for good when continued: "duplicate ingestion result ordinal". | `ingestion_batch_semantics.py` uses each search's own result number as the page number. Likely cause: two searches both supply number 1 when the pages are replayed. |
 | F4 | 1 | Another killed run stays blocked with only `'run_id'` as the message. | When a coverage event already exists, `postgres_coverage.py` returns it without `run_id`, which `CoverageEvent.from_mapping` requires. |
-| F5 | 1 | One invalid planner reply fails the whole run. | The model named an unknown claim ID. The reply was rejected and asked for again, up to three times, but always with the same fixed settings and without listing the valid IDs. |
+| F5 | 1 | One invalid planner reply fails the whole run. | The model put the ID of one of the spec's completion criteria in the claim field. The spec had no claims, so no ID was valid there. The reply was asked for again up to three times and came back the same. It depends on the question's own IDs, so the same question fails every time. |
 | F6 | 2 | A Qdrant outage blocks a run. | Indexing must finish before an answer is prepared, although answers are chosen from PostgreSQL text. Runs completed with no active vector index at all. |
 
 ### Answers that mislead

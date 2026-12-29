@@ -72,7 +72,10 @@ from firecrawl_skill.research_store.semantic_cache import (
     SemanticCacheService,
     _compute_cache_key,
 )
-from firecrawl_skill.research_store.semantic_service import SemanticCallService
+from firecrawl_skill.research_store.semantic_service import (
+    SemanticCallService,
+    allow_only_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1131,17 +1134,10 @@ class LocalSynthesisService:
         schema = deepcopy(schema)
         schema["properties"]["run_id"]["enum"] = [str(run_id)]
         schema["properties"]["evidence_packet_revision"]["enum"] = [packet_revision]
-        for section in schema["properties"]["outline_sections"]["items"]["properties"][
-            "claims"
-        ]["items"]["properties"]:
-            if section == "claim_id":
-                schema["properties"]["outline_sections"]["items"]["properties"][
-                    "claims"
-                ]["items"]["properties"][section]["enum"] = valid_claim_ids
-            elif section == "required_passage_ids":
-                schema["properties"]["outline_sections"]["items"]["properties"][
-                    "claims"
-                ]["items"]["properties"][section]["items"]["enum"] = valid_passage_ids
+        section_fields = schema["properties"]["outline_sections"]["items"]["properties"]
+        claim_fields = section_fields["claims"]["items"]["properties"]
+        allow_only_ids(claim_fields["claim_id"], valid_claim_ids)
+        allow_only_ids(claim_fields["required_passage_ids"], valid_passage_ids)
 
         system_prompt = OUTLINE_SYSTEM_PROMPT
         user_prompt = json.dumps(

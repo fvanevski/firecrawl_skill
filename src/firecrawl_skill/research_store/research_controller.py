@@ -67,6 +67,7 @@ from .research_controller_contract import (
     validate_delivery_mode,
     validate_public_run_id,
 )
+from .query_policy import QUESTIONS_AS_WRITTEN
 from .resume_state_repository import PostgresResumeStateReader
 from .retained_completion_service import RetainedCompletionPromotionService
 from .retained_review_service import RetainedEvaluation, RetainedReviewService
@@ -564,6 +565,11 @@ class ResearchWorkflowController:
         handoff: dict[str, Any] | None = None
         delivery_blocked = False
         if status.state in {"completed", "partial"}:
+            if self._searched_questions_as_written(status):
+                limitations.append(
+                    "the model gave no usable search plan, so the first searches used "
+                    "the questions as written"
+                )
             try:
                 policy = self._load_policy(status)
                 delivery_mode = policy.delivery_mode
@@ -609,6 +615,15 @@ class ResearchWorkflowController:
             diagnostics=bounded_messages(diagnostics),
             limitations=bounded_messages(limitations),
             source_compliance=self._source_compliance(status),
+        )
+
+    def _searched_questions_as_written(self, status: RunStatus) -> bool:
+        events = self.invocation_service.list_events(
+            status.id, event_type="planning.provenance_recorded"
+        )
+        return any(
+            (event.payload.get("planner") or {}).get("status") == QUESTIONS_AS_WRITTEN
+            for event in events
         )
 
     def action(self, action_id: str) -> dict[str, Any]:

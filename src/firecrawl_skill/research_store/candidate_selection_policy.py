@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -14,7 +15,7 @@ from firecrawl_skill.research_domain.models import ResearchSpec
 
 from .authorized_semantic import call_authorized_structured
 from .read_models import CandidateOccurrenceRecord
-from .semantic_service import SemanticCallService
+from .semantic_service import SemanticCallService, allow_only_ids
 
 CANDIDATE_LABEL_SCHEMA_VERSION = "candidate-semantic-labels-v1"
 CANDIDATE_SELECTION_SCHEMA_VERSION = "candidate-selection-v1"
@@ -289,6 +290,16 @@ def semantic_candidate_labels(
         "labels": fallback_candidate_labels(canonical_candidates),
     }
 
+    schema = deepcopy(CANDIDATE_LABEL_SCHEMA)
+    labels = schema["properties"]["labels"]
+    labels["minItems"] = labels["maxItems"] = len(cards)
+    label_fields = labels["items"]["properties"]
+    allow_only_ids(label_fields["candidate_id"], sorted(canonical_map))
+    allow_only_ids(
+        label_fields["target_question_ids"],
+        (item.question_id for item in spec.questions),
+    )
+
     def post_validate(payload: Mapping[str, Any]) -> None:
         validate_candidate_label_payload(payload, canonical_candidates, spec)
 
@@ -298,7 +309,7 @@ def semantic_candidate_labels(
         deterministic_fixture=fixture,
         actor_identifier="deterministic-candidate-selector",
         host_artifact_supplier=semantic_service.host_artifact_supplier,
-        schema=CANDIDATE_LABEL_SCHEMA,
+        schema=schema,
         provider="local",
         model=None,
         max_output_tokens=8192,

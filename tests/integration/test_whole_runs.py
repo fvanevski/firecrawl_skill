@@ -200,8 +200,9 @@ class World:
         ]
         if self.bad_plans:
             self.bad_plans -= 1
-            # A real model once put an ID it should not have used here.
-            queries[0]["target_claim_ids"] = [spec["questions"][0]["question_id"]]
+            # A real model copied this ID here. It is in the prompt but is no claim.
+            wrong = spec["completion_criteria"][0]["criterion_id"]
+            queries[0]["target_claim_ids"] = [wrong]
         else:
             self.events["planned round"] += 1
         return {"schema_version": "search-query-proposal-v1", "queries": queries}
@@ -773,7 +774,27 @@ def test_invalid_planner_replies_do_not_end_the_run(lab: Any, bad_plans: int) ->
     world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
     world.bad_plans = bad_plans
     run = lab(world)
-    _assert_completed(run.run("run", QUESTION), world, ANSWER)
+    result = run.run("run", QUESTION)
+    _assert_completed(result, world, ANSWER)
+    # Three unusable replies use up the attempts, and the result says what was done.
+    said = any("questions as written" in item for item in result["limitations"])
+    assert said == (bad_plans == 3)
+
+
+def test_a_run_ends_when_no_plan_is_ever_usable(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", OTHER)])
+    world.bad_plans = 1000
+    result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+
+
+def test_a_run_killed_between_unusable_plans_can_be_continued(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.bad_plans = 1000
+    run = lab(world)
+    world.stop_at("plan", 3)
+    run_id = run.kill(run.start("run", QUESTION))
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
 
 
 @pytest.mark.parametrize(

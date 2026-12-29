@@ -41,7 +41,7 @@ from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
 from .evidence_lock import lock_evidence
 from .query_policy import (
-    deterministic_unscoped_proposal,
+    questions_as_written,
     parse_query_structure,
     semantic_query_proposals,
 )
@@ -900,16 +900,6 @@ class CoverageReviewStage:
                 "local semantic adaptive planner produced no authorized queries: "
                 + detail
             )
-        if unresolved_semantic_ids:
-            for query in queries:
-                targets_for_query = {
-                    *[str(value) for value in query.get("target_question_ids", ())],
-                    *[str(value) for value in query.get("target_claim_ids", ())],
-                }
-                if not targets_for_query & unresolved_semantic_ids:
-                    raise ValueError(
-                        "adaptive semantic query does not target an unresolved semantic item"
-                    )
         already_run = {_query_key(text) for text in executed_queries}
         fresh = [
             query for query in queries if _query_key(query["query"]) not in already_run
@@ -917,13 +907,9 @@ class CoverageReviewStage:
         if not fresh:
             # Every proposal repeats an earlier search, so ask the open questions
             # as they are written.
-            fallbacks = [
-                deterministic_unscoped_proposal(replace(spec_model, questions=(item,)))
-                for item in open_questions
-            ]
             fresh = [
                 query
-                for query in fallbacks
+                for query in questions_as_written(spec_model, len(spec_model.questions))
                 if _query_key(query["query"]) not in already_run
             ]
         return fresh or queries

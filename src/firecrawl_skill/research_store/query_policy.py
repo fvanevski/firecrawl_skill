@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from collections.abc import Iterable, Mapping, Sequence
+from copy import deepcopy
+from dataclasses import asdict, replace
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -18,9 +20,12 @@ from firecrawl_skill.research_domain.models import (
 )
 
 from .authorized_semantic import call_local_structured
-from .semantic_service import SemanticCallService
+from .semantic_service import SemanticCallService, allow_only_ids
+
+logger = logging.getLogger(__name__)
 
 QUERY_PROPOSAL_SCHEMA_VERSION = "search-query-proposal-v1"
+QUESTIONS_AS_WRITTEN = "questions_as_written"
 QUERY_PLANNER_SYSTEM_PROMPT = (
     "Propose semantic web-search formulations only. Return schema-valid JSON. "
     "Use only persisted question/claim IDs supplied in the ResearchSpec. "
@@ -107,6 +112,31 @@ QUERY_PROPOSAL_SCHEMA: dict[str, Any] = {
     },
     "required": ["schema_version", "queries"],
 }
+
+
+def _target_fields(schema: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    fields = schema["properties"]["queries"]["items"]["properties"]
+    return fields["target_question_ids"], fields["target_claim_ids"]
+
+
+def query_proposal_schema(
+    question_ids: Iterable[object], claim_ids: Iterable[object]
+) -> dict[str, Any]:
+    """Return the reply schema that accepts only these questions and claims."""
+    schema = deepcopy(QUERY_PROPOSAL_SCHEMA)
+    questions, claims = _target_fields(schema)
+    allow_only_ids(questions, question_ids)
+    allow_only_ids(claims, claim_ids)
+    return schema
+
+
+def is_query_proposal_schema(schema: Mapping[str, Any]) -> bool:
+    """Whether this is the planner's schema, for whichever IDs it allows."""
+    try:
+        allowed = [field["items"].get("enum", ()) for field in _target_fields(schema)]
+    except (KeyError, TypeError):
+        return False
+    return schema == query_proposal_schema(*allowed)
 
 
 def _normalize_text(value: object, field_name: str, *, max_length: int) -> str:
@@ -338,7 +368,8 @@ def validate_query_proposal_payload(
 
 def deterministic_unscoped_proposal(spec: ResearchSpec) -> dict[str, Any]:
     question = spec.questions[0]
-    query = _strip_search_operators(question.text or spec.objective)
+    words = " ".join((question.text or spec.objective).split())
+    query = _strip_search_operators(words[:_MAX_QUERY_LENGTH])
     if parse_query_structure(query)["is_domain_scoped"]:
         raise AssertionError(
             "deterministic fallback unexpectedly retained domain scope"
@@ -352,6 +383,15 @@ def deterministic_unscoped_proposal(spec: ResearchSpec) -> dict[str, Any]:
         "expected_organizations": [],
         "expected_contribution": "unscoped discovery for the stated objective",
     }
+
+
+def questions_as_written(spec: ResearchSpec, max_queries: int) -> list[dict[str, Any]]:
+    """Return one search per question, using the question's own words."""
+    proposals: dict[str, dict[str, Any]] = {}
+    for question in spec.questions:
+        proposal = deterministic_unscoped_proposal(replace(spec, questions=(question,)))
+        proposals.setdefault(proposal["query"].casefold(), proposal)
+    return list(proposals.values())[:max_queries]
 
 
 def _normalize_application_proposal(
@@ -655,7 +695,10 @@ def semantic_query_proposals(
         semantic_context=semantic_context,
         deterministic_fixture=_proposal_fixture(spec),
         actor_identifier="deterministic-query-planner",
-        schema=QUERY_PROPOSAL_SCHEMA,
+        schema=query_proposal_schema(
+            (item.question_id for item in spec.questions),
+            (item.claim_id for item in spec.claims_to_validate),
+        ),
         provider="local",
         model=None,
         max_output_tokens=4096,
@@ -682,6 +725,13 @@ def semantic_query_proposals(
         "error": result.error or "",
     }
     if not result.value or result.error:
+        if result.attempts and "http_status" in result.attempts[-1]:
+            # The model answered every time, but never with a usable plan.
+            logger.warning("searching for the questions as written: %s", result.error)
+            return questions_as_written(spec, max_queries), {
+                "status": QUESTIONS_AS_WRITTEN,
+                **provenance,
+            }
         return [], {"status": "failed", **provenance}
     post_validate(result.value)
     return list(result.value["queries"]), {"status": "succeeded", **provenance}
@@ -692,6 +742,7 @@ __all__ = [
     "QUERY_PROPOSAL_SCHEMA",
     "QUERY_PROPOSAL_SCHEMA_VERSION",
     "deterministic_unscoped_proposal",
+    "is_query_proposal_schema",
     "materialize_query_plan",
     "parse_query_structure",
     "semantic_query_proposals",
