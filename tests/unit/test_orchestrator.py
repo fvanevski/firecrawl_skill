@@ -46,7 +46,6 @@ from firecrawl_skill.research_store.orchestrator import (
     ContextKeys,
     CorpusReviewStage,
     CoverageReviewStage,
-    IndexingStage,
     OrchestratorConfig,
     OrchestratorResult,
     PlanningStage,
@@ -856,35 +855,6 @@ class TestCoverageReviewStage(unittest.TestCase):
             self.assertEqual(
                 result.details.get(ContextKeys.NEXT_ACTION), "synthesizing"
             )
-
-
-# ===================================================================
-# Test: IndexingStage
-# ===================================================================
-
-
-class TestIndexingStage(unittest.TestCase):
-    """Test the indexing stage."""
-
-    def test_indexing_fails_closed_without_vector_services(self):
-        run_svc = MockRunService(initial_state="indexing", revision=2)
-        config = MockConfig()
-        stage = IndexingStage(
-            cast(ResearchRunService, run_svc), cast(StoreConfig, config)
-        )
-
-        result = stage.execute(
-            run_id=uuid4(),
-            run_revision=2,
-            coverage_revision=1,
-            run_state="indexing",
-            context={},
-        )
-
-        self.assertEqual(result.outcome, StageOutcome.TERMINAL)
-        assert result.error is not None
-        self.assertIn("vector index and embedding services", result.error)
-        self.assertEqual(run_svc._state, "indexing")
 
 
 # ===================================================================
@@ -2002,105 +1972,6 @@ class TestOrchestratorBudgetExhaustion(unittest.TestCase):
         self.assertEqual(ctx[ContextKeys.EXTRACTION_SUCCESS_COUNT], 2)
         corpus_svc.bounded_ingest_batch.assert_called_once()
         self.assertTrue(len(coverage_svc.events_applied) > 0)
-
-    def test_indexing_stage_vector_worker(self):
-        """Test that IndexingStage populates index build details and fingerprint."""
-        run_svc = MockRunService(initial_state="indexing", revision=1)
-        corpus_svc = MagicMock()
-        corpus_svc.embedder = MagicMock(fingerprint="test_embedder_v1")
-        corpus_svc.index = MagicMock()
-        corpus_svc.uow_factory = MagicMock()
-
-        config = MockConfig()
-        stage = IndexingStage(
-            run_service=cast(ResearchRunService, run_svc),
-            config=cast(StoreConfig, config),
-            corpus_service=corpus_svc,
-        )
-
-        # Mock IndexWorker.run_batch to avoid real DB interactions
-        # and ensure the fingerprint is picked up correctly.
-        with (
-            unittest.mock.patch(
-                "firecrawl_skill.research_store.retrieval.projection.indexing.IndexWorker"
-            ) as mock_worker_cls,
-            unittest.mock.patch(
-                "firecrawl_skill.research_store.telemetry_service.PerformanceTelemetryService.record_embedding_throughput"
-            ) as record_embedding_throughput,
-        ):
-            mock_worker = MagicMock()
-            mock_worker.run_batch.side_effect = [
-                {
-                    "claimed": 1,
-                    "complete": 1,
-                    "failed": 0,
-                    "lease_lost": 0,
-                    "embedding_batches": 1,
-                    "embedding_texts": 1,
-                    "embedding_elapsed_seconds": 0.1,
-                },
-                {
-                    "claimed": 0,
-                    "complete": 0,
-                    "failed": 0,
-                    "lease_lost": 0,
-                    "embedding_batches": 0,
-                    "embedding_texts": 0,
-                    "embedding_elapsed_seconds": 0.0,
-                },
-            ]
-            mock_worker_cls.return_value = mock_worker
-            corpus_svc.uow_factory.return_value.__enter__.return_value.index_jobs.count_complete_manifests.return_value = 1
-
-            ctx = {"extracted_assets": [_extracted_asset()]}
-            run_id = uuid4()
-            result = stage.execute(run_id, 1, 1, "indexing", ctx)
-
-        self.assertEqual(result.outcome, StageOutcome.CONTINUE)
-        record_embedding_throughput.assert_called_once()
-        self.assertEqual(
-            record_embedding_throughput.call_args.kwargs["elapsed_seconds"], 0.1
-        )
-        self.assertIn(ContextKeys.INDEX_BUILD_ID, ctx)
-        self.assertEqual(ctx[ContextKeys.INDEX_FINGERPRINT], "test_embedder_v1")
-        assert result.details is not None
-        self.assertEqual(
-            result.details[ContextKeys.INDEX_FINGERPRINT], "test_embedder_v1"
-        )
-
-    def test_indexing_stage_fails_when_worker_reports_failure(self):
-        run_svc = MockRunService(initial_state="indexing", revision=1)
-        corpus_svc = MagicMock()
-        corpus_svc.embedder = MagicMock(fingerprint="test_embedder_v1")
-        corpus_svc.index = MagicMock()
-        corpus_svc.uow_factory = MagicMock()
-
-        stage = IndexingStage(
-            run_service=cast(ResearchRunService, run_svc),
-            config=cast(StoreConfig, MockConfig()),
-            corpus_service=corpus_svc,
-        )
-        with unittest.mock.patch(
-            "firecrawl_skill.research_store.retrieval.projection.indexing.IndexWorker"
-        ) as mock_worker_cls:
-            mock_worker_cls.return_value.run_batch.return_value = {
-                "claimed": 1,
-                "complete": 0,
-                "failed": 1,
-                "lease_lost": 0,
-            }
-            result = stage.execute(
-                uuid4(),
-                1,
-                1,
-                "indexing",
-                {"extracted_assets": [_extracted_asset()]},
-            )
-
-        self.assertEqual(result.outcome, StageOutcome.TERMINAL)
-        assert result.error is not None
-        self.assertIn("did not complete cleanly", result.error)
-        self.assertEqual(run_svc._state, "indexing")
 
     def test_adaptive_query_generation_uses_local_semantic_researchspec_authority(self):
         """Adaptive planning uses ResearchSpec meaning and never a Google fallback."""

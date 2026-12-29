@@ -17,7 +17,6 @@ from uuid import UUID
 from firecrawl_skill.research_domain import load_model, serialize_model
 from firecrawl_skill.research_domain.models import ResearchSpec, SearchPlan
 
-from .checkpoint_orchestrator import CheckpointResearchOrchestrator
 from .orchestration.resume_support import (
     NETWORK_ENTRY_STATES,
     PLANNING_STATES,
@@ -26,7 +25,7 @@ from .orchestration.resume_support import (
     coverage_context,
     replay_extraction_inputs,
 )
-from .orchestrator import OrchestratorResult
+from .orchestrator import OrchestratorResult, ResearchOrchestrator
 from .read_models import ExtractedAssetRecord
 from .smart_result import SmartOrchestratorResult
 
@@ -231,12 +230,11 @@ def _packet_revision(orchestrator: Any, run_id: UUID) -> int:
     return _reader_for(orchestrator).packet_revision(run_id)
 
 
-class ResumableResearchOrchestrator(CheckpointResearchOrchestrator):
+class ResumableResearchOrchestrator(ResearchOrchestrator):
     """Compatibility facade for the canonical resume use case.
 
-    Checkpoint semantics are explicit in the inheritance hierarchy rather than
-    arising from package-import rebinding. Production acquisition/extraction
-    classes are still supplied by the production composition/builder boundary.
+    Production acquisition/extraction classes are supplied by the production
+    composition/builder boundary.
     """
 
     def _refresh(self, run_id: UUID) -> tuple[str, int]:

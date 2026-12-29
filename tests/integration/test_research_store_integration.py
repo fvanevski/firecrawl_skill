@@ -222,14 +222,8 @@ def test_wrapper_workflow_runs_entirely_from_postgresql(service):
             (created.id,),
         )
 
-    # Finalize the indexing checkpoint so the membership seal exists before
-    # we seed provenance.  _finalize_indexing is called inside finish_run but
-    # we need it to run first so seed_authoritative_completion_provenance can
-    # attach to the already-sealed census rather than racing it.
-    workflow._finalize_indexing(
-        external_run_id,
-        f"wrapper-test:{created.id}:finalize-indexing",
-    )
+    # The seeded provenance needs the locked evidence.
+    workflow.lock_evidence(external_run_id)
 
     # Seed authoritative completion provenance so the terminal gate passes.
     provenance = seed_authoritative_completion_provenance(
@@ -694,13 +688,6 @@ def test_research_run_service_records_exactly_one_event_per_transition(service):
         research_run_external_id=external_id,
     )
     assert manifest["failure_count"] == 0
-
-    # Finalize indexing checkpoint so the membership seal exists.
-    workflow = build_workflow_operation_service(service.config)
-    workflow._finalize_indexing(
-        external_id,
-        f"transition-test:{created.id}:finalize-indexing",
-    )
 
     # Seed authoritative completion provenance before the terminal transition.
     seed_authoritative_completion_provenance(service.uow_factory, created.id)
@@ -2019,13 +2006,6 @@ def test_finish_reopen_refinish_clears_completion_state(service, monkeypatch):
         research_run_external_id=external_id,
     )
     assert manifest["failure_count"] == 0
-
-    # Finalize indexing checkpoint so the membership seal exists.
-    workflow = build_workflow_operation_service(service.config)
-    workflow._finalize_indexing(
-        external_id,
-        f"reopen-test:{run_id}:finalize-indexing",
-    )
 
     # Seed authoritative completion provenance before first completion
     from firecrawl_skill.research_store.completion_provenance import (
@@ -3384,13 +3364,6 @@ def _seed_cli_completion_provenance(service, external_id):
 
     run_service = build_run_service(service.config)
     run_id = run_service.status(external_id=external_id).id
-
-    # Finalize indexing checkpoint so membership seal exists
-    workflow = build_workflow_operation_service(service.config)
-    workflow._finalize_indexing(
-        external_id,
-        f"cli-test:{uuid4()}:finalize-indexing",
-    )
 
     # Seed provenance
     seed_authoritative_completion_provenance(service.uow_factory, run_id)

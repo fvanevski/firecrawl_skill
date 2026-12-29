@@ -180,9 +180,9 @@ def test_soft_preview_failure_stays_acquiring_until_re_curation(
         curated.reject(external_id, UUID(subject_id), reason="generic page dropped")
 
     seal = curated.seal_acquisition(external_id)
-    assert seal["state"] == "indexing"
+    assert seal["state"] == "coverage_review"
     assert seal["expected_asset_count"] == 1
-    assert runs.status(run_id=run_id).state == "indexing"
+    assert runs.status(run_id=run_id).state == "coverage_review"
     assert promotions.get_active_seal(run_id) is not None
 
 
@@ -287,7 +287,7 @@ def test_soft_override_rebinds_onto_authoritative_check(
     )
 
     seal = curated.seal_acquisition(external_id)
-    assert seal["state"] == "indexing"
+    assert seal["state"] == "coverage_review"
 
     indexed_checks = [
         item
@@ -297,7 +297,7 @@ def test_soft_override_rebinds_onto_authoritative_check(
     assert len(indexed_checks) == 1
     assert "max_per_asset_contribution_chunks" in indexed_checks[0]["overridden_limits"]
     assert int(indexed_checks[0]["lifecycle_revision"]) == acquiring_revision + 2
-    assert runs.status(run_id=run_id).state == "indexing"
+    assert runs.status(run_id=run_id).state == "coverage_review"
 
 
 def test_interrupted_soft_override_recovers_exact_predecessor_preview(
@@ -345,7 +345,7 @@ def test_interrupted_soft_override_recovers_exact_predecessor_preview(
 
     monkeypatch.setattr(promotions, "_after_promotion_step", original_after_step)
     repaired = curated.seal_acquisition(external_id)
-    assert repaired["state"] == "indexing"
+    assert repaired["state"] == "coverage_review"
     assert promotions.get_active_seal(run_id) is not None
     checks = _completion_checks(promotions, run_id)
     indexed = [
@@ -412,8 +412,8 @@ def test_interrupted_between_seal_transitions_recovers_soft_override(
     assert promotions.get_active_seal(run_id) is None
 
     repaired = curated.seal_acquisition(external_id)
-    assert repaired["state"] == "indexing"
-    assert runs.status(run_id=run_id).lifecycle_revision == acquiring_revision + 2
+    assert repaired["state"] == "coverage_review"
+    assert runs.status(run_id=run_id).lifecycle_revision == acquiring_revision + 3
     assert promotions.get_active_seal(run_id) is not None
 
     indexed = [
@@ -438,7 +438,7 @@ def test_reseal_is_idempotent_and_creates_no_extra_admission_rows(
     first_seal = curated.seal_acquisition(external_id)
     second_seal = curated.seal_acquisition(external_id)
     assert first_seal == second_seal
-    assert first_seal["state"] == "indexing"
+    assert first_seal["state"] == "coverage_review"
 
     completion_checks = _completion_checks(promotions, first_seal["run_id"])
     assert {int(item["lifecycle_revision"]) for item in completion_checks} == {
@@ -446,7 +446,7 @@ def test_reseal_is_idempotent_and_creates_no_extra_admission_rows(
         int(acquiring_revision) + 2,
     }
     assert len(completion_checks) == 2
-    assert runs.status(external_id=external_id).state == "indexing"
+    assert runs.status(external_id=external_id).state == "coverage_review"
 
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"

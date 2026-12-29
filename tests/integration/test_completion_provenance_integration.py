@@ -117,10 +117,7 @@ def _ready(config: StoreConfig):
     _mark_run_index_complete(status.id)
     workflow = build_workflow_operation_service(config)
     assert status.external_id is not None
-    workflow._finalize_indexing(
-        status.external_id,
-        f"completion-test:{status.id}:finalize-indexing",
-    )
+    workflow.lock_evidence(status.external_id)
     status = runs.status(run_id=status.id)
     assert status.state == "coverage_review"
     provenance = seed_authoritative_completion_provenance(runs.uow_factory, status.id)
@@ -472,10 +469,7 @@ def test_resume_recovers_stale_completed_stages_after_packet_advance_crash(
     _mark_run_index_complete(status.id)
     workflow = build_workflow_operation_service(completion_config)
     assert status.external_id is not None
-    workflow._finalize_indexing(
-        status.external_id,
-        f"completion-test:{status.id}:packet-crash-finalize-indexing",
-    )
+    workflow.lock_evidence(status.external_id)
     status = runs.status(run_id=status.id)
     assert status.state == "coverage_review"
 

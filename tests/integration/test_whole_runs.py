@@ -522,7 +522,6 @@ def test_a_run_keeps_searching_until_a_page_answers(lab: Any, rounds: int) -> No
         ("scrape", 1),
         ("scrape", 2),
         ("scrape", 3),
-        ("embedding", 1),
         ("claims", 1),
         ("bindings", 1),
     ],
@@ -584,7 +583,7 @@ def test_a_killed_run_with_an_unreadable_page_can_be_continued(
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
 
 
-@pytest.mark.parametrize("event", ["search", "scrape", "embedding", "claims"])
+@pytest.mark.parametrize("event", ["search", "scrape", "claims"])
 def test_a_second_continue_does_not_harm_the_run(lab: Any, event: str) -> None:
     world = _two_questions()
     run = lab(world)

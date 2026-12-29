@@ -354,10 +354,7 @@ class TestDeterministicModelIdentity:
                     (status.id,),
                 )
             workflow = build_workflow_operation_service(config)
-            workflow._finalize_indexing(
-                external_id,
-                f"test:{external_id}:finalize-indexing",
-            )
+            workflow.lock_evidence(external_id)
             status = runs.status(run_id=status.id)
             assert status.state == "coverage_review"
             return runs, status, workflow
@@ -1513,7 +1510,7 @@ def test_autonomous_none_rejected_then_canonical_accepted(monkeypatch):
         )
 
     workflow = build_workflow_operation_service(config)
-    workflow._finalize_indexing(external_id, f"test:{external_id}:finalize-indexing")
+    workflow.lock_evidence(external_id)
     status = runs.status(run_id=status.id)
     assert status.state == "coverage_review"
     run_id = status.id
@@ -1828,10 +1825,7 @@ def test_deterministic_prompt_version_matches_stage_and_call(monkeypatch):
             (status.id,),
         )
     workflow = build_workflow_operation_service(config)
-    workflow._finalize_indexing(
-        external_id,
-        f"test:{external_id}:finalize-indexing",
-    )
+    workflow.lock_evidence(external_id)
     status = runs.status(run_id=status.id)
     assert status.state == "coverage_review"
     run_id = status.id
@@ -1993,10 +1987,7 @@ def test_prompt_version_divergence_fails_terminal_completion(monkeypatch):
             (status.id,),
         )
     workflow = build_workflow_operation_service(config)
-    workflow._finalize_indexing(
-        external_id,
-        f"test:{external_id}:finalize-indexing",
-    )
+    workflow.lock_evidence(external_id)
     status = runs.status(run_id=status.id)
     assert status.state == "coverage_review"
     run_id = status.id

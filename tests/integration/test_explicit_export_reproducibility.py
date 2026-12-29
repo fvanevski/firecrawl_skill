@@ -27,9 +27,6 @@ from firecrawl_skill.research_store.postgres import (
     migrate,
     require_disposable_database_reset,
 )
-from firecrawl_skill.research_store.retrieval.projection.index_checkpoint_service import (
-    IndexCheckpointService,
-)
 from firecrawl_skill.research_store.run_integrity_export import SECTION_ITEM_LIMIT
 
 TEST_DSN = os.environ.get("RESEARCH_STORE_TEST_DATABASE_URL") or ""
@@ -136,22 +133,6 @@ def _create_run_with_asset(config: StoreConfig, label: str):
         rows = cursor.fetchall()
     assert rows
     return current, external_id, rows
-
-
-def _install_checkpoint(config: StoreConfig, run) -> tuple[list[UUID], str]:
-    runs = build_run_service(config)
-    checkpoints = IndexCheckpointService(
-        runs.uow_factory,
-        max_attempts=config.max_index_attempts,
-    )
-    fingerprint = checkpoints.active_fingerprint(run.id)
-    checkpoint = checkpoints.ensure(
-        run.id,
-        lifecycle_revision=run.lifecycle_revision,
-        fingerprint=fingerprint,
-        idempotency_key=f"integrity-test:{uuid4()}",
-    )
-    return list(checkpoint.entity_ids), fingerprint
 
 
 def test_explicit_export_serializer_is_canonical_and_atomic(tmp_path):
@@ -321,9 +302,8 @@ def test_integrity_is_run_scoped_and_ignores_other_run_leases(
     tmp_path, monkeypatch, prepared_export_database
 ):
     config = _config(tmp_path)
-    target, target_external, _target_rows = _create_run_with_asset(config, "target")
+    target, target_external, target_rows = _create_run_with_asset(config, "target")
     other, _other_external, other_rows = _create_run_with_asset(config, "other")
-    target_ids, _fingerprint = _install_checkpoint(config, target)
     with connect(TEST_DSN) as connection, connection.cursor() as cursor:
         other_job = other_rows[0][2]
         other_manifest = other_rows[0][3]
@@ -344,8 +324,8 @@ def test_integrity_is_run_scoped_and_ignores_other_run_leases(
     output = tmp_path / "scoped.json"
     assert store_cli.main(["integrity", target_external, "--output", str(output)]) == 0
     payload = _assert_canonical_file(output)
-    assert payload["index_job_census"]["expected"] == len(target_ids)
-    assert payload["sections"]["index_jobs"]["exact_count"] == len(target_ids)
+    assert payload["index_job_census"]["expected"] == len(target_rows)
+    assert payload["sections"]["index_jobs"]["exact_count"] == len(target_rows)
     assert payload["sections"]["active_leases"]["exact_count"] == 0
     assert all(
         item.get("worker_id") != "other-worker"
@@ -364,7 +344,6 @@ def test_integrity_redacts_entire_artifact_and_stdout(
 ):
     config = _config(tmp_path)
     run, external_id, _rows = _create_run_with_asset(config, "redact")
-    _install_checkpoint(config, run)
     access_key = "AKIAIOSFODNN7EXAMPLE"
     signature = "super-secret-signature"
     with connect(TEST_DSN) as connection, connection.cursor() as cursor:
@@ -398,7 +377,7 @@ def test_integrity_reports_running_live_at_terminal_then_later_completion(
 ):
     config = _config(tmp_path)
     run, external_id, rows = _create_run_with_asset(config, "late")
-    entity_ids, fingerprint = _install_checkpoint(config, run)
+    entity_ids, fingerprint = [row[0] for row in rows], rows[0][1]
     job_id, manifest_id = rows[0][2], rows[0][3]
     with connect(TEST_DSN) as connection, connection.cursor() as cursor:
         cursor.execute(

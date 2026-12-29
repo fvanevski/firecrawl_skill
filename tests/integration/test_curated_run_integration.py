@@ -7,7 +7,7 @@ from threading import Event, Thread
 from uuid import UUID, uuid4
 
 import pytest
-from asset_promotion_test_support import TEST_DSN, _mark_run_index_complete
+from asset_promotion_test_support import TEST_DSN
 from completion_provenance_test_support import seed_authoritative_completion_provenance
 
 from firecrawl_skill.research_store.acquisition.models import ScrapeTransportResult
@@ -221,12 +221,13 @@ def test_curated_four_asset_lifecycle_uses_real_direct_wrappers(
     first_seal = curated.seal_acquisition(external_id)
     second_seal = curated.seal_acquisition(external_id)
     assert first_seal == second_seal
-    assert first_seal["state"] == "indexing"
+    assert first_seal["state"] == "coverage_review"
     assert first_seal["expected_asset_count"] == 4
     assert first_seal["expected_chunk_count"] >= 4
-    assert curated.resume(external_id)["next_action"] == "resume index checkpoint"
+    assert curated.resume(external_id)["next_action"] == (
+        f"frun synthesize {external_id}"
+    )
 
-    _mark_run_index_complete(started.run.id)
     provenance = seed_authoritative_completion_provenance(
         runs.uow_factory, started.run.id
     )
@@ -235,7 +236,7 @@ def test_curated_four_asset_lifecycle_uses_real_direct_wrappers(
         curated.finish(external_id, outcome="satisfied")
 
     current = runs.status(run_id=started.run.id)
-    for next_state in ("coverage_review", "synthesizing", "validating"):
+    for next_state in ("synthesizing", "validating"):
         runs.transition(
             started.run.id,
             next_state,

@@ -35,7 +35,7 @@ class _AssetPromotionSealMixin:
                 cursor,
                 run_id,
                 lifecycle_revision,
-                require_indexing=True,
+                require_lock_state=True,
             )
             self._after_membership_lock(run_id)
             members = self._current_completion_members(uow, cursor, run_id)
@@ -172,7 +172,7 @@ class _AssetPromotionSealMixin:
                 cursor,
                 run_id,
                 expected_lifecycle_revision,
-                require_indexing=True,
+                require_lock_state=True,
             )
             seal = self._load_active_seal(cursor, run_id, for_update=True)
             if seal is None:

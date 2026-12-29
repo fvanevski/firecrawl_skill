@@ -165,8 +165,6 @@ class ContextKeys:
     EXTRACTION_SUCCESS_COUNT = "extraction_success_count"
 
     # Indexing stage output
-    INDEX_BUILD_ID = "index_build_id"
-    INDEX_FINGERPRINT = "index_fingerprint"
 
     # Coverage stage output
     COVERAGE_LEDGER = "coverage_ledger"

@@ -129,13 +129,13 @@ class CuratedSynthesisService:
         status = self._status(external_run_id)
         if status.state == "indexing":
             raise CuratedSynthesisError(
-                f"run {external_run_id} is still indexing; run 'frun resume "
-                f"{external_run_id}' before synthesis"
+                f"run {external_run_id} has no locked evidence; run 'frun "
+                f"seal-acquisition {external_run_id}' before synthesis"
             )
         if status.state not in self._ALLOWED_STATES:
             raise CuratedSynthesisError(
                 f"run {external_run_id} cannot synthesize from {status.state}; "
-                "seal acquisition and complete indexing first"
+                "seal acquisition first"
             )
 
         readiness = self._preflight_semantic(status)

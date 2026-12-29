@@ -423,10 +423,6 @@ def _guard_with_captured_commit():
     service.policy_version = "run-state-v1"
     captured = {}
 
-    def resolve_census(_self, _run_id, supplied, *, missing_reason):
-        del supplied, missing_reason
-        return {"schema_version": "terminal-state-census-v1", "available": True}
-
     def commit(_self, run_id, **kwargs):
         captured["run_id"] = run_id
         captured.update(kwargs)
@@ -440,7 +436,6 @@ def _guard_with_captured_commit():
             "terminal_decision_id": uuid4(),
         }
 
-    service._resolve_state_census = MethodType(resolve_census, service)
     service.commit_terminal_decision = MethodType(commit, service)
     return service, captured
 

@@ -1171,7 +1171,7 @@ class ResearchWorkflowController:
         status: RunStatus,
     ) -> WorkflowDirective | None:
         try:
-            seal = self.retained_completion.prepare(
+            seal = self.retained_completion.prepare_for_indexing(
                 status.id,
                 lifecycle_revision=status.lifecycle_revision,
                 actor_type="controller",

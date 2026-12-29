@@ -316,13 +316,6 @@
       "severity": "error"
     },
     {
-      "column": 30,
-      "path": "src/firecrawl_skill/research_store/checkpoint_orchestrator.py",
-      "name": "bad-assignment",
-      "concise_description": "`CheckpointIndexingStage` is not assignable to attribute `_indexing` with type `IndexingStage`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "src/firecrawl_skill/research_store/cli/evidence.py",
       "name": "missing-attribute",

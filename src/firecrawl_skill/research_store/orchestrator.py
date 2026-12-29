@@ -36,8 +36,11 @@ from firecrawl_skill.research_store.acquisition.ports import AcquisitionExecutor
 from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
 
 from .assessment.coverage import CoverageService
+from .asset_promotion_service import AssetPromotionError, AssetPromotionService
+from .candidate_budget_outcomes import CandidateBudgetAdmissionBoundaryError
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
+from .evidence_lock import lock_evidence
 from .query_policy import (
     deterministic_unscoped_proposal,
     parse_query_structure,
@@ -824,17 +827,10 @@ class ExtractionStage:
 
 
 class IndexingStage:
-    """Build and activate vector index."""
+    """Lock the pages this run may cite. The worker indexes them separately."""
 
-    def __init__(
-        self,
-        run_service: ResearchRunService,
-        config: StoreConfig,
-        corpus_service: Any | None = None,
-    ) -> None:
+    def __init__(self, run_service: ResearchRunService) -> None:
         self.run_service = run_service
-        self.config = config
-        self.corpus_service = corpus_service
 
     def execute(
         self,
@@ -849,160 +845,34 @@ class IndexingStage:
                 "indexing",
                 f"indexing stage requires indexing state, got {run_state}",
             )
-        index_build_id = str(uuid4())
-        index_fingerprint = "default_vector_index"
-        if not (
-            self.corpus_service
-            and getattr(self.corpus_service, "index", None)
-            and getattr(self.corpus_service, "embedder", None)
-        ):
-            return StageResult.failed(
-                "indexing", "vector index and embedding services are required"
-            )
         try:
-            from firecrawl_skill.research_store.retrieval.projection.indexing import (
-                IndexWorker,
-            )
-
-            worker = IndexWorker(
-                uow_factory=self.corpus_service.uow_factory,
-                index=self.corpus_service.index,
-                embedder=self.corpus_service.embedder,
-                queue=getattr(self.corpus_service, "queue", None),
-            )
-            entity_ids = list(
-                dict.fromkeys(
-                    UUID(str(chunk_id))
-                    for asset in context.get("extracted_assets", [])
-                    for chunk_id in asset.chunk_ids
-                )
-            )
-            if not entity_ids:
-                return StageResult.failed(
-                    "indexing", "no exact-run chunks are available for indexing"
-                )
-            batch_result = {
-                "claimed": 0,
-                "complete": 0,
-                "failed": 0,
-                "lease_lost": 0,
-                "embedding_batches": 0,
-                "embedding_texts": 0,
-                "embedding_elapsed_seconds": 0.0,
-            }
-            index_deadline = time.monotonic() + 30.0
-            while True:
-                current = worker.run_batch(
-                    limit=self.corpus_service.config.embedding_batch_size,
-                    entity_ids=entity_ids,
-                )
-                for name in batch_result:
-                    value = current.get(name, 0)
-                    if name == "embedding_elapsed_seconds":
-                        batch_result[name] += float(value)
-                    else:
-                        batch_result[name] += int(value)
-                if current.get("failed", 0) or current.get("lease_lost", 0):
-                    break
-                if current.get("claimed", 0) == 0:
-                    fingerprint = getattr(
-                        self.corpus_service.embedder,
-                        "fingerprint",
-                        index_fingerprint,
-                    )
-                    with self.corpus_service.uow_factory() as uow:
-                        indexed_count = uow.index_jobs.count_complete_manifests(
-                            entity_ids, fingerprint
-                        )
-                    if indexed_count == len(entity_ids):
-                        break
-                    if time.monotonic() >= index_deadline:
-                        break
-                    time.sleep(0.25)
-            elapsed = float(batch_result["embedding_elapsed_seconds"])
-            if batch_result.get("failed", 0) or batch_result.get("lease_lost", 0):
-                return StageResult.failed(
-                    "indexing",
-                    f"vector indexing did not complete cleanly: {batch_result}",
-                )
-            fingerprint = getattr(
-                self.corpus_service.embedder, "fingerprint", index_fingerprint
-            )
-            with self.corpus_service.uow_factory() as uow:
-                indexed_count = uow.index_jobs.count_complete_manifests(
-                    entity_ids, fingerprint
-                )
-            if indexed_count != len(entity_ids):
-                return StageResult.failed(
-                    "indexing",
-                    "exact-run index manifest count mismatch: "
-                    f"expected={len(entity_ids)} complete={indexed_count}",
-                )
-            measured_texts = batch_result["complete"]
-            measured_vectors = batch_result["complete"]
-            if measured_texts == 0:
-                sample_ids = entity_ids[: self.config.embedding_batch_size]
-                with self.corpus_service.uow_factory() as uow:
-                    records = uow.chunks.chunks_for_index(sample_ids)
-                texts = [record["text"] for record in records]
-                if not texts:
-                    return StageResult.failed(
-                        "indexing", "no exact-run texts available for telemetry"
-                    )
-                sample_started = time.monotonic()
-                vectors = self.corpus_service.embedder.batch(texts)
-                elapsed = time.monotonic() - sample_started
-                if len(vectors) != len(texts):
-                    return StageResult.failed(
-                        "indexing", "embedding telemetry sample was incomplete"
-                    )
-                batch_result["embedding_batches"] = 1
-                measured_texts = len(texts)
-                measured_vectors = len(vectors)
-            from .telemetry_service import PerformanceTelemetryService
-
-            with self.corpus_service.uow_factory() as uow:
-                PerformanceTelemetryService(uow.connection).record_embedding_throughput(
-                    run_id,
-                    "indexing",
-                    batch_count=int(batch_result["embedding_batches"]),
-                    vector_count=measured_vectors,
-                    failed_count=batch_result["failed"],
-                    total_texts=measured_texts,
-                    elapsed_seconds=elapsed,
-                    endpoint_url=self.config.embedding_url,
-                    endpoint_model=self.config.embedding_model,
-                    dimension=self.config.embedding_dimension,
-                )
-            index_fingerprint = getattr(
-                self.corpus_service.embedder, "fingerprint", index_fingerprint
-            )
-            logger.info("indexing batch completed: %s", batch_result)
-        except Exception as exc:  # noqa: BLE001
-            return StageResult.failed(
-                "indexing", f"vector indexing worker failed: {exc}"
-            )
-        context[ContextKeys.INDEX_BUILD_ID] = index_build_id
-        context[ContextKeys.INDEX_FINGERPRINT] = index_fingerprint
-        try:
-            self.run_service.transition(
+            seal = lock_evidence(
+                self.run_service,
+                AssetPromotionService(self.run_service.uow_factory),
                 run_id,
-                "coverage_review",
-                expected_revision=run_revision,
-                idempotency_key=f"stage:indexing_done:{run_id}:{uuid4()}",
+                lifecycle_revision=run_revision,
                 actor_type="orchestrator",
                 actor_identifier="IndexingStage",
-                triggering_event="run.coverage_review",
-                reason="indexing complete, evaluating coverage",
             )
-        except (RunStateError, StaleRunRevisionError) as exc:
-            return StageResult.failed("indexing", str(exc))
+        except CandidateBudgetAdmissionBoundaryError:
+            # The resume layer turns this into a question for the operator.
+            raise
+        except (AssetPromotionError, RunStateError, StaleRunRevisionError) as exc:
+            return StageResult.failed("indexing", f"evidence lock failed: {exc}")
+        # Locking may have dropped pages; evidence must use only the locked ones.
+        if "extracted_assets" in context:
+            locked = set(seal.chunk_ids)
+            context["extracted_assets"] = [
+                asset
+                for asset in context["extracted_assets"]
+                if locked.issuperset(asset.chunk_ids)
+            ]
         return StageResult.ok(
             "indexing",
-            "indexing complete, transitioned to coverage_review",
+            "evidence locked, transitioned to coverage_review",
             details={
-                ContextKeys.INDEX_BUILD_ID: index_build_id,
-                ContextKeys.INDEX_FINGERPRINT: index_fingerprint,
+                "asset_membership_seal_id": str(seal.id),
+                "asset_seal_revision": seal.seal_revision,
             },
         )
 
@@ -1827,7 +1697,6 @@ class ResearchOrchestrator:
         evidence_service: Any | None = None,
         acquisition_stage_cls: type[AcquisitionStage] | None = None,
         extraction_stage_cls: type[ExtractionStage] | None = None,
-        indexing_stage_cls: type[IndexingStage] | None = None,
     ) -> None:
         self.run_service = run_service
         self.coverage_service = coverage_service
@@ -1852,8 +1721,7 @@ class ResearchOrchestrator:
             corpus_service=corpus_service,
             extraction_service=extraction_service,
         )
-        _idx_cls = indexing_stage_cls or IndexingStage
-        self._indexing = _idx_cls(run_service, config, corpus_service=corpus_service)
+        self._indexing = IndexingStage(run_service)
         self._evidence_preparation = EvidencePreparationStage(
             run_service,
             coverage_service,
@@ -1952,19 +1820,6 @@ class ResearchOrchestrator:
         stage = self._stages.get(stage_name)
         if stage is None:
             return StageResult.failed("unknown", f"unknown stage: {stage_name}")
-        try:
-            wave_count = context.get(ContextKeys.WAVE_COUNT, 0)
-            self.run_service.record_search_response(
-                run_id,
-                query_text=f"stage:{stage_name}",
-                backend="orchestrator",
-                raw_payload=f"stage invocation: {stage_name}",
-                idempotency_key=f"invocation:{stage_name}:{run_id}:w{wave_count}",
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.debug(
-                "stage invocation recording failed for %s: %s", stage_name, exc
-            )
         start = time.monotonic()
         result = stage.execute(
             run_id, run_revision, coverage_revision, run_state, context

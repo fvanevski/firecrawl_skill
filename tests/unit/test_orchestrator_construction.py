@@ -1,15 +1,9 @@
-"""Construction of the production orchestrator and its resumable failures."""
+"""Construction of the production orchestrator."""
 
 from dataclasses import replace
-from types import SimpleNamespace
-from uuid import uuid4
 
 from firecrawl_skill.research_store.composition import build_orchestrator
 from firecrawl_skill.research_store.config import StoreConfig
-from firecrawl_skill.research_store.orchestration.checkpoint import (
-    INDEX_CHECKPOINT_PENDING_PREFIX,
-    checkpoint_failed_result,
-)
 from firecrawl_skill.research_store.orchestrator import OrchestratorConfig
 
 
@@ -48,20 +42,3 @@ def test_caller_settings_survive_adding_a_resource_governor(tmp_path) -> None:
     assert built.max_adaptive_cycles == 3
     assert built.resume_on_conflict is False
     assert built.host_artifact_supplier is supplier
-
-
-def test_pending_index_checkpoint_is_resumable_not_failed() -> None:
-    run_id = uuid4()
-    status = SimpleNamespace(state="indexing", current_coverage_revision=4)
-    orchestrator = SimpleNamespace(
-        run_service=SimpleNamespace(status=lambda *, run_id: status)
-    )
-
-    result = checkpoint_failed_result(
-        orchestrator, run_id, f"{INDEX_CHECKPOINT_PENDING_PREFIX} two jobs left"
-    )
-
-    assert result.outcome == "resumable"
-    assert result.final_state == "indexing"
-    assert result.coverage_revision == 4
-    assert result.error is None

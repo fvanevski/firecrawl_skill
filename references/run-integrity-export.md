@@ -70,8 +70,8 @@ The audited 1,376-member scenario is covered at both layers: the exact census re
 `integrity-v1` reports an overall status derived from structured domains. Each domain emits `pass`, `failure`, or `inconclusive` plus a machine-readable `reason_code`.
 
 - `membership`: validates active seal counts and checkpoint/set binding; legacy/no-membership history is inconclusive.
-- `indexing`: uses the exact PostgreSQL census. Any non-complete class is a failure; unavailable exact census is inconclusive.
-- `terminal_decision`: fails when the persisted terminal census contains non-complete index work; absent/unstructured historical census is inconclusive.
+- `indexing`: uses the exact PostgreSQL census. Work the worker will still finish is inconclusive (`index_work_pending`); dead, missing or inconsistent work is a failure. For an old run with an index checkpoint, any non-complete class is a failure. Unavailable exact census is inconclusive.
+- `terminal_decision`: fails when the persisted terminal census contains non-complete index work; passes for a locked run without a checkpoint, because it did not wait for the index; absent/unstructured historical census is inconclusive.
 - `search_provenance`: persisted `historical_unresolved` or `unresolved_compatibility` responses are reported as inconclusive rather than reconstructed.
 - `synthesis_completion`: a `completed` run must at minimum expose persisted evidence packets, semantic calls/artifacts, and synthesis stages. Missing persisted provenance is a failure. Presence is diagnostic evidence only; the production completion guard remains authoritative for semantic validity, current packet binding, hashes, claim/evidence coverage, and external/provisional rejection.
 

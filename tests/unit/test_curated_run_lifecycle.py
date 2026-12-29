@@ -332,7 +332,9 @@ def test_curated_four_asset_flow_completes_without_smart_expansion():
     second_seal = service.seal_acquisition(runs.external_id)
     assert first_seal["seal_id"] == second_seal["seal_id"]
     assert first_seal["expected_asset_count"] == 4
-    assert promotions.prepare_calls == 2
+    assert promotions.prepare_calls == 1
+    assert first_seal == second_seal
+    assert first_seal["state"] == "coverage_review"
 
     # Issue #300 makes synthesis an explicit operator boundary. The older
     # issue-212 fixture has no semantic service, so assert the direct shortcut
@@ -340,7 +342,7 @@ def test_curated_four_asset_flow_completes_without_smart_expansion():
     # before exercising the terminal wrapper contract.
     with pytest.raises(CuratedRunError, match="complete authoritative synthesis"):
         service.finish(runs.external_id, outcome="satisfied")
-    for next_state in ("coverage_review", "synthesizing", "validating"):
+    for next_state in ("synthesizing", "validating"):
         runs.transition(
             runs.run_id,
             next_state,
@@ -364,7 +366,7 @@ def test_curated_four_asset_flow_completes_without_smart_expansion():
     ]
 
 
-def test_interrupted_seal_resumes_sealing_before_checkpoint():
+def test_an_interrupted_lock_is_completed_by_repeating_the_command():
     runs, _workflow, subjects, promotions, service = _service(
         subject_count=1,
         fail_seal_once=True,
@@ -379,18 +381,17 @@ def test_interrupted_seal_resumes_sealing_before_checkpoint():
     assert runs.current.state == "indexing"
     assert promotions.get_active_seal(runs.run_id) is None
     resume = service.resume(runs.external_id)
-    assert resume["membership_sealed"] is False
     assert resume["next_action"] == f"frun seal-acquisition {runs.external_id}"
     with pytest.raises(CuratedRunError, match="no active completion membership"):
         service.finish(runs.external_id, outcome="satisfied")
 
     repaired = service.seal_acquisition(runs.external_id)
-    assert repaired["state"] == "indexing"
+    assert repaired["state"] == "coverage_review"
     assert repaired["expected_asset_count"] == 1
     assert runs.transitions.count("extracting") == 1
     assert runs.transitions.count("indexing") == 1
     assert service.resume(runs.external_id)["next_action"] == (
-        "resume index checkpoint"
+        f"frun synthesize {runs.external_id}"
     )
 
 

@@ -108,12 +108,6 @@ class TestCanonicalRouting:
         )
         assert not hasattr(research_store, "FirecrawlSearchAdapter")
         # Composition root explicitly injects bounded stages
-        from firecrawl_skill.research_store.checkpoint_orchestrator import (
-            CheckpointResearchOrchestrator,
-        )
-        from firecrawl_skill.research_store.orchestrator import ResearchOrchestrator
-
-        assert issubclass(CheckpointResearchOrchestrator, ResearchOrchestrator)
         # Verify the composition root passes bounded classes
         import inspect
 

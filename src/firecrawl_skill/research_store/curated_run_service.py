@@ -6,12 +6,13 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from .asset_promotion_service import AssetPromotionService
+from .asset_promotion_service import AssetMembershipSeal, AssetPromotionService
 from .candidate_policy_service import CandidatePolicyError, decision_error_message
 from .completion_provenance import (
     CompletionProvenanceError,
     load_authoritative_completion_provenance,
 )
+from .evidence_lock import lock_evidence
 from .run_service import ResearchRunService, RunStatus
 from .temporal_provenance import (
     TemporalEvidenceError,
@@ -232,6 +233,10 @@ class CuratedRunService:
 
     def seal_acquisition(self, external_run_id: str) -> dict[str, Any]:
         status = self._require_curated(external_run_id)
+        if status.state == "coverage_review":
+            seal = self.promotion_service.get_active_seal(status.id)
+            if seal is not None:
+                return self._seal_result(status, seal)
         preview_check_id: UUID | None = None
         if status.state == "acquiring":
             preview = self.promotion_service.candidate_policy_service.evaluate_completion_admission_preview(
@@ -262,7 +267,9 @@ class CuratedRunService:
             except CandidatePolicyError as exc:
                 raise CuratedRunError(str(exc)) from exc
 
-        seal = self.promotion_service.prepare_for_indexing(
+        seal = lock_evidence(
+            self.run_service,
+            self.promotion_service,
             status.id,
             lifecycle_revision=status.lifecycle_revision,
             actor_type="operator",
@@ -270,6 +277,10 @@ class CuratedRunService:
             policy_version="curated-run-v1",
             completion_admission_preview_id=preview_check_id,
         )
+        return self._seal_result(self.run_service.status(run_id=status.id), seal)
+
+    @staticmethod
+    def _seal_result(status: RunStatus, seal: AssetMembershipSeal) -> dict[str, Any]:
         return {
             "run_id": str(status.id),
             "external_id": status.external_id,
@@ -300,25 +311,15 @@ class CuratedRunService:
     def resume(self, external_run_id: str) -> dict[str, Any]:
         mode_status = self.status(external_run_id)
         status = mode_status.run
-        membership_sealed: bool | None = None
         if mode_status.run_mode != "curated":
             return {
                 **mode_status.to_dict(),
-                "next_action": "resume autonomous index checkpoint",
+                "next_action": f"fresearch continue {external_run_id}",
             }
         if status.state in {"created", "planning", "corpus_review"}:
             next_action = f"frun prepare {external_run_id}"
-        elif status.state in {"acquiring", "extracting"}:
+        elif status.state in {"acquiring", "extracting", "indexing"}:
             next_action = f"frun seal-acquisition {external_run_id}"
-        elif status.state == "indexing":
-            membership_sealed = (
-                self.promotion_service.get_active_seal(status.id) is not None
-            )
-            next_action = (
-                "resume index checkpoint"
-                if membership_sealed
-                else f"frun seal-acquisition {external_run_id}"
-            )
         elif status.state in {"coverage_review", "synthesizing"}:
             next_action = f"frun synthesize {external_run_id}"
         elif status.state == "validating":
@@ -329,10 +330,7 @@ class CuratedRunService:
             )
         else:
             next_action = "none"
-        result = {**mode_status.to_dict(), "next_action": next_action}
-        if membership_sealed is not None:
-            result["membership_sealed"] = membership_sealed
-        return result
+        return {**mode_status.to_dict(), "next_action": next_action}
 
     def _satisfied_finish_ready(self, run_id: UUID) -> bool:
         """Whether read-side authority already admits a satisfied finish."""

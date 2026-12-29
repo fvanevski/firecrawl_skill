@@ -153,7 +153,8 @@ def pre_extraction_scope(
 class CandidatePolicyService:
     """Persist immutable ranking decisions and exact scope-bound budget checks."""
 
-    def __init__(self, uow_factory):
+    def __init__(self, uow_factory, *, lock_state: str = "indexing"):
+        self.lock_state = lock_state
         self.uow_factory = uow_factory
 
     @staticmethod
@@ -351,7 +352,7 @@ class CandidatePolicyService:
         admitted, or the only pages there are.
         """
         with self.uow_factory() as uow, uow.connection.cursor() as cursor:
-            self._require_indexing_revision(uow, cursor, run_id, lifecycle_revision)
+            self._require_lock_revision(uow, cursor, run_id, lifecycle_revision)
             budget = self._run_candidate_budget(uow, run_id, budget)
             cursor.execute(
                 "SELECT metadata->>'run_mode' FROM research_runs WHERE id=%s",
@@ -451,7 +452,7 @@ class CandidatePolicyService:
         budget: CandidateBudget,
     ) -> BudgetDecision:
         with self.uow_factory() as uow, uow.connection.cursor() as cursor:
-            self._require_indexing_revision(uow, cursor, run_id, lifecycle_revision)
+            self._require_lock_revision(uow, cursor, run_id, lifecycle_revision)
             budget = self._run_candidate_budget(uow, run_id, budget)
             measured = self._completion_metrics(uow, cursor, run_id, True)
             metrics = BudgetMetrics(
@@ -601,7 +602,7 @@ class CandidatePolicyService:
             return None
         predecessor_revision = lifecycle_revision - 2
         with self.uow_factory() as uow, uow.connection.cursor() as cursor:
-            self._require_indexing_revision(uow, cursor, run_id, lifecycle_revision)
+            self._require_lock_revision(uow, cursor, run_id, lifecycle_revision)
             budget = self._run_candidate_budget(uow, run_id, budget)
             measured = _measure(
                 uow,
@@ -664,7 +665,7 @@ class CandidatePolicyService:
         overrides copied. Hard violations remain non-overridable.
         """
         with self.uow_factory() as uow, uow.connection.cursor() as cursor:
-            self._require_indexing_revision(uow, cursor, run_id, lifecycle_revision)
+            self._require_lock_revision(uow, cursor, run_id, lifecycle_revision)
             cursor.execute(
                 """SELECT lifecycle_revision FROM corpus_budget_checks
                     WHERE id=%s AND run_id=%s AND phase='completion_admission'
@@ -729,7 +730,7 @@ class CandidatePolicyService:
         *,
         include_evidence: bool = False,
     ) -> BudgetDecision:
-        self._require_indexing_revision(uow, cursor, run_id, lifecycle_revision)
+        self._require_lock_revision(uow, cursor, run_id, lifecycle_revision)
         budget = self._run_candidate_budget(uow, run_id, budget)
         measured = self._completion_metrics(uow, cursor, run_id, include_evidence)
         metrics = BudgetMetrics(
@@ -1032,11 +1033,12 @@ class CandidatePolicyService:
         )
         return int(cursor.fetchone()[0] or 0)
 
-    @staticmethod
-    def _require_indexing_revision(uow, cursor, run_id, revision) -> None:
+    def _require_lock_revision(self, uow, cursor, run_id, revision) -> None:
         state, current = uow.runs._lock_workflow_run(cursor, run_id)
-        if state != "indexing":
-            raise CandidatePolicyError(f"run {run_id} must be indexing; got {state}")
+        if state != self.lock_state:
+            raise CandidatePolicyError(
+                f"run {run_id} must be {self.lock_state}; got {state}"
+            )
         if int(current) != revision:
             raise CandidatePolicyError(
                 f"candidate budget revision is stale: expected {revision}, current {current}"

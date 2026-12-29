@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from .config import StoreConfig
+from .index_census import fingerprint_of_chunks
 from .postgres import connect
 
 
@@ -85,6 +86,34 @@ def resolve_run_id(config: StoreConfig, identifier: str | UUID) -> UUID:
     return UUID(str(row[0]))
 
 
+def _sealed_scope(
+    cursor, run_id: UUID, external_run_id: str, seal
+) -> ReconciliationScope:
+    """Scope of a run whose evidence was locked without waiting for the index."""
+    seal_id, seal_status, seal_sha = seal
+    cursor.execute(
+        """SELECT DISTINCT unnest(chunk_ids) FROM run_asset_membership_members
+            WHERE seal_id=%s AND run_id=%s""",
+        (seal_id, run_id),
+    )
+    chunk_ids = tuple(sorted((UUID(str(row[0])) for row in cursor.fetchall()), key=str))
+    fingerprint = fingerprint_of_chunks(cursor, chunk_ids)
+    if fingerprint is None:
+        raise ReconciliationError("locked evidence has no index manifests")
+    return ReconciliationScope(
+        scope="run",
+        run_id=run_id,
+        external_run_id=external_run_id,
+        checkpoint_id=None,
+        seal_id=UUID(str(seal_id)),
+        seal_status=str(seal_status),
+        fingerprint=fingerprint,
+        definition=_load_definition(cursor, fingerprint),
+        expected_ids=chunk_ids,
+        asset_membership_sha256=str(seal_sha),
+    )
+
+
 def _load_run_scope(config: StoreConfig, identifier: str | UUID) -> ReconciliationScope:
     run_id = resolve_run_id(config, identifier)
     with connect(config.database_url) as connection, connection.cursor() as cursor:
@@ -103,10 +132,18 @@ def _load_run_scope(config: StoreConfig, identifier: str | UUID) -> Reconciliati
             (run_id,),
         )
         checkpoint = cursor.fetchone()
+        cursor.execute(
+            """SELECT id,status,membership_sha256 FROM run_asset_membership_seals
+                WHERE run_id=%s AND status='sealed'""",
+            (run_id,),
+        )
+        seal = cursor.fetchone()
+        if seal is not None and (checkpoint is None or checkpoint[5] != seal[0]):
+            return _sealed_scope(cursor, run_id, external_run_id, seal)
         if checkpoint is None:
             raise ReconciliationError(
-                "run has no completed indexing checkpoint; historical membership "
-                "will not be inferred"
+                "run has neither locked evidence nor a completed indexing "
+                "checkpoint; historical membership will not be inferred"
             )
         (
             checkpoint_id,

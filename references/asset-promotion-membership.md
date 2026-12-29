@@ -123,17 +123,15 @@ ordering before commit. Member chunk arrays must be non-null, sorted, and free
 of duplicates. A syntactically valid but non-addressing hash or inconsistent
 count therefore aborts the sealing transaction.
 
-A new indexing checkpoint must bind to the active seal. Its independently hashed
-chunk membership must exactly equal the seal's persisted chunk IDs and expected
-chunk count. Completion evidence records both checkpoint and asset-membership
-identities, counts, and hashes under the transition ledger's
-`validation_result.completion` object.
+The transition out of `indexing` records the seal's identity, number, counts, and
+hash in the ledger's `validation_result.completion` object. It does not wait for the
+vector index; see [evidence-lock.md](evidence-lock.md).
 
 Sealing is idempotent when the persisted member set is unchanged. Promotion into
-or out of `completion_critical` while a seal is active fails closed. A caller must
-explicitly reopen the seal with the current lifecycle revision, which also
-invalidates any active checkpoint, then apply the membership change and reseal.
-All seal, promotion, and checkpoint writers acquire the run lock before subject
+or out of `completion_critical` while a seal is active fails closed. When a later
+search round reaches the lock, `prepare_for_indexing` reopens the earlier seal with
+the current lifecycle revision, admits the new pages, and writes the next number.
+All seal and promotion writers acquire the run lock before subject
 locks, so concurrent promotion and sealing have one deterministic order.
 
 A late `retained` or `evidence_eligible` asset may still be persisted after a
@@ -151,9 +149,7 @@ current_stage = unknown
 provenance = legacy_unstructured
 ```
 
-No earlier stage, actor, policy, reason, or timestamp is inferred. Existing
-pre-0040 active checkpoints remain readable and resumable through the prior
-checkpoint contract. Creating a new sealed checkpoint for a run containing an
+No earlier stage, actor, policy, reason, or timestamp is inferred. Sealing a run containing an
 unknown historical asset fails with an explicit compatibility error until an
 evidence-bearing forward repair supplies authoritative promotion provenance.
 
@@ -167,7 +163,7 @@ than a direct parser or constant seam. It covers successful, failed, partial,
 and cancelled completion; immutable successful provenance; repeated extraction
 of one candidate into distinct subjects and snapshots; invalid stage skips;
 PostgreSQL rejection of false member/seal hashes and duplicate chunks;
-idempotent sealing; exact checkpoint binding; explicit reopen/reseal CAS;
+idempotent sealing; explicit reopen/reseal CAS;
 deterministic race orderings; interruption recovery; and pre-0040 compatibility.
 
 Issue #217 additionally verifies the canonical stage-specific read fields at

@@ -32,25 +32,18 @@ def _source_and_imports(path: Path) -> tuple[str, set[str]]:
 
 
 class TestProductionSmartComposition:
-    """Canonical production builders must retain bounded/checkpoint semantics."""
+    """Canonical production builders must retain bounded semantics."""
 
-    def test_production_builders_are_bounded_and_checkpoint_aware(self, monkeypatch):
+    def test_production_builders_are_bounded(self, monkeypatch):
         import firecrawl_skill.research_store.composition as container
         from firecrawl_skill.research_store.bounded_orchestrator import (
             BoundedAcquisitionStage,
             BoundedExtractionStage,
         )
-        from firecrawl_skill.research_store.checkpoint_orchestrator import (
-            CheckpointResearchOrchestrator,
-        )
         from firecrawl_skill.research_store.orchestrator import OrchestratorConfig
-        from firecrawl_skill.research_store.retrieval.projection.checkpoint_indexing_stage import (
-            CheckpointIndexingStage,
-        )
 
         run_service = MagicMock()
         run_service.uow_factory = MagicMock()
-        run_service.checkpoint_indexing_enabled = True
 
         acquisition_service = MagicMock()
         strategy_service = MagicMock()
@@ -85,18 +78,8 @@ class TestProductionSmartComposition:
                 orchestrator_config=OrchestratorConfig(),
             )
 
-            assert isinstance(orchestrator, CheckpointResearchOrchestrator)
             assert isinstance(orchestrator._acquisition, BoundedAcquisitionStage)
             assert isinstance(orchestrator._extraction, BoundedExtractionStage)
-            assert isinstance(orchestrator._indexing, CheckpointIndexingStage)
-            assert (
-                orchestrator._execute_stage.__func__
-                is CheckpointResearchOrchestrator._execute_stage
-            )
-            assert (
-                orchestrator._failed_result.__func__
-                is CheckpointResearchOrchestrator._failed_result
-            )
 
 
 class TestResumeDependencyDirection:

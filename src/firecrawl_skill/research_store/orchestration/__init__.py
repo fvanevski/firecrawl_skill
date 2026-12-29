@@ -7,10 +7,6 @@ truth for the orchestration control flow.
 
 from firecrawl_skill.research_store.composition import build_production_orchestrator
 
-from ..orchestration.checkpoint import (
-    checkpoint_execute_stage,
-    checkpoint_failed_result,
-)
 from ..orchestration.commands import RunResearchCommand
 from ..orchestration.lifecycle import run_research
 from ..orchestration.ports import (
@@ -24,8 +20,6 @@ __all__ = [
     "ResumeStatePort",
     "RunResearchCommand",
     "build_production_orchestrator",
-    "checkpoint_execute_stage",
-    "checkpoint_failed_result",
     "run_research",
     "run_resume",
 ]

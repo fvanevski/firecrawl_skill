@@ -1,42 +1,46 @@
-# Indexing checkpoint and terminal-decision contract
+# Evidence lock and terminal decisions
 
-Issue #210 establishes a PostgreSQL-authoritative checkpoint boundary for the
-`indexing -> coverage_review` transition and a structurally atomic boundary for
-terminal lifecycle decisions. Qdrant remains a rebuildable projection and is
-never lifecycle, provenance, census, or exact-membership authority.
+## The lock
 
-## Public checkpoint CLI
+Before a run may answer, the exact set of stored pages it may cite is locked. The
+lock is a numbered row in `run_asset_membership_seals` with its members, counts and
+SHA-256 hashes. Completion requires an active lock and proves that every cited
+passage and its page are inside it.
 
-```text
-frun resume <fr_id> [--batch-size N] [--max-batches N]
-  [--deadline-seconds N] [--initial-backoff-seconds N]
-  [--max-backoff-seconds N]
-```
+| Run | Where it locks | Code |
+|---|---|---|
+| Autonomous, after reading pages | `indexing -> coverage_review` | `IndexingStage` |
+| Curated | `frun seal-acquisition` | `CuratedRunService.seal_acquisition` |
+| Finished by hand from `indexing` | `frun finish` | `WorkflowOperationService.lock_evidence` |
+| Answered from saved pages | `coverage_review` | `RetainedCompletionPromotionService` |
 
-For a run in `indexing`, the command reloads or creates the active checkpoint for
-its current PostgreSQL lifecycle revision, drains only the sealed chunk
-membership, appends each authoritative census observation, and performs a fresh
-row-locked compare-and-swap before advancing to `coverage_review`.
+The first three share `evidence_lock.lock_evidence`; all four share
+`AssetPromotionService.prepare_for_indexing`, which checks the page limits, admits
+the pages and writes the lock.
 
-For a run that remains at the exact `coverage_review` revision produced by a
-completed checkpoint, the command performs a **read-only replay**. It verifies:
+- **Another search round** marks the old lock `reopened` and writes the next number
+  over the larger set. Old locks and their members are kept.
+- **Repeating after an interruption** is safe. A lock made at the run's current
+  revision is reused; one from an earlier revision is replaced.
+- **A page-limit question** still pauses the run in `indexing` for a person.
 
-- the sealed PostgreSQL membership and membership digest;
-- the persisted index fingerprint and unique index definition;
-- a fresh exact PostgreSQL job census and manifest count;
-- the completed checkpoint lifecycle revision; and
-- the immutable transition completion payload.
+## The index is not part of a run
 
-A successful replay returns the original result without invoking the embedder,
-writing an observation, or creating another lifecycle transition. A run that has
-moved beyond that exact revision is not an unchanged retry and fails closed.
+Saving a page queues its index jobs in the same transaction. The index worker
+(`research-db worker`, or `scripts/drain_index_jobs.py`) completes them separately.
+A run chooses passages from PostgreSQL alone, so it never waits for embeddings or
+Qdrant, and an outage of either does not stop an answer. The worker retries each job
+five times over about half a minute, then marks it `dead`. After a longer outage, run
+`research-db index-build --current-config --all` to queue the dead jobs again; until
+then those pages are missing from vector search.
 
-Exit code `0` means the exact sealed census completed and the guarded transition
-was advanced or its immutable result was replayed. Exit code `75` means bounded
-work remains recoverable and the run stays in `indexing`. Exit code `130` means
-cancellation was observed and the checkpoint remains resumable. Exit code `1`
-is fail-closed for invalid setup, changed membership, fingerprint or revision,
-malformed transition evidence, or irrecoverable census classes.
+`research-db integrity` reports unfinished work as `index_work_pending`, and
+`index-reconcile <run>` compares Qdrant with the locked set.
+
+Runs from before this change waited for an *index checkpoint*
+(`indexing_checkpoints`, `indexing_checkpoint_observations`). Nothing writes those
+tables now. They are kept so that old runs can still be read. An interrupted old run
+is continued normally; its unfinished checkpoint is ignored.
 
 ## Atomic terminal decisions
 
@@ -94,17 +98,11 @@ legacy defaults** after migration; every future authoritative writer must supply
 structured values. The migration does not infer historical membership, census
 state, reason codes, or transaction provenance.
 
-Because the PR is not yet merged and migrations are forward-only, a disposable
-development database that previously ran an earlier candidate version of 0039
-must be recreated or restored to the pre-v39 recovery boundary before testing
-this revised migration. Production upgrade scope remains 0038 to the final 0039.
-
 ## Wrapper compatibility and fail-closed routing
 
 Wrapper operation names, invocation identifiers, input object shape, and
-terminal-run status are validated before checkpoint finalization. Invalid
-commands therefore cannot advance an indexing run, complete a checkpoint, append
-a transition, or create an invocation before being rejected. Valid `fsearch` and
+terminal-run status are validated first. Invalid commands therefore cannot append a
+transition or create an invocation before being rejected. Valid `fsearch` and
 `fscrape` paths continue to use the existing
 `WorkflowOperationService` allowlist and lifecycle rules.
 
@@ -118,21 +116,12 @@ a transition, or create an invocation before being rejected. Valid `fsearch` and
 | One transaction identity for both ledgers | guarded terminal command | `test_guarded_terminal_command_persists_one_atomic_semantic_pair` |
 | Concurrent identical terminal retries reuse one pair | guarded idempotent insert/CAS | `test_concurrent_identical_terminal_commands_reuse_one_atomic_pair` |
 | Standalone writer fails before SQL | `TerminalDecisionService.record` | `test_standalone_terminal_decision_service_fails_before_writing` |
-| Public replay is idempotent and read-only | `resume_index_checkpoint.main` | `test_public_resume_replays_completed_checkpoint_without_new_transition` |
 | Invalid wrapper operation has zero mutation | built workflow operation service | `test_invalid_wrapper_operation_is_rejected_without_any_mutation` |
-| Concurrent checkpoint finalization has one transition | row-locked checkpoint finalizer | existing checkpoint terminal integration test |
-| Recoverable work remains nonterminal and bounded | drain/checkpoint stage | existing checkpoint contract and integration tests |
-
-The dedicated `Index checkpoint` workflow executes this matrix against disposable
-PostgreSQL and Qdrant services on Python 3.11 and 3.12. The general CI workflow
-independently runs Ruff checking, Ruff format verification, the full `scripts/`
-test suite on both Python versions, release invariants, and strict campaign
-contract tests.
+| Locking: outages, later rounds, interruptions, simultaneous commands, old runs | `lock_evidence` | `test_evidence_lock.py` |
 
 ## Non-goals
 
 This change does not make Qdrant authoritative, infer historical provenance,
-alter evidence or synthesis completion gates, permit unbounded waits, change
-terminal state names, or absorb later audit-campaign issues. Migration downgrade
+alter evidence or synthesis completion gates, or change terminal state names. Migration downgrade
 remains unsupported; recovery uses a forward repair or the documented pre-v39
 PostgreSQL recovery boundary.

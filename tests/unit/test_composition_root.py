@@ -43,7 +43,6 @@ _UOW_FIELDS = (
 
 _APPLICATION_MODULES_WITHOUT_ROOT = (
     "orchestrator.py",
-    "checkpoint_orchestrator.py",
     "search_provenance.py",
     "run_service.py",
     "fscrape_service.py",

@@ -11,7 +11,12 @@ from uuid import UUID
 
 from firecrawl_skill.research_store.export_serialization import json_default
 
-from .index_census import CENSUS_CLASSES, census_index_jobs
+from .index_census import (
+    CENSUS_CLASSES,
+    PENDING_CLASSES,
+    census_index_jobs,
+    fingerprint_of_chunks,
+)
 
 EXPORT_RUN_SCHEMA_VERSIONS = ("export-run-v1", "export-run-v2")
 INTEGRITY_SCHEMA_VERSIONS = ("integrity-v1",)
@@ -545,12 +550,17 @@ def _diagnostics(
         counts = census.get("counts")
         counts = counts if isinstance(counts, Mapping) else census
         noncomplete = _noncomplete(counts)
+        waiting = checkpoint is None and set(noncomplete) <= set(PENDING_CLASSES)
         domains["indexing"] = {
-            "status": "failure" if noncomplete else "pass",
+            "status": (
+                "pass" if not noncomplete else "inconclusive" if waiting else "failure"
+            ),
             "reason_code": (
-                "index_membership_incomplete"
-                if noncomplete
-                else "index_membership_complete"
+                "index_membership_complete"
+                if not noncomplete
+                else "index_work_pending"
+                if waiting
+                else "index_membership_incomplete"
             ),
             "noncomplete_classes": noncomplete,
             "decision_evidence": census.get("decision_evidence"),
@@ -564,7 +574,12 @@ def _diagnostics(
         }
     else:
         counts = _terminal_counts(terminal)
-        if counts is None:
+        if counts is None and checkpoint is None and seal is not None:
+            domains["terminal_decision"] = {
+                "status": "pass",
+                "reason_code": "terminal_decision_did_not_wait_for_the_index",
+            }
+        elif counts is None:
             domains["terminal_decision"] = {
                 "status": "inconclusive",
                 "reason_code": "terminal_census_unavailable_or_missing",
@@ -860,6 +875,8 @@ def _build_v2(
         seal_id = UUID(str(seal["id"])) if isinstance(seal, Mapping) else None
         checkpoint, checkpoint_ids, fingerprint = _checkpoint(cursor, run_id, seal_id)
         census_ids = seal_ids or checkpoint_ids
+        if fingerprint is None and census_ids:
+            fingerprint = fingerprint_of_chunks(cursor, census_ids)
         index = _index_sections(
             connection,
             cursor,

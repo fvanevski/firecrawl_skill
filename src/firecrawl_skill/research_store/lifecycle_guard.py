@@ -40,8 +40,6 @@ class GuardedResearchRunService(ResearchRunService):
     that inserts ``terminal_decisions`` before the guarded transition insert.
     """
 
-    checkpoint_indexing_enabled = True
-
     def transition(self, run_id: UUID, next_state: str, **command: Any):
         if next_state in TERMINAL_STATES:
             return self._terminal_command(run_id, next_state, **command)
@@ -253,37 +251,6 @@ class GuardedResearchRunService(ResearchRunService):
                 f"Failed to commit terminal decision for run {run_id}: {exc}"
             ) from exc
 
-    def _resolve_state_census(
-        self,
-        run_id: UUID,
-        supplied: dict[str, Any] | None,
-        *,
-        missing_reason: str,
-    ) -> dict[str, Any]:
-        if supplied is not None:
-            return supplied
-        try:
-            from firecrawl_skill.research_store.retrieval.projection.index_checkpoint_service import (
-                IndexCheckpointService,
-            )
-
-            checkpoint = IndexCheckpointService(self.uow_factory).latest_for_terminal(
-                run_id
-            )
-            if checkpoint is not None:
-                return IndexCheckpointService.checkpoint_census(checkpoint)
-        except Exception as exc:  # noqa: BLE001
-            return {
-                "schema_version": "terminal-state-census-v1",
-                "available": False,
-                "reason": f"checkpoint_census_unavailable:{type(exc).__name__}",
-            }
-        return {
-            "schema_version": "terminal-state-census-v1",
-            "available": False,
-            "reason": missing_reason,
-        }
-
     @staticmethod
     def _permitted_transitions():
         from .run_service import PERMITTED_TRANSITIONS
@@ -349,11 +316,7 @@ class GuardedResearchRunService(ResearchRunService):
             else "lifecycle_terminal_command"
         )
         reason_code = str(completion.pop("reason_code", default_reason_code))
-        state_census = self._resolve_state_census(
-            run_id,
-            completion.pop("state_census", None),
-            missing_reason="terminal_command_without_index_census",
-        )
+        state_census = completion.pop("state_census", None)
         decision_id = uuid5(
             NAMESPACE_URL,
             f"firecrawl-skill:{run_id}:{idempotency_key}:terminal-decision",

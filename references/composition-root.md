@@ -56,7 +56,7 @@ root.
 
 ### Orchestration
 
-`ResearchOrchestrator`, `CheckpointResearchOrchestrator`, and
+`ResearchOrchestrator` and
 `ProvenanceResumableResearchOrchestrator` do **not** expose config-driven
 `build(...)` classmethods. The root constructs run/coverage/strategy/acquisition,
 corpus/extraction/evidence, terminal, and stage dependencies and passes them to

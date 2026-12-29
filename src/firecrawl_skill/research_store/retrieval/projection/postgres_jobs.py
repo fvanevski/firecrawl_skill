@@ -112,20 +112,6 @@ class PostgresIndexJobRepository:
             )
             return cur.rowcount == 1
 
-    def count_complete_manifests(self, chunk_ids, fingerprint):
-        if not chunk_ids:
-            return 0
-        with self.__connection.cursor() as cur:
-            cur.execute(
-                """SELECT count(DISTINCT em.chunk_id)
-                FROM embedding_manifests em
-                JOIN index_definitions d ON d.id=em.index_definition_id
-                WHERE em.chunk_id=ANY(%s) AND d.fingerprint=%s
-                  AND em.index_status='complete'""",
-                (chunk_ids, fingerprint),
-            )
-            return int(cur.fetchone()[0])
-
     def finish_job(self, job_id, lease_token, error=None, max_attempts=5):
         if not isinstance(lease_token, UUID):
             raise TypeError(

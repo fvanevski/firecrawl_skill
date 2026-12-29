@@ -26,11 +26,15 @@ class AssetPromotionService(
     """Advance explicit stages and seal the exact completion-critical set."""
 
     DEFAULT_POLICY_VERSION = "completion-membership-v1"
+    # The lifecycle state in which this service may lock a run's evidence.
+    LOCK_STATE = "indexing"
 
     def __init__(self, uow_factory, *, candidate_budget: CandidateBudget | None = None):
         self.uow_factory = uow_factory
         self.candidate_budget = candidate_budget or CandidateBudget.from_env()
-        self.candidate_policy_service = CandidatePolicyService(uow_factory)
+        self.candidate_policy_service = CandidatePolicyService(
+            uow_factory, lock_state=self.LOCK_STATE
+        )
 
 
 __all__ = [

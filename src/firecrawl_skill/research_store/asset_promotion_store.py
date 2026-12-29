@@ -17,72 +17,7 @@ from .asset_promotion_models import (
 
 
 class _AssetPromotionStoreMixin:
-    def _advance_one_indexing_admission(
-        self,
-        run_id: UUID,
-        *,
-        lifecycle_revision: int,
-        actor_type: str,
-        actor_identifier: str | None,
-        policy_version: str,
-    ) -> tuple[UUID, str] | None:
-        with self.uow_factory() as uow, uow.connection.cursor() as cursor:
-            self._lock_run(
-                uow,
-                cursor,
-                run_id,
-                lifecycle_revision,
-                require_indexing=True,
-            )
-            cursor.execute(
-                """SELECT subject.id,subject.current_stage
-                     FROM run_asset_promotion_subjects subject
-                     JOIN research_run_assets asset
-                       ON asset.run_id=subject.run_id
-                      AND asset.snapshot_id=subject.snapshot_id
-                      AND asset.role=subject.role
-                    WHERE subject.run_id=%s
-                      AND subject.current_stage IN ('retained','evidence_eligible')
-                    ORDER BY subject.snapshot_id,subject.role,subject.id
-                    LIMIT 1 FOR UPDATE OF subject""",
-                (run_id,),
-            )
-            row = cursor.fetchone()
-            if row is None:
-                return None
-            subject_id, current_stage = UUID(str(row[0])), str(row[1])
-            if current_stage == "retained":
-                target_stage = "evidence_eligible"
-                reason_code = "retained_asset_admitted_as_evidence"
-                reason = (
-                    "Default non-ranking compatibility policy admitted a retained "
-                    "run asset as evidence eligible"
-                )
-            else:
-                target_stage = "completion_critical"
-                reason_code = "evidence_asset_admitted_to_completion_barrier"
-                reason = (
-                    "Default non-ranking compatibility policy admitted the asset "
-                    "to exact indexing completion membership"
-                )
-            cursor.execute(
-                """UPDATE run_asset_promotion_subjects
-                      SET current_stage=%s,actor_type=%s,actor_identifier=%s,
-                          policy_version=%s,lifecycle_revision=%s,
-                          reason_code=%s,reason=%s
-                    WHERE id=%s""",
-                (
-                    target_stage,
-                    actor_type,
-                    actor_identifier,
-                    policy_version,
-                    lifecycle_revision,
-                    reason_code,
-                    reason,
-                    subject_id,
-                ),
-            )
-            return subject_id, target_stage
+    LOCK_STATE: str
 
     def _assert_no_unknown_run_assets(self, run_id: UUID) -> None:
         with self.uow_factory() as uow, uow.connection.cursor() as cursor:
@@ -215,14 +150,14 @@ class _AssetPromotionStoreMixin:
             members=members,
         )
 
-    @staticmethod
     def _lock_run(
+        self,
         uow,
         cursor,
         run_id: UUID,
         lifecycle_revision: int,
         *,
-        require_indexing: bool,
+        require_lock_state: bool = False,
     ) -> str:
         state, current_revision = uow.runs._lock_workflow_run(cursor, run_id)
         if int(current_revision) != lifecycle_revision:
@@ -230,9 +165,10 @@ class _AssetPromotionStoreMixin:
                 "asset promotion lifecycle revision is stale: "
                 f"expected {lifecycle_revision}, current {current_revision}"
             )
-        if require_indexing and state != "indexing":
+        if require_lock_state and state != self.LOCK_STATE:
             raise AssetPromotionError(
-                f"run {run_id} must be indexing to seal membership; got {state}"
+                f"run {run_id} must be {self.LOCK_STATE} to seal membership; "
+                f"got {state}"
             )
         return str(state)
 

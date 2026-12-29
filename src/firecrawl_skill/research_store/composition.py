@@ -23,7 +23,6 @@ from .acquisition.authority import require_authoritative_acquisition
 from .acquisition.service import AcquisitionService
 from .blob import ContentAddressedBlobStore
 from .budget_policy import DEFAULT_POLICY
-from .checkpoint_orchestrator import CheckpointResearchOrchestrator
 from .config import StoreConfig
 from .corpus_service import CorpusService
 from .coverage_seed_service import CompleteCoverageService
@@ -133,11 +132,11 @@ def build_invocation_service(config: StoreConfig | None = None):
 
 
 def build_workflow_operation_service(config: StoreConfig | None = None):
-    """Build checkpoint-guarded wrapper boundaries over PostgreSQL state."""
-    from .checkpoint_workflow_service import CheckpointWorkflowOperationService
+    """Build wrapper boundaries over PostgreSQL state."""
+    from .workflow_service import WorkflowOperationService
 
     run_service = build_run_service(config)
-    return CheckpointWorkflowOperationService(
+    return WorkflowOperationService(
         run_service,
         build_invocation_service(config),
     )
@@ -420,7 +419,6 @@ def build_orchestrator_instance(
     terminal_config: Any | None = None,
     acquisition_stage_cls: Any | None = None,
     extraction_stage_cls: Any | None = None,
-    indexing_stage_cls: Any | None = None,
 ) -> ResearchOrchestrator:
     """Wire an orchestrator class without making application code a root."""
     from .terminal_decision import TerminalDecisionConfig
@@ -470,7 +468,6 @@ def build_orchestrator_instance(
         evidence_service=evidence_service,
         acquisition_stage_cls=acquisition_stage_cls,
         extraction_stage_cls=extraction_stage_cls,
-        indexing_stage_cls=indexing_stage_cls,
     )
 
 
@@ -485,7 +482,7 @@ def build_production_orchestrator(
     )
 
     return build_orchestrator_instance(
-        CheckpointResearchOrchestrator,
+        ResearchOrchestrator,
         config,
         orchestrator_config=orchestrator_config,
         acquisition_stage_cls=BoundedAcquisitionStage,

@@ -10,7 +10,6 @@ from asset_promotion_test_support import (
     TEST_DSN,
     _advance_to_indexing,
     _insert_candidate,
-    _mark_run_index_complete,
     _promote,
     _request,
     _seed_retained_assets,
@@ -29,9 +28,6 @@ from firecrawl_skill.research_store.composition import (
 )
 from firecrawl_skill.research_store.config import StoreConfig
 from firecrawl_skill.research_store.postgres import connect
-from firecrawl_skill.research_store.retrieval.projection.index_checkpoint_service import (
-    IndexCheckpointService,
-)
 
 pytest_plugins = ("asset_promotion_test_support",)
 
@@ -223,20 +219,8 @@ def test_only_completion_critical_assets_contribute_to_sealed_chunks(
     assert seal.members[0].subject_id == included
     assert seal.expected_chunk_count == len(seal.chunk_ids)
 
-    checkpoint = IndexCheckpointService(
-        runs.uow_factory, max_attempts=promotion_config.max_index_attempts
-    ).ensure(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        fingerprint=IndexCheckpointService(runs.uow_factory).active_fingerprint(
-            status.id
-        ),
-        idempotency_key=f"promotion:{status.id}:checkpoint",
-    )
-    assert checkpoint.entity_ids == seal.chunk_ids
 
-
-def test_shared_snapshot_roles_count_chunks_once_in_checkpoint_membership(
+def test_shared_snapshot_roles_count_chunks_once(
     promotion_config: StoreConfig,
 ):
     _corpus, runs, status, manifest = _seed_retained_assets(promotion_config)
@@ -255,18 +239,6 @@ def test_shared_snapshot_roles_count_chunks_once_in_checkpoint_membership(
     assert seal.expected_asset_count == 2
     assert seal.expected_chunk_count == len(seal.chunk_ids)
     assert sum(len(member.chunk_ids) for member in seal.members) > len(seal.chunk_ids)
-
-    checkpoints = IndexCheckpointService(
-        runs.uow_factory, max_attempts=promotion_config.max_index_attempts
-    )
-    checkpoint = checkpoints.ensure(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        fingerprint=checkpoints.active_fingerprint(status.id),
-        idempotency_key=f"promotion:{status.id}:shared-snapshot",
-    )
-    assert checkpoint.entity_ids == seal.chunk_ids
-    assert checkpoint.expected_count == seal.expected_chunk_count
 
 
 def test_retrying_a_candidate_starts_a_separate_promotion_subject(
@@ -397,53 +369,3 @@ def test_database_rejects_non_addressing_membership_rows(
                 ),
             )
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
-
-
-def test_sealing_is_idempotent_hash_addressed_and_completion_payload_is_queryable(
-    promotion_config: StoreConfig,
-):
-    _corpus, runs, status, _manifest = _seed_retained_assets(promotion_config, count=2)
-    checkpoints = IndexCheckpointService(
-        runs.uow_factory, max_attempts=promotion_config.max_index_attempts
-    )
-    checkpoint = checkpoints.ensure(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        fingerprint=checkpoints.active_fingerprint(status.id),
-        idempotency_key=f"promotion:{status.id}:checkpoint",
-    )
-    first = checkpoints.asset_promotions.get_active_seal(status.id)
-    assert first is not None
-    second = checkpoints.asset_promotions.prepare_for_indexing(
-        status.id, lifecycle_revision=status.lifecycle_revision
-    )
-    assert second == first
-    assert checkpoint.entity_ids == first.chunk_ids
-    assert checkpoint.expected_count == first.expected_chunk_count
-
-    _mark_run_index_complete(status.id)
-    result = checkpoints.finalize(
-        status.id,
-        checkpoint.id,
-        expected_revision=status.lifecycle_revision,
-        idempotency_key=f"promotion:{status.id}:finalize",
-    )
-    assert result.status == "advanced"
-    with connect(_test_dsn()) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            """SELECT validation_result->'completion'->>'asset_membership_seal_id',
-                      validation_result->'completion'->>'asset_membership_sha256',
-                      (validation_result->'completion'->>'asset_expected')::integer,
-                      (validation_result->'completion'
-                        ->>'asset_expected_chunk_count')::integer
-                 FROM research_run_transitions
-                WHERE run_id=%s AND next_state='coverage_review'
-                ORDER BY lifecycle_revision DESC LIMIT 1""",
-            (status.id,),
-        )
-        assert cursor.fetchone() == (
-            str(first.id),
-            first.membership_sha256,
-            first.expected_asset_count,
-            first.expected_chunk_count,
-        )

@@ -9,8 +9,6 @@ B. Fresh lifecycle is a single canonical implementation.
 C. Resume lifecycle is a single canonical implementation.
 D. Facade delegation: ResearchOrchestrator.run delegates to run_research.
 E. Facade delegation: ResumableResearchOrchestrator.run delegates to run_resume.
-F. Checkpoint delegation: CheckpointResearchOrchestrator delegates to
-   orchestration.checkpoint functions.
 G. Composition root produces bounded stages.
 H. Command dataclass is frozen (immutable).
 I. No raw SQL / cursor usage in the orchestration application package.
@@ -193,36 +191,16 @@ class TestCommandDelegation:
         assert isinstance(captured["state_port"], PostgresResumeStateReader)
 
 
-class TestCheckpointDelegation:
-    """AC-F: CheckpointResearchOrchestrator delegates to orchestration.checkpoint."""
-
-    def test_checkpoint_execute_stage_delegates(self):
-        from firecrawl_skill.research_store.checkpoint_orchestrator import (
-            CheckpointResearchOrchestrator,
-        )
-
-        source = inspect.getsource(CheckpointResearchOrchestrator._execute_stage)
-        assert "checkpoint_execute_stage" in source
-
-    def test_checkpoint_failed_result_delegates(self):
-        from firecrawl_skill.research_store.checkpoint_orchestrator import (
-            CheckpointResearchOrchestrator,
-        )
-
-        source = inspect.getsource(CheckpointResearchOrchestrator._failed_result)
-        assert "checkpoint_failed_result" in source
-
-
 class TestCompositionRoot:
     """AC-G: composition root produces bounded stages."""
 
-    def test_build_production_orchestrator_returns_checkpoint_orchestrator(self):
+    def test_build_production_orchestrator_uses_bounded_stages(self):
         from firecrawl_skill.research_store.composition import (
             build_production_orchestrator,
         )
 
         source = inspect.getsource(build_production_orchestrator)
-        assert "CheckpointResearchOrchestrator" in source
+        assert "ResearchOrchestrator" in source
         assert "BoundedAcquisitionStage" in source
         assert "ProductionBoundedExtractionStage" in source
 
@@ -664,8 +642,6 @@ class TestPublicExports:
             "ResumeStatePort",
             "RunResearchCommand",
             "build_production_orchestrator",
-            "checkpoint_execute_stage",
-            "checkpoint_failed_result",
             "run_research",
             "run_resume",
         }

@@ -26,9 +26,7 @@ Usage:
   frun retain <fr_id> <promotion_subject_id> [--reason TEXT]
   frun reject <fr_id> <promotion_subject_id> --reason TEXT
   frun seal-acquisition <fr_id>
-  frun resume <fr_id> [--batch-size N] [--max-batches N]
-       [--deadline-seconds N] [--initial-backoff-seconds N]
-       [--max-backoff-seconds N]
+  frun resume <fr_id>
   frun synthesize <fr_id>
   frun finish <fr_id> --outcome <satisfied|partial|...> [--status complete|failed]
        [--source-manifest FILE] [--answer-file FILE] [--auto-audit]
@@ -101,30 +99,8 @@ case "${1:-}" in
     run_id="${1:-}"
     [[ -n "$run_id" ]] || usage
     shift
-    args=("$run_id")
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --batch-size|--max-batches|--deadline-seconds|--initial-backoff-seconds|--max-backoff-seconds)
-          [[ $# -ge 2 ]] || { echo "ERROR: $1 requires a value" >&2; exit 2; }
-          args+=("$1" "$2")
-          shift 2
-          ;;
-        *) echo "ERROR: unknown resume option: $1" >&2; exit 2 ;;
-      esac
-    done
-    resume_status="$(python3 "$SCRIPT_DIR/curated_run_cli.py" resume "$run_id")"
-    read -r persisted_run_mode checkpoint_ready < <(
-      python3 -c '
-import json,sys
-data=json.load(sys.stdin)
-print(data["run_mode"], int(data.get("next_action") == "resume index checkpoint"))
-' <<<"$resume_status"
-    )
-    if [[ "$persisted_run_mode" == "curated" && "$checkpoint_ready" != "1" ]]; then
-      printf '%s\n' "$resume_status"
-      exit 0
-    fi
-    exec python3 "$SCRIPT_DIR/resume_index_checkpoint.py" "${args[@]}"
+    [[ $# -eq 0 ]] || { echo "ERROR: resume accepts only <fr_id>" >&2; exit 2; }
+    exec python3 "$SCRIPT_DIR/curated_run_cli.py" resume "$run_id"
     ;;
 
   synthesize)
