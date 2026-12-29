@@ -769,3 +769,58 @@ def test_drafting_stops_after_the_last_allowed_draft_is_rejected(
             ],
         )
     assert {item["draft_revision"] for item in rejected} == {1, 2, 3, 4, 5}
+
+
+class _MiscitingHost(_SchemaValidHostSupplier):
+    """Add a section whose citation contradicts the evidence, in early drafts."""
+
+    def __init__(self, *, bad_drafts: int) -> None:
+        super().__init__()
+        self.bad_drafts = bad_drafts
+        self.drafts: list[dict] = []
+
+    def supply(self, *, semantic_context, schema, **call_kwargs):
+        result = super().supply(
+            semantic_context=semantic_context, schema=schema, **call_kwargs
+        )
+        if semantic_context["stage"] == "draft":
+            self.drafts.append(json.loads(call_kwargs["user_prompt"]))
+            if len(self.drafts) <= self.bad_drafts:
+                sections = result.value["report_sections"]
+                reference = sections[0]["claim_references"][0]
+                sections.append(
+                    {
+                        "section_id": "miscited",
+                        "title": "Miscited",
+                        "body": "The authoritative source states the integration fact.",
+                        "claim_references": [
+                            {**reference, "relationship": "contradicts"}
+                        ],
+                    }
+                )
+        elif semantic_context["stage"] == "citation_pass":
+            data = json.loads(call_kwargs["user_prompt"])
+            result.value["draft_revision"] = data["draft_revision"]
+        return result
+
+
+def test_run_finishes_after_a_draft_cites_evidence_wrongly(promotion_config) -> None:
+    supplier = _MiscitingHost(bad_drafts=1)
+    curated, _started, external_id = _prepare_sealed_coverage_review(
+        replace(
+            promotion_config,
+            host_artifact_supplier=supplier,
+            generative_model="host-model-placeholder",
+        ),
+        execution_mode="agent_led",
+    )
+
+    rejected = curated.synthesize(external_id)
+    assert rejected["synthesis"]["stages"]["draft"]["status"] == "failed"
+    assert "relationship: must equal 'supports'" in rejected["synthesis"]["error"]
+
+    result = curated.synthesize(external_id)
+
+    assert result["synthesis"]["overall_status"] == "completed"
+    finished = curated.finish(external_id, outcome="satisfied")
+    assert finished.run.state == "completed"

@@ -106,6 +106,21 @@ def validate_structured_payload(
         return [f"{path}: expected {'|'.join(types)}"]
     if "enum" in schema and value not in schema["enum"]:
         errors.append(f"{path}: value is not in enum")
+    if "const" in schema and value != schema["const"]:
+        errors.append(f"{path}: must equal {schema['const']!r}")
+    for keyword in ("oneOf", "anyOf"):
+        if not schema.get(keyword):
+            continue
+        outcomes = [
+            validate_structured_payload(value, option, path)
+            for option in schema[keyword]
+        ]
+        matched = sum(not outcome for outcome in outcomes)
+        if not matched:
+            # Report the nearest option, so a retry is told what to correct.
+            errors.extend(min(outcomes, key=len))
+        elif keyword == "oneOf" and matched > 1:
+            errors.append(f"{path}: matches more than one oneOf option")
     if isinstance(value, dict):
         properties = schema.get("properties", {})
         for key in schema.get("required", []):

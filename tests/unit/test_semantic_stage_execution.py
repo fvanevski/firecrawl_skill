@@ -228,6 +228,56 @@ def test_json_decode_length_retry_expands_output_budget(monkeypatch):
     assert result.attempts[0]["finish_reason"] == "length"
 
 
+def test_wrong_alternative_is_retried_with_what_to_correct(monkeypatch):
+    monkeypatch.setattr(
+        model_gateway, "probe_local", lambda *_args, **_kwargs: {"status": "available"}
+    )
+    prompts = []
+
+    def fake_request(_url, payload, _headers, _timeout):
+        prompts.append(payload["messages"][1]["content"])
+        relationship = "context" if len(prompts) == 1 else "supports"
+        answer = {"claim_id": "a", "relationship": relationship}
+        message = {"content": json.dumps(answer)}
+        return {"choices": [{"finish_reason": "stop", "message": message}]}, "r", 200
+
+    monkeypatch.setattr(model_gateway, "_request_json", fake_request)
+    result = model_gateway.call_structured(
+        "local",
+        "chat",
+        "system",
+        "user",
+        {
+            "type": "object",
+            "oneOf": [
+                {
+                    "properties": {
+                        "claim_id": {"const": claim_id},
+                        "relationship": {"const": relationship},
+                    }
+                }
+                for claim_id, relationship in (("a", "supports"), ("b", "qualifies"))
+            ],
+        },
+        max_attempts=2,
+    )
+
+    assert result.value == {"claim_id": "a", "relationship": "supports"}
+    assert "$.relationship: must equal 'supports'" in prompts[1]
+
+
+def test_alternatives_accept_any_match_but_one_of_needs_exactly_one():
+    options = [{"type": "string"}, {"enum": ["x"]}, {"type": "null"}]
+    validate = model_gateway.schema_errors
+
+    assert validate("y", {"oneOf": options}) == []
+    assert validate("x", {"oneOf": options}) == [
+        "$: matches more than one oneOf option"
+    ]
+    assert validate("x", {"anyOf": options}) == []
+    assert validate(3, {"anyOf": options}) != []
+
+
 def test_claim_binding_forces_length_expansion(monkeypatch):
     service = _SemanticRecorder()
     captured = {}
