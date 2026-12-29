@@ -10,7 +10,7 @@ import pytest
 from asset_promotion_test_support import TEST_DSN, _mark_run_index_complete
 from psycopg import sql
 
-from firecrawl_skill.model_gateway import StructuredResult
+from firecrawl_skill.model_gateway import StructuredResult, schema_errors
 from firecrawl_skill.research_store.acquisition.models import ScrapeTransportResult
 from firecrawl_skill.research_store.composition import (
     build_curated_run_service,
@@ -824,3 +824,44 @@ def test_run_finishes_after_a_draft_cites_evidence_wrongly(promotion_config) -> 
     assert result["synthesis"]["overall_status"] == "completed"
     finished = curated.finish(external_id, outcome="satisfied")
     assert finished.run.state == "completed"
+
+
+def test_each_citation_alternative_in_the_draft_schema_stands_alone(
+    promotion_config,
+) -> None:
+    """Some servers enforce only the alternatives and drop the rules beside them."""
+    schemas = []
+
+    class Host(_SchemaValidHostSupplier):
+        def supply(self, *, semantic_context, schema, **call_kwargs):
+            if semantic_context["stage"] == "draft":
+                schemas.append(schema)
+            return super().supply(
+                semantic_context=semantic_context, schema=schema, **call_kwargs
+            )
+
+    curated, _started, external_id = _prepare_sealed_coverage_review(
+        replace(
+            promotion_config,
+            host_artifact_supplier=Host(),
+            generative_model="host-model-placeholder",
+        ),
+        execution_mode="agent_led",
+    )
+    curated.synthesize(external_id)
+
+    reference = schemas[0]["properties"]["report_sections"]["items"]["properties"][
+        "claim_references"
+    ]["items"]
+    (alternative,) = reference["oneOf"]
+    good = {
+        "claim_id": alternative["properties"]["claim_id"]["const"],
+        "passage_ids": alternative["properties"]["passage_ids"]["items"]["enum"],
+        "relationship": "supports",
+    }
+    assert schema_errors(good, alternative) == []
+    for name in good:
+        partial = {key: value for key, value in good.items() if key != name}
+        assert schema_errors(partial, alternative) != []
+    assert schema_errors({**good, "note": "extra"}, alternative) != []
+    assert schema_errors("not an object", alternative) != []

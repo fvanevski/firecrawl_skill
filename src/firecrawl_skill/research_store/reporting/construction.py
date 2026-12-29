@@ -1522,8 +1522,13 @@ class LocalSynthesisService:
         reference_schema = schema["properties"]["report_sections"]["items"][
             "properties"
         ]["claim_references"]["items"]
+        # Each alternative repeats the rules of the item around it: some servers,
+        # Basalt among them, enforce only the alternatives.
         reference_schema["oneOf"] = [
             {
+                "type": "object",
+                "required": list(reference_schema["required"]),
+                "additionalProperties": False,
                 "properties": {
                     "claim_id": {"const": claim_id},
                     "passage_ids": {
@@ -1532,7 +1537,7 @@ class LocalSynthesisService:
                         "minItems": 1,
                     },
                     "relationship": {"const": binding["relationship"]},
-                }
+                },
             }
             for claim_id, binding in binding_by_claim.items()
         ]
