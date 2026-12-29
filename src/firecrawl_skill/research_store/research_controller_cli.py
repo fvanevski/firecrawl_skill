@@ -9,7 +9,9 @@ from typing import Any
 from uuid import UUID
 
 from .operator_action_service import validate_public_action_id
+from ..outage import ServiceUnavailable, stop_on_outage
 from .research_controller_contract import (
+    ACTION_RESTORE_SERVICE,
     DELIVERY_HOST_HANDOFF,
     DELIVERY_MODES,
     DISPOSITION_BLOCKED,
@@ -136,68 +138,85 @@ def _exit_code(payload: dict[str, Any]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .research_controller import build_research_controller
+    from psycopg import OperationalError
 
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = build_parser().parse_args(argv)
     try:
-        controller = build_research_controller()
-        if args.command == "run":
-            value = controller.run(
-                " ".join(args.objective),
-                retained_only=bool(args.retained_only),
-                curated=bool(args.curated),
-                delivery_mode=args.delivery_mode,
-            )
-        elif args.command == "continue":
-            value = controller.continue_run(args.run_id)
-        elif args.command == "status":
-            value = controller.status(args.run_id)
-        elif args.command == "result":
-            value = controller.result(args.run_id)
-        elif args.command == "action":
-            value = controller.action(args.action_id)
-        elif args.command == "approve":
-            value = controller.approve(
-                args.action_id,
-                reason=args.reason,
-                authorized_by=args.authorized_by,
-            )
-        elif args.command == "resolve":
-            value = controller.resolve(
-                args.action_id,
-                accept_proposed_intent=bool(args.accept_proposed_intent),
-                reason=args.reason,
-                authorized_by=args.authorized_by,
-            )
-        elif args.command == "fork":
-            value = controller.fork(
-                args.action_id,
-                " ".join(args.revised_objective),
-                reason=args.reason,
-                authorized_by=args.authorized_by,
-            )
-        elif args.command == "curate":
-            value = controller.curate(
-                args.action_id,
-                retain_subject_ids=[UUID(value) for value in args.retain],
-                reject_rest=bool(args.reject_rest),
-                reason=args.reason,
-                authorized_by=args.authorized_by,
-            )
-        else:  # pragma: no cover - argparse enforces the command set.
-            raise AssertionError(args.command)
-    except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+        with stop_on_outage():
+            value = _run_command(args)
+    except (
+        KeyError,
+        OperationalError,
+        RuntimeError,
+        ServiceUnavailable,
+        TypeError,
+        ValueError,
+    ) as exc:
+        if isinstance(exc, OperationalError):
+            exc = ServiceUnavailable("PostgreSQL", exc)
+        outage = exc if isinstance(exc, ServiceUnavailable) else None
         value = WorkflowRuntimeResult(
             schema_version=RUNTIME_RESULT_SCHEMA_VERSION,
             command=args.command,
             disposition=DISPOSITION_BLOCKED,
             diagnostics=bounded_messages([exc]),
-            run_id=getattr(args, "run_id", None),
+            run_id=(outage and outage.run_id) or getattr(args, "run_id", None),
             action_id=getattr(args, "action_id", None),
+            action_kind=ACTION_RESTORE_SERVICE if outage else None,
         )
     payload = _emit(value)
     return _exit_code(payload)
+
+
+def _run_command(args: argparse.Namespace) -> Any:
+    from .research_controller import build_research_controller
+
+    controller = build_research_controller()
+    if args.command == "run":
+        return controller.run(
+            " ".join(args.objective),
+            retained_only=bool(args.retained_only),
+            curated=bool(args.curated),
+            delivery_mode=args.delivery_mode,
+        )
+    if args.command == "continue":
+        return controller.continue_run(args.run_id)
+    if args.command == "status":
+        return controller.status(args.run_id)
+    if args.command == "result":
+        return controller.result(args.run_id)
+    if args.command == "action":
+        return controller.action(args.action_id)
+    if args.command == "approve":
+        return controller.approve(
+            args.action_id,
+            reason=args.reason,
+            authorized_by=args.authorized_by,
+        )
+    if args.command == "resolve":
+        return controller.resolve(
+            args.action_id,
+            accept_proposed_intent=bool(args.accept_proposed_intent),
+            reason=args.reason,
+            authorized_by=args.authorized_by,
+        )
+    if args.command == "fork":
+        return controller.fork(
+            args.action_id,
+            " ".join(args.revised_objective),
+            reason=args.reason,
+            authorized_by=args.authorized_by,
+        )
+    if args.command == "curate":
+        return controller.curate(
+            args.action_id,
+            retain_subject_ids=[UUID(value) for value in args.retain],
+            reject_rest=bool(args.reject_rest),
+            reason=args.reason,
+            authorized_by=args.authorized_by,
+        )
+    # argparse enforces the command set.
+    raise AssertionError(args.command)
 
 
 if __name__ == "__main__":

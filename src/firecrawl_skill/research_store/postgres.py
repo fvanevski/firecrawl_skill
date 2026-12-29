@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
+from ..outage import report_outage
+
 if TYPE_CHECKING:
     from .postgres_uow_core import PostgresRepositoryContext, PostgresRepositoryView
 
@@ -33,7 +35,11 @@ def connect(database_url: str):
         raise RuntimeError(
             "PostgreSQL support requires psycopg 3 (pip install 'psycopg[binary]')"
         ) from exc
-    return psycopg.connect(database_url)
+    try:
+        return psycopg.connect(database_url)
+    except psycopg.OperationalError as exc:
+        report_outage("PostgreSQL", exc)
+        raise
 
 
 def require_disposable_database_reset(

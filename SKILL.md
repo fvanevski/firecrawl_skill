@@ -37,7 +37,8 @@ Treat `schema_version`, `disposition`, and the associated typed fields as machin
 - `operator_action_required`: obtain the requested human decision using the returned public `oa_<uuid>` action.
 - `terminal_completed`: objective is authoritatively satisfied.
 - `terminal_partial`: terminal, but `objective_satisfied=false`; report limitations rather than treating exit status as success.
-- `blocked` / `failed`: report the typed blocker/failure; do not invent recovery choreography.
+- `blocked` with `action_kind` `restore_service`: a service the run needs (Firecrawl, the model, blob storage or PostgreSQL) could not be used, and the diagnostics name it. This is not a research finding. Tell the user; once the service works again, run `fresearch continue` with the same `run_id`. If `run_id` is null, start the question again.
+- Other `blocked` / `failed`: report the typed blocker/failure; do not invent recovery choreography.
 - `cancelled`: terminal cancellation.
 
 After argument parsing, runtime failures that cannot be bound to an existing persisted run/action return a versioned `workflow-runtime-result-v1` machine result. Argparse usage/exit-2 behavior is reserved for actual command-line syntax or argument-shape errors.

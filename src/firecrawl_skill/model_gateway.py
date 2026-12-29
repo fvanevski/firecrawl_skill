@@ -14,6 +14,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from .outage import report_outage
+
 from firecrawl_skill.research_store.semantic_service import (
     redact_sensitive,
     validate_structured_payload,
@@ -177,6 +179,10 @@ class StructuredResult:
         self.artifact_ids = tuple(artifact_ids)
 
 
+class _RequestRefused(RuntimeError):
+    """The model server works, but not with this request."""
+
+
 def _request_json(url, payload, headers, timeout):
     request = Request(
         url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
@@ -191,7 +197,8 @@ def _request_json(url, payload, headers, timeout):
             )
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:MAX_RAW_EXCERPT]
-        raise RuntimeError(f"HTTP {exc.code}: {_redact(body)}") from exc
+        error = _RequestRefused if exc.code in {400, 413, 422} else RuntimeError
+        raise error(f"HTTP {exc.code}: {_redact(body)}") from exc
 
 
 def call_structured(
@@ -245,6 +252,7 @@ def call_structured(
     artifacts = []
     output_budget = max_output_tokens
     last_error = ""
+    unanswered = False
     for attempt_number in range(1, max_attempts + 1):
         started = time.monotonic()
         structured_mode = "json_schema"
@@ -325,6 +333,7 @@ def call_structured(
             url = config["base_url"] + "/chat/completions"
         try:
             raw, request_id, http_status = _request_json(url, payload, headers, timeout)
+            unanswered = False
             content, envelope = (
                 _gemini_content(raw) if provider == "gemini" else _json_content(raw)
             )
@@ -481,6 +490,7 @@ def call_structured(
                     output_budget = min(output_budget * 2, 32768)
         except (RuntimeError, URLError, TimeoutError, ValueError) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
+            unanswered = not isinstance(exc, _RequestRefused)
             attempts.append(
                 {
                     "attempt": attempt_number,
@@ -534,6 +544,8 @@ def call_structured(
         if semantic_persistence is not None
         else ()
     )
+    if unanswered:
+        report_outage("model", final_error)
     return StructuredResult(
         None,
         provenance,

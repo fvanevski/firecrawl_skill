@@ -36,6 +36,8 @@ TERMINAL_DISPOSITIONS = frozenset(
     }
 )
 
+ACTION_RESTORE_SERVICE = "restore_service"
+
 _MAX_DIAGNOSTICS = 12
 _MAX_TEXT = 500
 
@@ -122,6 +124,7 @@ class WorkflowRuntimeResult:
     diagnostics: tuple[str, ...] = ()
     run_id: str | None = None
     action_id: str | None = None
+    action_kind: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +134,7 @@ class WorkflowRuntimeResult:
             "diagnostics": list(self.diagnostics),
             "run_id": self.run_id,
             "action_id": self.action_id,
+            "action_kind": self.action_kind,
         }
 
 

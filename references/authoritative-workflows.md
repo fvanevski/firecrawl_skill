@@ -40,6 +40,28 @@ and stops with an error if another process has it.
   and returns `blocked`, or the result if the run has ended. It does not mark the run
   failed.
 
+## When a service is down
+
+If Firecrawl, the model, blob storage or PostgreSQL cannot be used, the run stops where
+it is (`outage.py`). The command returns `blocked` with `action_kind`
+`restore_service`, names the service and exits with 75. The stop is treated like a kill:
+nothing is recorded as a finding, no attempt limit is used up, and `continue` goes on
+from the same place. If PostgreSQL was down before the run was created, `run_id` is null.
+
+- **Searches.** The run stops if Firecrawl cannot be reached, or if every search of the
+  first round fails. If only some fail, or a later search is rejected by a working
+  Firecrawl, the run goes on and the result lists them under `limitations`.
+- **Pages.** One unreadable page is not an outage. The run stops only if Firecrawl itself
+  gives no usable reply.
+- **The model.** A refused request (HTTP 400, 413 or 422) or an invalid answer is not an
+  outage. No reply after three tries is.
+- **Qdrant, the embedding service and Valkey** are not needed for an answer
+  (`evidence-lock.md`).
+
+The signal is a `BaseException`, so that no broad `except Exception` can turn an outage
+into a result. It is raised only while `fresearch` runs; other commands get the original
+error.
+
 ## Canonical final delivery
 
 `host_handoff` is the default normal-agent delivery mode:

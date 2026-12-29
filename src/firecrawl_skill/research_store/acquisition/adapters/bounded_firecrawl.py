@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -32,6 +33,18 @@ from ...provider_preflight import (
 from ..models import SearchAdapterResult
 
 _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
+
+
+# What the Firecrawl command prints when it gets no usable reply from Firecrawl.
+# A page that cannot be reached is reported in other words, by Firecrawl itself.
+_UNREACHABLE = re.compile(
+    r"connect E[A-Z]+|getaddrinfo E[A-Z_]+|socket hang up|read ECONNRESET"
+    r"|status code 50[234]"
+)
+
+
+def firecrawl_is_unreachable(error: str | None) -> bool:
+    return bool(error and _UNREACHABLE.search(error))
 
 
 class BoundedFirecrawlSearchAdapter:

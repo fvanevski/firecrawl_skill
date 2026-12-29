@@ -13,6 +13,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from firecrawl_skill.research_domain import serialize_model
 
+from ..outage import ServiceUnavailable, stop_on_outage
 from .assessment.coverage import CoverageService
 from .asset_promotion_models import AssetPromotionError
 from .candidate_budget_outcomes import (
@@ -46,6 +47,7 @@ from .operator_action_service import (
 )
 from .orchestrator import OrchestratorConfig, OrchestratorResult
 from .research_controller_contract import (
+    ACTION_RESTORE_SERVICE,
     CONTROLLER_POLICY_SCHEMA_VERSION,
     DELIVERY_HOST_HANDOFF,
     DELIVERY_SELF_SYNTHESIZED,
@@ -195,6 +197,26 @@ class ResearchWorkflowController:
     def continue_run(self, external_id: str) -> WorkflowDirective | ResearchResult:
         """Advance the run, unless another process is already doing so."""
         external_id = validate_public_run_id(external_id)
+        try:
+            with stop_on_outage():
+                return self._continue_run(external_id)
+        except ServiceUnavailable as outage:
+            outage.run_id = external_id
+            try:
+                with stop_on_outage():
+                    status = self.run_service.status(external_id=external_id)
+            except ServiceUnavailable:
+                raise outage from None
+            if status.state in TERMINAL_STATES:
+                return self.result(external_id)
+            return self._directive(
+                status,
+                DISPOSITION_BLOCKED,
+                action_kind=ACTION_RESTORE_SERVICE,
+                diagnostics=[outage],
+            )
+
+    def _continue_run(self, external_id: str) -> WorkflowDirective | ResearchResult:
         status = self.run_service.status(external_id=external_id)
         if status.state in TERMINAL_STATES:
             return self.result(external_id)
@@ -582,6 +604,7 @@ class ResearchWorkflowController:
                     "the model gave no usable search plan, so the first searches used "
                     "the questions as written"
                 )
+            limitations.extend(self._searches_that_never_ran(status))
             try:
                 policy = self._load_policy(status)
                 delivery_mode = policy.delivery_mode
@@ -628,6 +651,15 @@ class ResearchWorkflowController:
             limitations=bounded_messages(limitations),
             source_compliance=self._source_compliance(status),
         )
+
+    def _searches_that_never_ran(self, status: RunStatus) -> list[str]:
+        with self.run_service.uow_factory() as uow:
+            failed = uow.search_responses.failed_searches(status.id)
+        return [
+            f"the search {item.query_text!r} could not run: {item.error}"
+            for item in failed
+            if not item.ran
+        ]
 
     def _searched_questions_as_written(self, status: RunStatus) -> bool:
         events = self.invocation_service.list_events(

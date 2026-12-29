@@ -474,12 +474,13 @@ class AcquisitionService:
                             "planned search query text does not match the persisted "
                             "plan row"
                         )
-                    if plan_query[1] == "pending":
+                    # A search that could not run may be tried again under a new key.
+                    if plan_query[1] in {"pending", "failed"}:
                         cur.execute(
                             """UPDATE search_plan_queries
                                SET status='running'
                                WHERE id=%s AND plan_id=%s AND run_id=%s
-                                 AND status='pending'""",
+                                 AND status IN ('pending','failed')""",
                             (plan_query_id, plan_id, run_id),
                         )
                     elif plan_query[1] != "running":

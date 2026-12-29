@@ -195,6 +195,7 @@ def test_completed_result_without_verifiable_handoff_is_blocked() -> None:
         )
     )
     controller._searched_questions_as_written = lambda _status_value: False
+    controller._searches_that_never_ran = lambda _status_value: []
     controller._source_compliance = lambda _status_value: None
 
     result = controller.result(PUBLIC_ID)

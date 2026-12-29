@@ -15,6 +15,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 
+from ..outage import report_outage
+from .acquisition.adapters.bounded_firecrawl import firecrawl_is_unreachable
 from .acquisition.ports import CandidateScrapeAdapter
 from .assessment.coverage import CoverageService
 from .config import StoreConfig
@@ -323,6 +325,8 @@ class BoundedExtractionStage:
                     "CandidateScrapeAdapter"
                 )
             result = adapter.scrape_url(requested_url, include_temporal_sidecar=True)
+            if firecrawl_is_unreachable(result.transport_error):
+                report_outage("Firecrawl", result.transport_error)
             page.ended_at = result.responded_at
             page.raw = result.raw_payload
             raw_preflight = result.transport_metadata.get("preflight")

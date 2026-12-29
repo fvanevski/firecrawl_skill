@@ -62,6 +62,10 @@ class _SearchResponses:
         del run_id
         return list(self.executed)
 
+    def failed_searches(self, run_id: UUID) -> list[Any]:
+        del run_id
+        return []
+
 
 class _ExtractionAttempts:
     def __init__(self, attempted: int, succeeded: int) -> None:
@@ -216,6 +220,7 @@ class _AcquisitionService(DeterministicPlannedTemporalAcquisitionService):
                 )
             )
         result = SimpleNamespace(
+            status="succeeded",
             search_response_id=response_id,
             candidate_count=len(candidates),
             candidates=candidates,
@@ -283,6 +288,7 @@ class _CandidatePolicyService:
             "content_sha256": "f" * 64,
         }
         return SimpleNamespace(
+            status="succeeded",
             check_id=self.check_id,
             result=result,
             overridden_limits=self.overridden_limits,
@@ -897,6 +903,7 @@ class _AcquisitionService_acquisition_review(
     def execute_search(self, run_id: UUID, query_text: str, **kwargs: Any) -> Any:
         self.calls.append({"run_id": run_id, "query_text": query_text, **kwargs})
         return SimpleNamespace(
+            status="succeeded",
             search_response_id=uuid4(),
             candidate_count=0,
             candidates=[],

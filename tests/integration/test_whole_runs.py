@@ -71,7 +71,8 @@ class World:
         self.bad_plans = 0
         self.official_rounds = 99
         self.rejected_drafts = 0
-        self.firecrawl_down = False
+        self.down: set[str] = set()
+        self.failing_search = ""
         self.unreadable: set[str] = set()
         self._lock = threading.Lock()
         self._stop_at: tuple[str, int] | None = None
@@ -113,13 +114,18 @@ class World:
         if held:
             reached.set()
             release.wait(RUN_SECONDS)
+        if event in self.down:
+            raise RuntimeError("simulated outage")
 
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
-        if self.firecrawl_down:
+        if argv[0] in self.down:
+            self.events[f"refused {argv[0]}"] += 1
             return {"error": "Error: connect ECONNREFUSED 127.0.0.1:3002"}
         if argv[0] == "search":
             self.seen("search")
             query = argv[1]
+            if self.failing_search and self.failing_search in query:
+                return {"error": "Error: Request failed with status code 500"}
             number = int(query.rsplit(" ", 1)[1]) if query[-1].isdigit() else 1
             found = self.rounds[min(number, len(self.rounds)) - 1]
             web = [
@@ -1144,25 +1150,142 @@ def test_an_answer_does_not_need_the_index_services(lab: Any, setting: str) -> N
     _assert_completed(result, run.world, ANSWER)
 
 
-@pytest.mark.xfail(strict=True, reason="outages are not reported yet: #411")
-@pytest.mark.parametrize("service", ["firecrawl", "model", "blob", "postgres"])
-def test_an_outage_is_named_and_the_run_can_go_on(
-    lab: Any, tmp_path: Path, service: str
-) -> None:
-    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
-    run = lab(world)
-    env = {
-        "firecrawl": {},
-        "model": {"GENERATIVE_URL": f"{CLOSED}/v1"},
-        "blob": {"BLOB_ROOT": "/proc/nowhere"},
-        "postgres": {"DATABASE_URL": "postgresql://postgres@127.0.0.1:1/none"},
-    }[service]
-    world.firecrawl_down = service == "firecrawl"
-    result = run.run("run", QUESTION, **env)
-    assert result["exit"] != 0, result
+def _assert_paused(result: dict[str, Any], service: str) -> None:
+    assert result["exit"] == 75, result
+    assert result["disposition"] == "blocked", result
+    assert result["action_kind"] == "restore_service", result
     assert not result.get("terminal"), result
-    named = " ".join(result["diagnostics"]).lower()
-    assert service in named, named
-    world.firecrawl_down = False
-    if service != "postgres":
-        _assert_completed(run.run("continue", result["run_id"]), world, ANSWER)
+    assert service in " ".join(result["diagnostics"]), result
+
+
+@pytest.mark.parametrize("service", ["Firecrawl", "model", "blob storage"])
+def test_an_outage_is_named_and_the_run_can_go_on(lab: Any, service: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {
+        "Firecrawl": {},
+        "model": {"GENERATIVE_URL": f"{CLOSED}/v1"},
+        "blob storage": {"BLOB_ROOT": "/proc/nowhere"},
+    }[service]
+    if service == "Firecrawl":
+        run.world.down = {"search", "scrape"}
+    result = run.run("run", QUESTION, **env)
+    # Trying again during the outage must not use up any limit.
+    for _ in range(4):
+        _assert_paused(result, service)
+        result = run.run("continue", result["run_id"], **env)
+    _assert_paused(result, service)
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_postgresql_outage_is_named_by_every_command(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    down = {"DATABASE_URL": "postgresql://postgres@127.0.0.1:1/none"}
+    run_id = f"fr_{uuid4().hex}"
+    for args in (("run", QUESTION), ("continue", run_id), ("status", run_id)):
+        _assert_paused(run.run(*args, **down), "PostgreSQL")
+
+
+@pytest.mark.parametrize(
+    "step", ["intent", "plan", "labels", "claims", "bindings", "scrape"]
+)
+def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
+    lab: Any, step: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    run.world.down = {step}
+    result = run.run("run", QUESTION)
+    for _ in range(4):
+        _assert_paused(result, "Firecrawl" if step == "scrape" else "model")
+        result = run.run("continue", result["run_id"])
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("step", ["outline", "draft", "citations"])
+def test_a_model_outage_while_writing_the_report_is_named(lab: Any, step: str) -> None:
+    run = lab(_two_questions())
+    run.world.down = {step}
+    result = run.run(*WITH_REPORT)
+    for _ in range(4):
+        _assert_paused(result, "model")
+        result = run.run("continue", result["run_id"])
+    run.world.down = set()
+    _assert_reported(run, run.run("continue", result["run_id"]))
+
+
+@pytest.mark.parametrize("step", ["search", "scrape", "claims"])
+def test_a_postgresql_outage_during_a_run_is_named(lab: Any, step: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    name = run.dsn.rsplit("/", 1)[1]
+    run.world.stop_at(step)
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    with connect(TEST_DSN) as control:
+        control.autocommit = True
+        control.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS false')
+        try:
+            control.execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = %s",
+                (name,),
+            )
+            run.world.release()
+            result = run.finish(process)
+        finally:
+            control.execute(f'ALTER DATABASE "{name}" ALLOW_CONNECTIONS true')
+    _assert_paused(result, "PostgreSQL")
+    assert result["run_id"] == run.run_id(), result
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_blob_storage_lost_during_a_run_is_named(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    blobs = Path(run.env["BLOB_ROOT"])
+    run.world.stop_at("scrape")
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    blobs.chmod(0o500)
+    try:
+        run.world.release()
+        result = run.finish(process)
+    finally:
+        blobs.chmod(0o700)
+    _assert_paused(result, "blob storage")
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_search_that_failed_is_listed_and_the_run_goes_on(lab: Any) -> None:
+    run = lab(_two_questions())
+    run.world.failing_search = "port"
+    result = run.run(*WITH_REPORT)
+    listed = [text for text in result["limitations"] if "could not run" in text]
+    assert result["terminal"] and result["exit"] == 0, result
+    assert listed and all("port" in text and "500" in text for text in listed), result
+
+
+def test_a_follow_up_search_that_always_fails_does_not_stop_the_run(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", OTHER)]))
+    run.world.failing_search = "round 2"
+    result = run.run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert "round 2" in " ".join(result["limitations"]), result
+
+
+def test_firecrawl_lost_before_a_follow_up_search_is_named(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("a", OTHER), _pages("b", ANSWER)]))
+    run.world.stop_at("plan", 2)
+    process = run.start("run", QUESTION)
+    assert run.world.wait_until_stopped()
+    run.world.down = {"search"}
+    run.world.release()
+    result = run.finish(process)
+    _assert_paused(result, "Firecrawl")
+    run.world.down = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_finding_nothing_is_not_an_outage(lab: Any) -> None:
+    result = lab(World({QUESTION: ANSWER}, [{}])).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert "could not" not in " ".join(result["limitations"]), result
