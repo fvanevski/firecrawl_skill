@@ -417,7 +417,8 @@ scripts/research-db export-run 'fr_<uuid>' --output run.json
 
 ### `reset-firecrawl-research`
 
-Destroys configured PostgreSQL, Qdrant, Valkey, and blob data. Use only after reviewing exact targets and backups.
+Destroys configured PostgreSQL, Qdrant, Valkey, and blob data. Use only after reviewing exact targets and backups. It expects a clean, current `main`;
+`--any-branch` accepts another checkout and applies that checkout's migrations.
 
 ### `index-prune --force`
 
