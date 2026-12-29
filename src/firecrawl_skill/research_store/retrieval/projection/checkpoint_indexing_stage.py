@@ -257,6 +257,14 @@ class CheckpointIndexingStage:
         )
         if telemetry_error:
             details["telemetry_warning"] = telemetry_error
+        # Sealing may have dropped pages; evidence must use only the sealed ones.
+        if "extracted_assets" in context:
+            sealed = set(checkpoint.entity_ids)
+            context["extracted_assets"] = [
+                asset
+                for asset in context["extracted_assets"]
+                if sealed.issuperset(asset.chunk_ids)
+            ]
         context[ContextKeys.INDEX_BUILD_ID] = str(checkpoint.id)
         context[ContextKeys.INDEX_FINGERPRINT] = fingerprint
         return StageResult.ok(

@@ -263,6 +263,9 @@ class OperatorActionService:
                 context.scope_fingerprint,
                 context.violated_limits,
             )
+            limits, explanation = self.candidate_policy.describe_soft_limits(
+                uow, context.check_id, unresolved
+            )
             payload = {
                 "internal": {
                     "check_id": str(context.check_id),
@@ -271,7 +274,8 @@ class OperatorActionService:
                 },
                 "public": {
                     "authorization_required": True,
-                    "reason": "candidate budget soft exception requires explicit human approval",
+                    "reason": f"{explanation}. Approve to continue anyway.",
+                    "exceeded_limits": limits,
                 },
             }
             action = self._ensure_action(

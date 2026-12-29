@@ -16,13 +16,22 @@ Ranking output is immutable audit evidence in `candidate_rankings`. Each row is 
 
 Candidate/corpus limits are evaluated in three persisted phases. Canonical controller planning additionally snapshots the configured `CandidateBudget` beside the immutable planning resource budget and persists the overlapping planned-acquisition extraction-attempt cap as the stricter of those two hard limits. Planned scheduling and restart consume that persisted cap, and the canonical planned-acquisition stage now persists a `pre_extraction` candidate-policy check over the deterministic discovered/selected scope before it constructs extraction requests or transitions the run to `extracting`. Any hard candidate-budget violation therefore rejects the run before provider extraction/ingestion can begin. Later candidate-policy checks for the same planned run reuse the same persisted candidate budget rather than re-reading process-local configuration.
 
-1. `pre_extraction`: candidate composition and projected extraction attempts are checked before constructing or invoking direct-scrape transport. In the canonical planned path, hard violations are enforced at this boundary and unresolved soft violations stop before extraction with the existing exact scope-bound operator-override requirement. A matching persisted override can authorize an identical-scope replay; hard violations remain non-overridable and a changed scope does not inherit the prior soft authorization.
+1. `pre_extraction`: candidate composition and projected extraction attempts are checked before constructing or invoking direct-scrape transport. In the canonical planned path, hard violations are enforced at this boundary and soft violations that dropping generic pages cannot resolve stop before extraction with the existing exact scope-bound operator-override requirement. A matching persisted override can authorize an identical-scope replay; hard violations remain non-overridable and a changed scope does not inherit the prior soft authorization.
 2. `post_extraction`: actual PostgreSQL-retained bytes, chunks, per-asset contribution, generic-page share, and extraction-attempt counts are checked after successful extraction.
 3. `completion_admission`: the exact evidence-eligible/completion-critical PostgreSQL subject set is checked while the run lifecycle row is locked, before admission to completion-critical membership.
 
 Hard limits are never overridable. The default hard limits are candidate count, total retained bytes, total chunks, and exploratory extraction attempts. Soft limits are generic-page share and per-asset chunk contribution. A soft violation is **not accepted** until a matching override exists.
 
 The completion-membership seal recomputes the locked final set and requires it to match an accepted `completion_admission` check. Direct promotion to `completion_critical` has the same gate, so callers cannot bypass the policy by avoiding the normal preparation loop. The membership and policy checks remain PostgreSQL-authoritative and use the existing lifecycle compare-and-swap lock; Qdrant, presentation exports, provisional synthesis, and inferred history cannot satisfy the gate.
+
+### Generic pages
+
+At most `max_generic_page_share` (25%) of a run's pages may be generic: home pages, topic hubs, search pages, reference pages, and URLs that cannot be classified. A run over that share drops its lowest-ranked extra generic pages and continues:
+
+- Before extraction, the share is measured over the pages selected for fetching. `fsearch` gives a dropped page's place to the next ordinary result. Dropped candidates stay in the persisted scope as `rejected`, with the reason. A search that fetches nothing is measured over all of its results.
+- Before sealing, failed downloads can push the share back over the limit, so extra generic pages are rejected again with reason code `generic_page_share_exceeded`. Evidence and indexing then use only the sealed pages.
+
+The run still stops for approval when dropping cannot help or is not its decision: only generic pages were found, the objective names the page, the run is curated, or the evidence was already prepared from the retained corpus. The request states the numbers, for example `3 of 9 pages (33%) are generic (...); the limit is 25%`, with the same values under `exceeded_limits`.
 
 ## Exact soft overrides
 

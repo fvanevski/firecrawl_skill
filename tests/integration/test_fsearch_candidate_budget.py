@@ -21,7 +21,10 @@ from firecrawl_skill.research_store.composition import build_policy_fsearch_serv
 from firecrawl_skill.research_store.config import StoreConfig
 from firecrawl_skill.research_store.domain import SearchAdapterResult, utcnow
 from firecrawl_skill.research_store.fsearch_policy_service import PolicyFSearchError
-from firecrawl_skill.research_store.fsearch_service import FSearchRequest
+from firecrawl_skill.research_store.fsearch_service import (
+    FSearchError,
+    FSearchRequest,
+)
 from firecrawl_skill.research_store.postgres import (
     connect,
     migrate,
@@ -317,3 +320,55 @@ def test_changed_candidate_scope_does_not_reuse_prior_override(policy_store):
     assert changed_decision is not None
     assert changed_decision.check_id != decision.check_id
     assert not changed_decision.accepted
+
+
+def test_extra_generic_results_are_replaced_by_the_next_ordinary_page(policy_store):
+    _runs, status, external_id = _prepared_run(policy_store)
+    # With no hub penalty the hub ranks third, so rank alone would fetch it.
+    adapter = _StaticSearchAdapter(
+        [
+            {"url": "https://example.org/2026/first-story", "title": "First"},
+            {"url": "https://example.org/2026/second-story", "title": "Second"},
+            {"url": "https://apnews.com/hub/one", "title": "Hub"},
+            {"url": "https://example.org/2026/third-story", "title": "Third"},
+            {"url": "https://example.org/2026/fourth-story", "title": "Fourth"},
+        ]
+    )
+    service = build_policy_fsearch_service(
+        policy_store,
+        search_adapter_factory=lambda: adapter,
+    )
+    service.ranking_policy = replace(service.ranking_policy, generic_page_penalty=0.0)
+    fetched: list[str] = []
+
+    class _DirectScrape:
+        def execute(self, _run_id, requests, **_kwargs):
+            fetched.extend(str(item.candidate_id) for item in requests)
+            raise RuntimeError("stop after selection")
+
+    service.direct_scrape_factory = _DirectScrape
+    with pytest.raises(FSearchError, match="stop after selection"):
+        service.execute(
+            FSearchRequest(
+                "ordinary pages first",
+                external_id,
+                scrape_limit=3,
+                idempotency_key="generic-replacement",
+                external_invocation_id=f"fc_{uuid4().hex}",
+            )
+        )
+
+    with connect(TEST_DSN) as connection, connection.cursor() as cursor:
+        cursor.execute(
+            """SELECT candidate_id::text,url,decision,rationale
+                 FROM candidate_rankings WHERE run_id=%s""",
+            (status.id,),
+        )
+        rows = {row[0]: row[1:] for row in cursor.fetchall()}
+    assert [rows[item][0] for item in fetched] == [
+        f"https://example.org/2026/{name}-story"
+        for name in ("first", "second", "third")
+    ]
+    (hub,) = [row for row in rows.values() if "/hub/" in row[0]]
+    assert hub[1] == "rejected"
+    assert "rejected as an extra generic page" in hub[2]

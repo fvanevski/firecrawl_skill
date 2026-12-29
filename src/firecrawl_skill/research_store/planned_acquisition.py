@@ -16,7 +16,13 @@ from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID, uuid4
 
-from .acquisition.candidate_ranking import CandidateBudget, classify_url
+from .acquisition.candidate_ranking import (
+    CandidateBudget,
+    UrlType,
+    classify_url,
+    is_generic_url_type,
+    limit_generic_pages,
+)
 from .acquisition.models import AcquisitionResult
 from .acquisition.temporal_acquisition import TemporalAcquisitionService
 from .bounded_orchestrator import (
@@ -348,6 +354,7 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
         scheduled_occurrences: list[tuple[CandidateOccurrenceRecord, str]] = []
         policy_rankings_by_candidate: dict[str, dict[str, Any]] = {}
         planned_selected_candidate_ids: list[UUID] = []
+        exact_source_candidate_ids: set[UUID] = set()
         candidate_targets: dict[str, list[str]] = context.setdefault(
             "candidate_coverage_items", {}
         )
@@ -663,6 +670,8 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                     scheduled_candidates.add(cid_str)
                     selected_candidate_id = UUID(cid_str)
                     planned_selected_candidate_ids.append(selected_candidate_id)
+                    if candidate_exact_requirement_ids:
+                        exact_source_candidate_ids.add(selected_candidate_id)
                     policy_row = policy_rankings_by_candidate.get(cid_str)
                     if policy_row is not None:
                         policy_row["decision"] = "selected"
@@ -679,6 +688,50 @@ class DeterministicPlannedAcquisitionStage(BoundedAcquisitionStage):
                     outstanding_exact_requirement_ids.difference_update(reservation_ids)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("acquisition query failed: %s — %s", query_text, exc)
+
+        if replay is None and planned_selected_candidate_ids:
+            kept = limit_generic_pages(
+                [
+                    is_generic_url_type(
+                        UrlType(policy_rankings_by_candidate[str(item)]["url_type"])
+                    )
+                    for item in planned_selected_candidate_ids
+                ],
+                len(planned_selected_candidate_ids),
+                authority.candidate_budget.max_generic_page_share,
+                protected={
+                    index
+                    for index, item in enumerate(planned_selected_candidate_ids)
+                    if item in exact_source_candidate_ids
+                },
+            )
+            dropped = {
+                str(item)
+                for index, item in enumerate(planned_selected_candidate_ids)
+                if index not in kept
+            }
+            if dropped:
+                logger.info("dropped %d extra generic pages", len(dropped))
+                for cid_str in dropped:
+                    row = policy_rankings_by_candidate[cid_str]
+                    row["decision"] = "rejected"
+                    row["selected_ordinal"] = None
+                    row["decision_reason"] = "extra generic page"
+                    candidate_targets.pop(cid_str, None)
+                planned_selected_candidate_ids = [
+                    planned_selected_candidate_ids[index] for index in kept
+                ]
+                for ordinal, kept_id in enumerate(planned_selected_candidate_ids):
+                    policy_rankings_by_candidate[str(kept_id)]["selected_ordinal"] = (
+                        ordinal
+                    )
+                scheduled_occurrences = [
+                    pair
+                    for pair in scheduled_occurrences
+                    if str(pair[0].candidate_id) not in dropped
+                ]
+                candidate_ids = [item for item in candidate_ids if item not in dropped]
+                extraction_attempt_count -= len(dropped)
 
         if policy_rankings_by_candidate:
             policy_rankings = list(policy_rankings_by_candidate.values())

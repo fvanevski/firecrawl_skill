@@ -17,9 +17,14 @@ from firecrawl_skill.research_store.acquisition.candidate_ranking import (
     check_corpus_budget,
     classify_url,
     is_generic_url_type,
+    limit_generic_pages,
 )
 
+from .exact_source_authority import canonical_source_identity
 from .run_budget_authority import load_persisted_candidate_budget
+
+
+GENERIC_PAGE_SHARE_LIMIT = "max_generic_page_share"
 
 
 class CandidatePolicyError(RuntimeError):
@@ -34,9 +39,11 @@ class BudgetMetrics:
     generic_page_count: int
     extraction_attempts: int
     per_asset_chunk_counts: Mapping[str, int]
+    # Pages the generic share is measured against; None means every candidate.
+    generic_page_base: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        value: dict[str, Any] = {
             "candidate_count": self.candidate_count,
             "total_bytes": self.total_bytes,
             "total_chunks": self.total_chunks,
@@ -44,6 +51,9 @@ class BudgetMetrics:
             "extraction_attempts": self.extraction_attempts,
             "per_asset_chunk_counts": dict(sorted(self.per_asset_chunk_counts.items())),
         }
+        if self.generic_page_base is not None:
+            value["generic_page_base"] = self.generic_page_base
+        return value
 
 
 @dataclass(frozen=True)
@@ -88,6 +98,24 @@ class _CheckContent:
     content_sha256: str
 
 
+def pre_extraction_generic_pages(
+    rankings: Sequence[Mapping[str, Any]],
+    selected_candidate_ids: Sequence[UUID],
+) -> tuple[int, int | None]:
+    """Count generic pages among those selected for fetching, and their base.
+
+    A search that fetches nothing is measured over all of its results.
+    """
+
+    selected = {str(item) for item in selected_candidate_ids}
+    count = sum(
+        is_generic_url_type(UrlType(str(row["url_type"])))
+        for row in rankings
+        if not selected or str(row["candidate_id"]) in selected
+    )
+    return count, len(selected) or None
+
+
 def pre_extraction_scope(
     rankings: Sequence[Mapping[str, Any]],
     selected_candidate_ids: Sequence[UUID],
@@ -102,7 +130,7 @@ def pre_extraction_scope(
             "decision": str(row["decision"]),
             "selected_ordinal": row.get("selected_ordinal"),
         }
-        for key in ("search_response_id", "candidate_occurrence_id"):
+        for key in ("search_response_id", "candidate_occurrence_id", "decision_reason"):
             value = row.get(key)
             if value is not None:
                 item[key] = str(value)
@@ -256,13 +284,17 @@ class CandidatePolicyService:
             budget = self._run_candidate_budget(uow, run_id, budget)
             current = self._asset_metrics(uow, cursor, run_id)
             attempts = self._attempts(cursor, run_id) + len(selected_candidate_ids)
+        generic_page_count, generic_page_base = pre_extraction_generic_pages(
+            rankings, selected_candidate_ids
+        )
         metrics = BudgetMetrics(
             len(rankings),
             current.total_bytes,
             current.total_chunks,
-            sum(is_generic_url_type(UrlType(str(row["url_type"]))) for row in rankings),
+            generic_page_count,
             attempts,
             current.per_asset_chunk_counts,
+            generic_page_base,
         )
         scope = pre_extraction_scope(rankings, selected_candidate_ids)
         return self._record_check(
@@ -300,6 +332,117 @@ class CandidatePolicyService:
             {"asset_ids": sorted(metrics.per_asset_chunk_counts)},
             invocation_id=invocation_id,
         )
+
+    def effective_budget(self, run_id: UUID, fallback: CandidateBudget):
+        """Return the budget that this run's checks use."""
+        with self.uow_factory() as uow:
+            return self._run_candidate_budget(uow, run_id, fallback)
+
+    def extra_generic_subjects(
+        self,
+        run_id: UUID,
+        lifecycle_revision: int,
+        budget: CandidateBudget,
+    ) -> tuple[UUID, ...]:
+        """Return the proposed sources to drop to meet the generic-page share.
+
+        Empty when nothing needs dropping, or when only a person can decide: the
+        run is curated, or the excess is pages the objective names, pages already
+        admitted, or the only pages there are.
+        """
+        with self.uow_factory() as uow, uow.connection.cursor() as cursor:
+            self._require_indexing_revision(uow, cursor, run_id, lifecycle_revision)
+            budget = self._run_candidate_budget(uow, run_id, budget)
+            cursor.execute(
+                "SELECT metadata->>'run_mode' FROM research_runs WHERE id=%s",
+                (run_id,),
+            )
+            mode = cursor.fetchone()
+            if mode is not None and mode[0] == "curated":
+                return ()
+            spec = uow.runs.get_research_spec(run_id)
+            payload = spec["payload"] if spec is not None else {}
+            required = {
+                canonical_source_identity(item.get("canonical_url"))
+                for item in payload.get("exact_source_requirements") or ()
+            } - {None}
+            cursor.execute(
+                """SELECT subject.id,subject.current_stage,
+                          COALESCE(candidate.canonical_url,source.canonical_url),
+                          ARRAY[candidate.canonical_url,candidate.original_url,
+                                source.canonical_url,snapshot.requested_url,
+                                snapshot.final_url]
+                     FROM run_asset_promotion_subjects subject
+                     JOIN asset_snapshots snapshot ON snapshot.id=subject.snapshot_id
+                     JOIN sources source ON source.id=snapshot.source_id
+                     LEFT JOIN search_candidates candidate
+                       ON candidate.id=subject.candidate_id
+                     LEFT JOIN LATERAL (
+                       SELECT min(occurrence.rank) AS best
+                         FROM candidate_occurrences occurrence
+                        WHERE occurrence.candidate_id=subject.candidate_id
+                     ) provider ON TRUE
+                    WHERE subject.run_id=%s AND subject.current_stage
+                          IN ('evidence_eligible','completion_critical')
+                    ORDER BY provider.best NULLS LAST,subject.created_at,subject.id""",
+                (run_id,),
+            )
+            rows = cursor.fetchall()
+        kept = limit_generic_pages(
+            [is_generic_url_type(classify_url(str(row[2] or ""))) for row in rows],
+            len(rows),
+            budget.max_generic_page_share,
+            protected={
+                index
+                for index, row in enumerate(rows)
+                if row[1] == "completion_critical"
+                or required & {canonical_source_identity(url) for url in row[3]}
+            },
+        )
+        return tuple(
+            UUID(str(row[0])) for index, row in enumerate(rows) if index not in kept
+        )
+
+    def describe_soft_limits(
+        self, uow: Any, check_id: UUID, limit_names: Sequence[str]
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Return the exceeded limits as numbers and as one plain sentence."""
+        with uow.connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT phase,soft_violations,generic_page_count,candidate_count,
+                          jsonb_array_length(
+                            COALESCE(scope->'selected_candidate_ids','[]'::jsonb))
+                     FROM corpus_budget_checks WHERE id=%s""",
+                (check_id,),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            raise CandidatePolicyError("budget check disappeared")
+        phase, violations, generic_pages, candidates, selected = row
+        pages = int(selected) if phase == "pre_extraction" and selected else candidates
+        limits: list[dict[str, Any]] = []
+        sentences: list[str] = []
+        for item in violations:
+            name = str(item["limit_name"])
+            if name not in limit_names:
+                continue
+            observed, allowed = item["observed_value"], item["limit_value"]
+            entry = {"limit": name, "observed": observed, "allowed": allowed}
+            if name == GENERIC_PAGE_SHARE_LIMIT:
+                entry.update(generic_pages=int(generic_pages), pages=int(pages))
+                sentences.append(
+                    f"{generic_pages} of {pages} pages ({observed:.0%}) are generic "
+                    "(home pages, topic hubs, search or reference pages); "
+                    f"the limit is {allowed:.0%}"
+                )
+            else:
+                sentences.append(
+                    f"one source has {observed} passages; the limit is {allowed}"
+                    if name == "max_per_asset_contribution_chunks"
+                    else f"{name} is {observed}; the limit is {allowed}"
+                )
+            limits.append(entry)
+        return limits, "; ".join(sentences)
 
     def evaluate_completion_admission(
         self,
@@ -1082,6 +1225,7 @@ def _check(metrics: BudgetMetrics, budget: CandidateBudget) -> BudgetCheckResult
         metrics.extraction_attempts,
         metrics.per_asset_chunk_counts,
         budget=budget,
+        generic_page_base=metrics.generic_page_base,
     )
 
 
