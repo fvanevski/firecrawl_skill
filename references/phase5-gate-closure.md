@@ -71,7 +71,7 @@ redeclared retired module names as string literals.
 The repository's existing #269 dynamic-target contract correctly rejected those
 literals. Central remediation therefore removed the duplicate inventory entirely.
 The current test reads `FORBIDDEN_MODULES` from
-`tests/contract/test_issue_269_final_topology.py` by AST and applies exact-module
+`tests/contract/test_package_boundary.py` by AST and applies exact-module
 or descendant matching. This also avoids the later false-positive class where a
 substring check could confuse canonical `research_store.budget_policy` with the
 retired top-level module `budget_policy`.
@@ -254,7 +254,7 @@ the eventual merged `main` SHA when the gate is restarted:
    alter configuration, scope, version, baseline, or suppressions to manufacture
    a pass.
 5. **Focused regression authority.** Run
-   `pytest -q -p no:cacheprovider tests/contract/test_phase5_gate_remediation.py tests/contract/test_exact_head_ci_evidence.py tests/contract/test_issue_269_final_topology.py`.
+   `pytest -q -p no:cacheprovider tests/contract/test_phase5_gate_remediation.py tests/contract/test_exact_head_ci_evidence.py tests/contract/test_package_boundary.py`.
 6. **Structural evidence.** Run
    `python tools/phase5_architecture_metrics.py --source-sha <EXACT_SHA> --output /tmp/phase5-architecture-comparison.json`
    and return the generated metrics plus exact SHA. Treat metrics as review

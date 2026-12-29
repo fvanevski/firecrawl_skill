@@ -27,7 +27,7 @@ A pure unit regression uses timezone-aware `datetime` values, requires exact `is
 The two candidate-changed supplemental integration modules introduced into the PR manifest no longer use module-level `pytest_plugins`, which is prohibited by the deterministic PR-head assessment preflight:
 
 - `tests/integration/test_asset_promotion_migration_compat.py`
-- `tests/integration/test_issue_215_completion_budget.py`
+- `tests/integration/test_completion_budget.py`
 
 Both now import `asset_promotion_test_support` directly and expose `promotion_config` from that imported support module, matching the already-reviewed direct-fixture pattern used elsewhere in the slice. No runner/profile exception or test-root change is introduced.
 

@@ -58,14 +58,14 @@ Issue/audit/remediation records that preserve superseded command behavior are ex
 
 Fast/contract authority includes:
 
-- `tests/contract/test_issue314_handoff_skill_surface.py`: public surface, schema linkage, host-handoff stage behavior, v2 provenance fields/tamper rejection, documentation boundary.
-- `tests/unit/test_issue310_research_controller.py`: completed status fails closed when the canonical handoff is not verifiable.
-- compatibility and documentation contracts under `tests/contract/test_documented_workflows.py`, `test_issue302_operator_guidance.py`, `test_issue310_fresearch_surface.py`, `test_phase5_gate_remediation.py`, `test_rc10_skill_guidance.py`, and `test_workflow.py`.
+- `tests/contract/test_fresearch_contract.py`: public surface, schema linkage, host-handoff stage behavior, v2 provenance fields/tamper rejection, documentation boundary.
+- `tests/unit/test_research_controller_integration.py`: completed status fails closed when the canonical handoff is not verifiable.
+- compatibility and documentation contracts under `tests/contract/test_documented_workflows.py`, `test_issue302_operator_guidance.py`, `test_fresearch_contract.py`, `test_phase5_gate_remediation.py`, `test_skill_guidance.py`, and `test_workflow.py`.
 - #305/#307/#311 unit suites now target the surviving semantic/query/controller services or the exact compatibility-delegation invariant rather than requiring the retired second controller.
 
 PostgreSQL-backed authority includes:
 
-- `tests/integration/test_issue310_research_controller.py`: default retained-sufficient controller completion must emit no draft/citation synthesis stages, persist `completion-provenance-v2`, bind `research_runs.answer_sha256` to the public handoff-authority digest, and exclude internal identity keys from the public handoff.
+- `tests/integration/test_research_controller_integration.py`: default retained-sufficient controller completion must emit no draft/citation synthesis stages, persist `completion-provenance-v2`, bind `research_runs.answer_sha256` to the public handoff-authority digest, and exclude internal identity keys from the public handoff.
 - existing acquisition-authority suites continue to own failed-preflight-before-network and idempotent provider persistence.
 - existing self-synthesized completion-provenance suites remain unchanged in substance and verify that the full semantic artifact path still fails closed.
 
@@ -133,7 +133,7 @@ correct.
   `AcquisitionPreflightError`, and verifies that authority resolution occurs
   before the provider adapter's `search()` call. Existing service-backed
   acquisition-authority tests remain the behavioral authority.
-- `tests/contract/test_issue314_handoff_skill_surface.py` now protects the
+- `tests/contract/test_fresearch_contract.py` now protects the
   deterministic/manual-validation boundary by requiring the sanctioned local
   assessment runner and explicit `.venv-research-store`/Pyrefly interpreter
   binding to remain documented.
@@ -159,7 +159,7 @@ Exact-head validation at
 `c8c3466474f54d316a29d6dec980c84f2fddae22` passed Ruff, Ruff formatting,
 explicitly interpreter-bound Pyrefly, and the 240-test focused non-service
 suite. The disposable service-backed phase then produced eight coherent
-failures in `tests/integration/test_issue310_research_controller.py`: every
+failures in `tests/integration/test_research_controller_integration.py`: every
 retained-sufficient/restart path reached a persisted completed lifecycle but
 returned public disposition `blocked` instead of `terminal_completed`.
 

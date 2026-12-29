@@ -36,8 +36,8 @@ Both fail because `jsonschema` is absent from the fixture subprocess environment
 
 Three failures were PR-introduced test-contract defects and were returned to Central:
 
-1. `tests/contract/test_test_topology.py` still expected 136 active tests even though this PR adds `test_issue_269_uow_repository_boundary.py`. The correct final distribution is 137 active files with 29 contract files.
-2. `tests/integration/test_phase2_integration.py` used `uow.runs.record_search_response(...)` inside the rollback test. Search-response persistence belongs to `uow.search_responses`.
+1. `tests/contract/test_test_topology.py` still expected 136 active tests even though this PR adds `test_repository_boundary.py`. The correct final distribution is 137 active files with 29 contract files.
+2. `tests/integration/test_search_pipeline.py` used `uow.runs.record_search_response(...)` inside the rollback test. Search-response persistence belongs to `uow.search_responses`.
 3. `tests/integration/test_search_responses.py` used the same obsolete `uow.runs.record_search_response(...)` route in its rollback test.
 
 ## Central corrections
@@ -50,9 +50,9 @@ Central resolved the three PR-introduced defects without changing production beh
 
 The local report also exposed a regression-coverage gap: the permanent UoW test-authority guard scanned direct `uow.<method>()` calls in several critical authorities, but did not include the two failing integration files and did not reject forbidden three-part `uow.runs.<cross-domain-method>()` calls in test authorities.
 
-Central therefore extended `tests/contract/test_issue_269_uow_repository_boundary.py` to:
+Central therefore extended `tests/contract/test_repository_boundary.py` to:
 
-- include `test_phase2_integration.py` and `test_search_responses.py` in the critical test-authority set; and
+- include `test_search_pipeline.py` and `test_search_responses.py` in the critical test-authority set; and
 - reject forbidden cross-domain `uow.runs.*` calls there as well as generic direct `uow.*` calls.
 
 This closes the exact regression class discovered by local validation rather than only patching the two call sites.

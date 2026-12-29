@@ -80,7 +80,7 @@ outcome-summary, or pre-v43 behavior was changed.
 
 ### B4. Existing tests positively required obsolete aliases
 
-`tests/integration/test_postgres_final_repository_extraction.py` still asserted
+`tests/integration/test_postgres_repository_transactions.py` still asserted
 that direct UoW aliases such as `uow.record_semantic_call` existed and that
 semantic persistence was reachable through `uow.runs`. Those assertions encoded
 the migration state rather than the final architecture.
@@ -117,7 +117,7 @@ committed. The one-shot migration helper was then removed from the branch.
 ### N1. Ruff import-order/format findings in migrated ARC-17 and handoff tests
 
 The repository-role migrations exposed `I001` import-order findings in
-`tests/integration/test_arc17_corrective_defects.py` and
+`tests/integration/test_synthesis_attempts.py` and
 `tests/unit/test_handoff.py` before those suites could provide useful runtime
 evidence.
 
@@ -235,7 +235,7 @@ review text must never be substituted for absent review evidence.
 
 ## Test and documentary gaps closed centrally
 
-`tests/contract/test_issue_269_uow_repository_boundary.py` now provides both a
+`tests/contract/test_repository_boundary.py` now provides both a
 production architecture guard and a critical-test-authority guard. It:
 
 - scans production ASTs for direct `uow.<domain operation>()` calls and permits
@@ -343,19 +343,19 @@ The local agent must fetch and detach exactly at `REVIEW_HEAD_SHA`, assert raw
 At minimum run:
 
 ```text
-tests/contract/test_issue_269_uow_repository_boundary.py
-tests/contract/test_issue_269_final_topology.py
-tests/integration/test_postgres_final_repository_extraction.py
+tests/contract/test_repository_boundary.py
+tests/contract/test_package_boundary.py
+tests/integration/test_postgres_repository_transactions.py
 tests/integration/test_research_store_integration.py
-tests/integration/test_arc17_corrective_defects.py
+tests/integration/test_synthesis_attempts.py
 tests/unit/test_handoff.py
 tests/unit/test_report_service.py
 tests/contract/test_package_boundary.py
 tests/contract/test_pyrefly_gate.py
-tests/contract/test_issue_262_acquisition_slice.py
+tests/contract/test_acquisition_boundary.py
 tests/unit/test_issue_263_retrieval_projection_slice.py
 tests/contract/test_issue_264_assessment_reporting_slice.py
-tests/unit/test_issue_267_composition_root.py
+tests/unit/test_composition_root.py
 tests/contract/test_index_checkpoint_contract.py
 tests/contract/test_asset_promotion_contract.py
 ```

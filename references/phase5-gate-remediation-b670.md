@@ -66,7 +66,7 @@ Central resolution:
   removed;
 - `composition.build_orchestrator_instance` assembles injected collaborators and
   production stage classes;
-- `tests/unit/test_issue_267_composition_root.py` mechanically rejects recurrence
+- `tests/unit/test_composition_root.py` mechanically rejects recurrence
   across the affected application modules, requires root-owned builder names to
   have one owner, and audits executable callers for deleted class-level builders.
 
@@ -100,7 +100,7 @@ Central resolution:
 - the superseded release-invariant module is a test-free tombstone instead of a
   module-level skip surface;
 - its canonical replacement remains
-  `tests/contract/test_release_invariant_contracts.py` plus PostgreSQL integration
+  `tests/contract/test_semantic_authority.py` plus PostgreSQL integration
   authorities;
 - the exact behavior/boundary census remains **136**; it is not loosened or
   mechanically inflated;
@@ -203,7 +203,7 @@ extensionless static authority.
 The stale automated review objected to duplicating removed-module names in the
 new remediation contract. Current code remains on the corrected design: the test
 reads `FORBIDDEN_MODULES` from
-`tests/contract/test_issue_269_final_topology.py` by AST and applies exact module
+`tests/contract/test_package_boundary.py` by AST and applies exact module
 or descendant matching. No duplicate literal inventory is reintroduced.
 
 ### Inherited acquisition bounded-stage suggestion
@@ -257,10 +257,10 @@ At minimum return:
 5. focused tests including:
 
    ```text
-   tests/unit/test_issue_267_composition_root.py
+   tests/unit/test_composition_root.py
    tests/contract/test_test_topology.py
    tests/contract/test_phase5_gate_remediation.py
-   tests/contract/test_issue_269_final_topology.py
+   tests/contract/test_package_boundary.py
    tests/contract/test_pyrefly_gate.py
    tests/contract/test_exact_head_ci_evidence.py
    tests/integration/test_authoritative_smart_validation.py

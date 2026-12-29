@@ -114,7 +114,7 @@ def test_corpus_and_derivation_methods_bind_to_canonical_repositories(monkeypatc
     assert connection.closes == 1
 
 
-def test_issue_217_batch_functions_are_repository_bound(monkeypatch):
+def test_batch_functions_are_repository_bound(monkeypatch):
     connection = _FakeConnection()
     monkeypatch.setattr(
         "firecrawl_skill.research_store.postgres.connect",

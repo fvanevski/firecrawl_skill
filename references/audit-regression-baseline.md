@@ -43,14 +43,14 @@ remain independent domains.
 
 | Finding | Regression test | Frozen required behavior | Remediation status |
 |---|---|---|---|
-| RC-01 | `test_rc_01_exact_index_job_census_preserves_sealed_membership` | The real worker/census boundary reports a mutually exclusive, count-conserving census for the sealed 1,376-member set: 1,344 complete, 32 running-live, zero claimable, and zero in every other census class. | #208 remediated; ordinary passing regression |
-| RC-02 | `test_rc_02_drain_reobserves_final_32_completions` | The real drain boundary reobserves state after the first `claimed=0`; the next observation contains the final 32 completions. | #209 remediated; ordinary passing regression |
-| RC-04 | `test_rc_04_direct_acquisition_obeys_lifecycle_boundaries` | A `created` run is rejected consistently by the authoritative acquisition preflight and direct wrapper operation, and the normal finish boundary cannot bypass preparation, start, persistence, or revision transitions. | #212 remediated; ordinary passing regression |
-| RC-08 | `test_rc_08_provider_declared_no_results_are_empty` | A valid provider-declared no-result payload is an empty successful search, not a provider failure. | #213 remediated; ordinary passing regression |
-| RC-09 | `test_rc_09_stage_execution_does_not_write_provider_response` | Executing a lifecycle stage does not call `record_search_response()` or create provider-response records; lifecycle telemetry must use a separate persistence channel. | #213 remediated; ordinary passing regression |
-| RC-11 | `test_rc_11_batch_completion_uses_exact_constituent_start_and_terminal_times` | Batch timing is derived from exact constituent extraction attempts, excluding nonterminal attempts and unrelated batches. | #217 remediated; ordinary passing regression |
-| RC-16 | `test_rc_16_zero_blob_verification_is_inconclusive` | Zero eligible or referenced blobs produce an inconclusive result, never a positive integrity proof. | #219 remediated; ordinary passing regression |
-| RC-17 | `test_rc_17_orphans_do_not_fail_referenced_blob_integrity`; `tests/unit/test_issue_220_doctor_diagnostics.py` | Unrelated orphan inventory is reported separately and does not fail healthy referenced-blob integrity; doctor exposes seven independent domains and distinct actionable connectivity reason codes. | #220 remediated; ordinary passing regression |
+| RC-01 | `test_exact_index_job_census_preserves_sealed_membership` | The real worker/census boundary reports a mutually exclusive, count-conserving census for the sealed 1,376-member set: 1,344 complete, 32 running-live, zero claimable, and zero in every other census class. | #208 remediated; ordinary passing regression |
+| RC-02 | `test_drain_reobserves_final_32_completions` | The real drain boundary reobserves state after the first `claimed=0`; the next observation contains the final 32 completions. | #209 remediated; ordinary passing regression |
+| RC-04 | `test_direct_acquisition_obeys_lifecycle_boundaries` | A `created` run is rejected consistently by the authoritative acquisition preflight and direct wrapper operation, and the normal finish boundary cannot bypass preparation, start, persistence, or revision transitions. | #212 remediated; ordinary passing regression |
+| RC-08 | `test_provider_declared_no_results_are_empty` | A valid provider-declared no-result payload is an empty successful search, not a provider failure. | #213 remediated; ordinary passing regression |
+| RC-09 | `test_stage_execution_does_not_write_provider_response` | Executing a lifecycle stage does not call `record_search_response()` or create provider-response records; lifecycle telemetry must use a separate persistence channel. | #213 remediated; ordinary passing regression |
+| RC-11 | `test_batch_completion_uses_exact_constituent_start_and_terminal_times` | Batch timing is derived from exact constituent extraction attempts, excluding nonterminal attempts and unrelated batches. | #217 remediated; ordinary passing regression |
+| RC-16 | `test_zero_blob_verification_is_inconclusive` | Zero eligible or referenced blobs produce an inconclusive result, never a positive integrity proof. | #219 remediated; ordinary passing regression |
+| RC-17 | `test_orphans_do_not_fail_referenced_blob_integrity`; `tests/unit/test_doctor_diagnostics.py` | Unrelated orphan inventory is reported separately and does not fail healthy referenced-blob integrity; doctor exposes seven independent domains and distinct actionable connectivity reason codes. | #220 remediated; ordinary passing regression |
 
 Passing controls cover exact membership conservation, valid nonempty and empty
 provider responses, distinct malformed/contract-breaking/provider-error
@@ -174,11 +174,11 @@ collection, or an unusable declared collection beside the no-results marker,
 makes the envelope contract-breaking and therefore `parse_error`; candidate
 material can never be silently discarded as an empty success.
 
-`tests/unit/test_issue_213_search_empty_telemetry.py` freezes those cross-alias
+`tests/unit/test_search_telemetry.py` freezes those cross-alias
 contracts together with invocation-status behavior. It is executed by both the
 dedicated audit-regression workflow and the authoritative-fsearch workflow, so
 the issue-specific regression file cannot drift outside CI while the RC-08 and
-RC-09 production-seam tests remain in `test_audit_regression_baseline.py`.
+RC-09 production-seam tests remain in `test_production_boundaries.py`.
 
 The public orchestrator stage boundary records duration through structured
 logging and relies on each stage's existing PostgreSQL lifecycle transitions and
@@ -208,7 +208,7 @@ inconclusive result to exit `0`. Automation that needs integrity truth must read
 the JSON `status` and detailed counters rather than infer it from exit code
 alone.
 
-`tests/unit/test_issue_219_verifier_inconclusive.py` covers zero eligible objects,
+`tests/unit/test_run_blob_verification.py` covers zero eligible objects,
 all-valid objects, a referenced-but-absent blob, a present-but-corrupt blob,
 mixed classes, legacy file-only references, and the stable CLI exit-code
 mapping. The dedicated audit-regression workflow executes this suite on Python
@@ -233,7 +233,7 @@ a rebuildable projection: exact point coverage never clears an embedding or
 schema compatibility failure and never becomes lifecycle or membership
 authority.
 
-`tests/unit/test_issue_220_doctor_diagnostics.py` exercises the typed production
+`tests/unit/test_doctor_diagnostics.py` exercises the typed production
 service and canonical shell route, including human/JSON category parity,
 adversarial `ECONNREFUSED`/`errno111` forms, PostgreSQL privilege rejection,
 secret redaction, Qdrant failure monotonicity, and the reset-script clean-state

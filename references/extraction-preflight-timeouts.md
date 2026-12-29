@@ -143,7 +143,7 @@ or provisional synthesis to satisfy an authoritative completion gate.
 
 ## Regression and CI coverage
 
-`tests/integration/test_issue_216_extraction_preflight.py` plus issue #305 focused
+`tests/integration/test_extraction_preflight.py` plus issue #305 focused
 regressions cover:
 
 - empty and whitespace markdown;
