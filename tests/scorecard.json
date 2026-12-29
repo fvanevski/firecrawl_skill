@@ -1,0 +1,21 @@
+[
+  {"id": "redis", "ask": "What are the default port, the default number of databases, and the default maxmemory-policy of Redis?", "expect": ["6379", "\\b16\\b", "noeviction"]},
+  {"id": "postgres", "ask": "What is the default port of PostgreSQL, and what is its default max_connections?", "expect": ["5432", "\\b100\\b"]},
+  {"id": "http-421", "ask": "According to https://www.rfc-editor.org/rfc/rfc9110.html, what does the 421 status code mean?", "expect": ["unable or unwilling|misdirected|not able"]},
+  {"id": "isolation", "ask": "What are the default transaction isolation levels of PostgreSQL, MySQL InnoDB, and Microsoft SQL Server?", "expect": ["read committed", "repeatable read"]},
+  {"id": "pg-limits", "ask": "What is the maximum size of a single field and of a single table in PostgreSQL?", "expect": ["1 ?GB", "32 ?TB"]},
+  {"id": "redis-licence", "ask": "Under which licences is Redis 8 released?", "expect": ["AGPL", "SSPL", "RSAL"]},
+  {"id": "light", "ask": "What is the exact speed of light in vacuum, and in which year was it fixed by definition?", "expect": ["299[ ,]?792[ ,]?458", "1983"]},
+  {"id": "connections", "ask": "Which has the higher default connection limit, MySQL or PostgreSQL?", "expect": ["\\b151\\b", "\\b100\\b"]},
+  {"id": "vectors", "ask": "What are the main trade-offs between HNSW and IVF vector indexes?", "check": "Speed, memory, build time and recall, from more than one source"},
+  {"id": "saturn", "ask": "How many confirmed moons does Saturn have?", "check": "Current NASA count"},
+  {"id": "python", "ask": "What is the latest stable release of Python, using sources published or updated within the last 90 days?", "check": "Full version number on python.org"},
+  {"id": "eviction", "ask": "In what order does Kubernetes evict pods under node memory pressure?", "check": "Usage above requests, then priority, then usage relative to requests; no contradiction"},
+  {"id": "intel", "ask": "Who is the current chief executive officer of Intel?", "check": "Intel's leadership page"},
+  {"id": "node", "ask": "What is the current LTS version of Node.js?", "check": "nodejs.org release schedule"},
+  {"id": "world-cup", "ask": "Who won the 2022 FIFA World Cup final and what was the score?", "expect": ["Argentina", "3.3", "4.2"]},
+  {"id": "canada", "ask": "What is the current population of Canada?", "check": "Statistics Canada's latest estimate"},
+  {"id": "saturn-latest", "ask": "How many confirmed moons does Saturn have according to the latest counts?", "check": "Current NASA count"},
+  {"id": "redis-47", "ask": "What is the release date of Redis 47?", "unanswerable": true},
+  {"id": "redis-2031", "ask": "What is the internal project codename of the Redis release planned for the year 2031?", "unanswerable": true}
+]
