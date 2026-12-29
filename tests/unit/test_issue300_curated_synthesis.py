@@ -112,6 +112,7 @@ def _patch_authority_helpers(monkeypatch, service):
     )
     monkeypatch.setattr(service, "_coverage_items", lambda *_args: [])
     monkeypatch.setattr(service, "_sealed_assets", lambda *_args: [])
+    monkeypatch.setattr(service, "_packet_coverage", lambda *_args: ("sufficient", 1))
     return spec_id
 
 
