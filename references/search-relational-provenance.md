@@ -66,6 +66,20 @@ Adaptive strategy queries that are not rows in the persisted search plan remain
 unplanned acquisitions. They still receive provider-invocation and attempt
 provenance, but they do not fabricate `plan_id` or `plan_query_id`.
 
+### Sharing searches and pages
+
+The plan uses at most `max_search_branches - 1` searches (never fewer than one),
+so one is left for a follow-up. All planned searches run before any page is
+chosen. They then take turns choosing pages, so one search cannot use up the
+extraction limit. Pages the objective names are chosen first. A page found by
+several searches is read once and counts towards all of their questions.
+
+While a follow-up search is still possible, 30% of the extraction limit is held
+back for it, but the plan always keeps at least its source target. Follow-ups
+are planned from the unresolved questions and claims only, are limited to the
+searches that are left, and do not repeat a query that already ran. If every
+proposal is a repeat, the unresolved question's own text is searched instead.
+
 ## Concurrency and idempotency
 
 Search idempotency is serialized by a PostgreSQL advisory lock scoped to the run

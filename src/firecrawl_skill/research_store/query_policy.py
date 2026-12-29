@@ -663,7 +663,8 @@ def semantic_query_proposals(
         post_validate=post_validate,
         system_prompt=QUERY_PLANNER_SYSTEM_PROMPT,
         user_prompt=(
-            f"Create at most {max_queries} complementary semantic queries.\n"
+            f"Create at most {max_queries} complementary semantic queries. "
+            "Together they must cover every question and claim in the ResearchSpec.\n"
             f"Objective: {topic}\n"
             "ResearchSpec: "
             + json.dumps(serialize_model(spec), sort_keys=True, default=str)

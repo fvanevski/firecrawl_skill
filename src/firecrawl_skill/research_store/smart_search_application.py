@@ -96,6 +96,12 @@ def canonical_plan(
     )
 
 
+def planned_search_limit(max_search_branches: int) -> int:
+    """Leave one allowed search for a follow-up when the plan can spare it."""
+
+    return max(1, max_search_branches - 1)
+
+
 def plan_queries(
     topic: str,
     max_queries: int,
@@ -162,7 +168,9 @@ def initialize_planning_bundle(
         run_service.uow_factory,
         host_artifact_supplier=getattr(run_service, "host_artifact_supplier", None),
     )
-    max_queries = int(budget["effective_caps"]["max_search_branches"])
+    max_queries = planned_search_limit(
+        int(budget["effective_caps"]["max_search_branches"])
+    )
     queries, planner_provenance = plan_queries(
         topic,
         max_queries,
@@ -211,4 +219,5 @@ __all__ = [
     "local_semantic_query_planner",
     "persist_planner_provenance",
     "plan_queries",
+    "planned_search_limit",
 ]
