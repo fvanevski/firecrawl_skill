@@ -73,12 +73,14 @@ class PageFallback:
         return cls(
             url=url,
             timeout_seconds=_env_float("PAGE_FALLBACK_TIMEOUT_SECONDS", 40.0),
-            excluded=frozenset(site.strip() for site in excluded if site.strip()),
+            excluded=frozenset(
+                site.strip(" .") for site in excluded if site.strip(" .")
+            ),
         )
 
     def allows(self, page: str) -> bool:
         """An excluded site covers the hosts below it."""
-        host = (urlsplit(page).hostname or "").lower()
+        host = (urlsplit(page).hostname or "").lower().rstrip(".")
         return not any(
             host == site or host.endswith(f".{site}") for site in self.excluded
         )
@@ -98,6 +100,8 @@ class PageFallback:
             raise NoPage("it showed a PDF, which it cannot read")
         if not isinstance(address, str) or validate_candidate_url(address):
             raise NoPage("it ended at an address that is not a web page")
+        if not self.allows(address):
+            raise NoPage("it ended at a site that is not to be read this way")
         with tempfile.NamedTemporaryFile("w", suffix=".html", encoding="utf-8") as file:
             file.write(_with_base(html, address))
             file.flush()

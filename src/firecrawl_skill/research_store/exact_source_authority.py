@@ -97,10 +97,9 @@ def candidate_identity_map(
 
 # A claim is a paraphrase of its own passage. If that passage contradicts it, the
 # paraphrase is wrong and answers nothing. "No, it is not" is a supported claim.
-_AUTHORITATIVE_RELATIONSHIP_BY_STATUS = {
-    "supported": "supports",
-    "qualified": "qualifies",
-}
+# The check may call an answer with a reservation either way round.
+ANSWERING_STATUSES = frozenset({"supported", "qualified"})
+_ANSWERING_RELATIONSHIPS = frozenset({"supports", "qualifies"})
 
 
 def exact_source_binding_is_authoritative(
@@ -111,8 +110,9 @@ def exact_source_binding_is_authoritative(
 
     status_value = getattr(semantic_status, "value", semantic_status)
     relationship_value = getattr(relationship, "value", relationship)
-    return _AUTHORITATIVE_RELATIONSHIP_BY_STATUS.get(str(status_value)) == str(
-        relationship_value
+    return (
+        status_value in ANSWERING_STATUSES
+        and relationship_value in _ANSWERING_RELATIONSHIPS
     )
 
 
@@ -187,6 +187,7 @@ class ExactSourceCoverageUnsatisfied(RuntimeError):
 
 
 __all__ = [
+    "ANSWERING_STATUSES",
     "ExactSourceCoverageUnsatisfied",
     "ExactSourceRequirementState",
     "candidate_identity_map",

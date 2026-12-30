@@ -21,6 +21,7 @@ from .completion_provenance import (
     CompletionProvenanceError,
 )
 from .exact_source_authority import (
+    ANSWERING_STATUSES,
     candidate_identity_map,
     canonical_source_identity,
     exact_source_binding_is_authoritative,
@@ -1282,7 +1283,6 @@ class ResearchWorkflowController:
             if not isinstance(binding, dict) or not binding.get("claim_id"):
                 continue
             bindings_by_claim.setdefault(str(binding["claim_id"]), []).append(binding)
-        evaluated_statuses = {"supported", "qualified"}
 
         projected: list[dict[str, Any]] = []
         for requirement in requirements:
@@ -1312,7 +1312,7 @@ class ResearchWorkflowController:
             selected_ids = {str(passage["passage_id"]) for passage in selected_passages}
             selected = bool(selected_ids)
             all_claims_exact = bool(claims) and all(
-                str(claim.get("semantic_status")) in evaluated_statuses
+                str(claim.get("semantic_status")) in ANSWERING_STATUSES
                 and bool(
                     matching := [
                         binding

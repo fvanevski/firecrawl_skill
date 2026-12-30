@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ...domain import utcnow
+from ...provider_preflight import storable
 from ..models import SearchAdapterResult
 
 _MAX_DIAGNOSTIC_CHARS = 500
@@ -85,7 +86,7 @@ class MetadataOnlyFirecrawlSearchAdapter:
                 last_stderr = str(exc).encode("utf-8", errors="replace")
             else:
                 last_code = int(process.returncode)
-                last_stdout = _as_bytes(process.stdout)
+                last_stdout = storable(_as_bytes(process.stdout))
                 last_stderr = _as_bytes(process.stderr)
             responded_at = utcnow()
             if last_code == 0 and last_stdout:

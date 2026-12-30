@@ -587,9 +587,9 @@ def _unusable_selector_result(*_args: Any, **kwargs: Any) -> HostArtifactResult:
 
 def _context_binding_result(*_args: Any, **kwargs: Any) -> HostArtifactResult:
     payload = deepcopy(kwargs["deterministic_fixture"])
-    for evaluation in payload["evaluations"]:
+    for evaluation in payload["evaluations"].values():
         evaluation["semantic_status"] = "qualified"
-        for binding in evaluation["bindings"]:
+        for binding in evaluation["bindings"].values():
             binding["relationship"] = "context"
     return HostArtifactResult(value=payload, provenance={}, attempts=())
 
@@ -826,31 +826,6 @@ def test_required_exact_passages_keep_independent_binding_relationships(
         "supports",
         "context",
     ]
-
-    with pytest.raises(ValueError, match="bindings must be singleton"):
-        service._validate(
-            [
-                {
-                    "claim_id": claim_id,
-                    "unstated": "",
-                    "all_stated": True,
-                    "outdated": False,
-                    "answers_question": True,
-                    "semantic_status": "supported",
-                    "bindings": [
-                        {
-                            "passage_ids": [passage_a, passage_b],
-                            "relationship": "supports",
-                            "confidence": 0.9,
-                            "uncertainty": "",
-                        }
-                    ],
-                }
-            ],
-            {claim_id},
-            {passage_a, passage_b},
-            {claim_id: [passage_a, passage_b]},
-        )
 
 
 def test_context_only_exact_source_binding_cannot_satisfy_authority(

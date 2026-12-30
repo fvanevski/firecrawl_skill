@@ -19,6 +19,7 @@ from firecrawl_skill.research_store.provider_preflight import (
     ProviderCommandResult,
     extract_response_metadata,
     page_fetch_url,
+    storable,
 )
 
 
@@ -213,3 +214,20 @@ def test_a_direct_scrape_reads_the_raw_file_only_for_markdown(
     )
 
     assert expected in commands[0][2]
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("half \ud83d", "half \ufffd"),
+        ("other half \udca9.", "other half \ufffd."),
+        ("nul \x00.", "nul \ufffd."),
+        ("a whole one \U0001f4a9", "a whole one \U0001f4a9"),
+        (r"written out: \u0000 and \ud83d", r"written out: \u0000 and \ud83d"),
+        ('"\\\x00', '"\\\ufffd'),
+    ],
+)
+def test_only_characters_that_cannot_be_stored_are_replaced(
+    text: str, kept: str
+) -> None:
+    assert json.loads(storable(json.dumps({"t": text}).encode())) == {"t": kept}

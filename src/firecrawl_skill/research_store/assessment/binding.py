@@ -14,10 +14,12 @@ from firecrawl_skill.research_domain.registry import load_model
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
 from ..authorized_semantic import call_authorized_structured as call_structured
+from ..exact_source_authority import ANSWERING_STATUSES
 from ..semantic_service import (
     SemanticCallService,
     UnusableModelAnswer,
     allow_only_ids,
+    validate_structured_payload,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,16 @@ class UnusableBindings(UnusableModelAnswer, ValueError):
     """The checking model left out or made up part of its answer."""
 
 
+def _one_each(fields: dict[str, Any]) -> dict[str, Any]:
+    """Describe an object that holds each of these fields exactly once."""
+    return {
+        "type": "object",
+        "properties": fields,
+        "required": list(fields),
+        "additionalProperties": False,
+    }
+
+
 def _overstated(
     evaluations: Mapping[str, dict[str, Any]], claim: Mapping[str, Any]
 ) -> bool:
@@ -42,7 +54,7 @@ def _overstated(
     evaluation = evaluations[claim["claim_id"]]
     return bool(
         evaluation["answers_question"]
-        and evaluation["semantic_status"] in {"supported", "qualified"}
+        and evaluation["semantic_status"] in ANSWERING_STATUSES
         and not evaluation["outdated"]
         and not evaluation["all_stated"]
     )
@@ -72,7 +84,7 @@ class ClaimBindingService:
         *,
         questions: Mapping[str, str],
         today: str,
-        required_passage_ids_by_claim: dict[str, list[str]] | None = None,
+        required_passage_ids_by_claim: Mapping[str, list[str]],
         idempotency_key: str | None = None,
     ) -> int:
         """Check each claim against its passages, and take out what they lack.
@@ -88,7 +100,7 @@ class ClaimBindingService:
         if not claims:
             return packet_revision
 
-        required = required_passage_ids_by_claim or {}
+        required = required_passage_ids_by_claim
         key = idempotency_key or f"{run_id}-r{packet_revision}-binding"
         check = partial(
             self._check,
@@ -136,7 +148,6 @@ class ClaimBindingService:
                     required={
                         claim["claim_id"]: required[claim["claim_id"]]
                         for claim in corrected
-                        if claim["claim_id"] in required
                     },
                     idempotency_key=f"{key}-corrected",
                 )
@@ -165,15 +176,7 @@ class ClaimBindingService:
         idempotency_key: str,
     ) -> dict[str, str]:
         """Return each claim without what its passages do not state."""
-        cited = {
-            claim["claim_id"]: required.get(claim["claim_id"])
-            or [
-                passage_id
-                for binding in evaluations[claim["claim_id"]]["bindings"]
-                for passage_id in binding["passage_ids"]
-            ]
-            for claim in claims
-        }
+        cited = {claim["claim_id"]: required[claim["claim_id"]] for claim in claims}
         wanted = {passage_id for ids in cited.values() for passage_id in ids}
         schema = deepcopy(self.correction_schema)
         corrections = schema["properties"]["corrections"]
@@ -280,7 +283,7 @@ class ClaimBindingService:
         claims: list[dict[str, Any]],
         questions: Mapping[str, str],
         today: str,
-        required: dict[str, list[str]],
+        required: Mapping[str, list[str]],
         provider: str,
         model_name: str,
         prompt_version: str,
@@ -288,56 +291,22 @@ class ClaimBindingService:
     ) -> dict[str, dict[str, Any]]:
         """Ask the model about these claims and return its answers by claim."""
         passages = packet_dict.get("passages", [])
-        required_passage_ids_by_claim = required
-        valid_claim_ids = [claim["claim_id"] for claim in claims]
-        passage_by_id = {passage["passage_id"]: passage for passage in passages}
-        unknown_required_claims = set(required_passage_ids_by_claim) - set(
-            valid_claim_ids
-        )
-        if unknown_required_claims:
-            raise ValueError(
-                "required passage lineage has unknown claim IDs: "
-                f"{sorted(unknown_required_claims)}"
-            )
-        unknown_required_passages = sorted(
-            {
-                passage_id
-                for passage_ids in required_passage_ids_by_claim.values()
-                for passage_id in passage_ids
-                if passage_id not in passage_by_id
-            }
-        )
-        if unknown_required_passages:
-            raise ValueError(
-                "required passage lineage has unknown passage IDs: "
-                f"{unknown_required_passages}"
-            )
-
-        fully_scoped = all(
-            required_passage_ids_by_claim.get(claim_id) for claim_id in valid_claim_ids
-        )
-        if fully_scoped:
-            scoped_ids = {
-                passage_id
-                for claim_id in valid_claim_ids
-                for passage_id in required_passage_ids_by_claim[claim_id]
-            }
-            prompt_passages = [
-                passage for passage in passages if passage["passage_id"] in scoped_ids
-            ]
-        else:
-            prompt_passages = passages
-        if not prompt_passages:
-            raise ValueError("claim binding has no eligible evidence passages")
+        claim_ids = [claim["claim_id"] for claim in claims]
+        if set(required) != set(claim_ids) or not all(required.values()):
+            raise ValueError("every checked claim needs the passages it cites")
+        cited = {passage_id for ids in required.values() for passage_id in ids}
+        unknown = cited - {passage["passage_id"] for passage in passages}
+        if unknown:
+            raise ValueError(f"claims cite unknown passage IDs: {sorted(unknown)}")
+        prompt_passages = [
+            passage for passage in passages if passage["passage_id"] in cited
+        ]
 
         system_prompt = (
             "You are a rigorous evidence evaluator. Determine whether the supplied "
             "passages support, contradict, qualify, or contextualize each claim. "
-            "Return exactly one compact evaluation for every claim. When a claim "
-            "has required_passage_ids, return exactly one independent binding for each "
-            "required passage ID, with exactly that one ID in the binding. Never group "
-            "multiple required sources under one relationship. Otherwise use only the "
-            "minimum passages needed. "
+            "Return exactly one compact evaluation for every claim. "
+            "Judge every passage of a claim on its own, under its ID. "
             "Each claim comes with the question it is meant to answer, and today's date "
             "is given. First write in unstated what the claim says that the passages "
             "neither state nor make certain, above all a date, version, number or name; "
@@ -368,9 +337,7 @@ class ClaimBindingService:
                     "claim_id": claim["claim_id"],
                     "question": questions[claim["claim_id"]],
                     "statement": claim["statement"],
-                    "required_passage_ids": required_passage_ids_by_claim.get(
-                        claim["claim_id"], []
-                    ),
+                    "required_passage_ids": required[claim["claim_id"]],
                 }
                 for claim in claims
             ],
@@ -388,63 +355,41 @@ class ClaimBindingService:
             BINDING_SCHEMA_VERSION,
             idempotency_key,
         )
-        answers = sum(
-            len(required_passage_ids_by_claim.get(claim_id, ())) or 1
-            for claim_id in valid_claim_ids
-        )
+        # Each claim and passage has its own field, so the model can neither leave
+        # one out nor mix up two long IDs.
         schema = deepcopy(self.schema)
-        valid_passage_ids = [passage["passage_id"] for passage in prompt_passages]
-        evaluations_schema = schema["properties"]["evaluations"]
-        evaluations_schema["minItems"] = len(valid_claim_ids)
-        evaluations_schema["maxItems"] = len(valid_claim_ids)
-        bindings_schema = evaluations_schema["items"]["properties"]["bindings"]
-        bindings_schema["minItems"] = 1
-        allow_only_ids(
-            evaluations_schema["items"]["properties"]["claim_id"], valid_claim_ids
+        evaluation = schema["properties"]["evaluations"]["additionalProperties"]
+        fields = evaluation["properties"]
+        judgement = fields["bindings"]["additionalProperties"]
+        schema["properties"]["evaluations"] = _one_each(
+            {
+                claim_id: evaluation
+                | {
+                    "properties": fields
+                    | {"bindings": _one_each(dict.fromkeys(passage_ids, judgement))}
+                }
+                for claim_id, passage_ids in required.items()
+            }
         )
-        bindings_schema["maxItems"] = (
-            max(
-                len(required_passage_ids_by_claim.get(claim_id, ()))
-                for claim_id in valid_claim_ids
-            )
-            if fully_scoped
-            else min(4, len(valid_passage_ids))
-        )
-        passage_ids_schema = bindings_schema["items"]["properties"]["passage_ids"]
-        allow_only_ids(passage_ids_schema, valid_passage_ids)
-        passage_ids_schema["maxItems"] = (
-            1 if fully_scoped else min(4, len(valid_passage_ids))
-        )
-        bindings_schema["items"]["properties"]["uncertainty"]["maxLength"] = 240
-
         deterministic_fixture = {
-            "evaluations": [
-                {
-                    "claim_id": claim["claim_id"],
+            "evaluations": {
+                claim_id: {
                     "unstated": "",
                     "all_stated": True,
                     "outdated": False,
                     "answers_question": True,
                     "semantic_status": "supported",
-                    "bindings": [
-                        {
-                            "passage_ids": [passage_id],
+                    "bindings": {
+                        passage_id: {
                             "relationship": "supports",
                             "confidence": 0.8,
                             "uncertainty": "deterministic debug fixture",
                         }
-                        for passage_id in required_passage_ids_by_claim.get(
-                            claim["claim_id"],
-                            [
-                                prompt_passages[index % len(prompt_passages)][
-                                    "passage_id"
-                                ]
-                            ],
-                        )
-                    ],
+                        for passage_id in passage_ids
+                    },
                 }
-                for index, claim in enumerate(claims)
-            ]
+                for claim_id, passage_ids in required.items()
+            }
         }
         result = call_structured(
             semantic_service=self.semantic,
@@ -457,80 +402,27 @@ class ClaimBindingService:
             schema=schema,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
-            max_output_tokens=min(8192, max(1024, 512 * answers)),
+            max_output_tokens=min(
+                8192, max(1024, 512 * sum(map(len, required.values())))
+            ),
             expand_output_on_length=False,
             prompt_version=prompt_version,
         )
         if result.error:
             raise UnusableModelAnswer(f"Semantic claim binding failed: {result.error}")
-        evaluations = result.value.get("evaluations", [])
-        self._validate(evaluations, set(valid_claim_ids), set(passage_by_id), required)
-        return {item["claim_id"]: item for item in evaluations}
-
-    @staticmethod
-    def _validate(
-        evaluations: list[dict[str, Any]],
-        valid_claim_ids: set[str],
-        valid_passage_ids: set[str],
-        required_passage_ids_by_claim: Mapping[str, list[str]],
-    ) -> None:
-        """Refuse an answer that skips a claim or a passage, or makes one up."""
-        valid_semantic_statuses = {status.value for status in SemanticStatus}
-        for evaluation in evaluations:
-            claim_id_value = evaluation.get("claim_id")
-            if (
-                not isinstance(claim_id_value, str)
-                or claim_id_value not in valid_claim_ids
-            ):
-                raise UnusableBindings(f"unknown claim IDs: ['{claim_id_value}']")
-            semantic_status = evaluation.get("semantic_status")
-            if semantic_status not in valid_semantic_statuses:
-                raise UnusableBindings(
-                    f"invalid semantic_status '{semantic_status}' for claim {claim_id_value}; "
-                    f"expected one of {sorted(valid_semantic_statuses)}"
-                )
-            for judged in ("all_stated", "outdated", "answers_question"):
-                if not isinstance(evaluation.get(judged), bool):
-                    raise UnusableBindings(
-                        f"claim {claim_id_value} has no usable {judged}"
-                    )
-            bindings = evaluation.get("bindings", [])
-            if not bindings:
-                raise UnusableBindings(
-                    f"claim {claim_id_value} has no authoritative passage binding"
-                )
-            required_ids = list(
-                dict.fromkeys(required_passage_ids_by_claim.get(claim_id_value, []))
-            )
-            observed_required_ids: list[str] = []
-            for binding in bindings:
-                passage_ids = binding.get("passage_ids", [])
-                if required_ids and len(passage_ids) != 1:
-                    raise UnusableBindings(
-                        f"claim {claim_id_value} exact-source bindings must be singleton"
-                    )
-                for passage_id in passage_ids:
-                    if passage_id not in valid_passage_ids:
-                        raise UnusableBindings(f"unknown passage IDs: ['{passage_id}']")
-                    if required_ids:
-                        observed_required_ids.append(passage_id)
-            if required_ids and (
-                len(observed_required_ids) != len(set(observed_required_ids))
-                or set(observed_required_ids) != set(required_ids)
-            ):
-                raise UnusableBindings(
-                    f"claim {claim_id_value} must independently bind every required passage"
-                )
-
-        evaluated_claim_ids = [item.get("claim_id") for item in evaluations]
-        if len(evaluated_claim_ids) != len(set(evaluated_claim_ids)):
-            raise UnusableBindings(
-                "claim binding output contains duplicate claim evaluations"
-            )
-        if set(evaluated_claim_ids) != valid_claim_ids:
-            raise UnusableBindings(
-                "claim binding output must evaluate every packet claim"
-            )
+        errors = validate_structured_payload(result.value, schema)
+        if errors:
+            raise UnusableBindings(f"incomplete check of the claims: {errors[0]}")
+        return {
+            claim_id: evaluation
+            | {
+                "bindings": [
+                    {"passage_ids": [passage_id], **judged}
+                    for passage_id, judged in evaluation["bindings"].items()
+                ]
+            }
+            for claim_id, evaluation in result.value["evaluations"].items()
+        }
 
     def _store_evaluations(
         self,
@@ -564,14 +456,11 @@ class ClaimBindingService:
                 if (text := str(binding.get("uncertainty") or "").strip())
             ]
             for binding in evaluation.get("bindings", []):
-                passage_ids = binding.get("passage_ids", [])
-                if not passage_ids:
-                    continue
                 new_bindings.append(
                     {
                         "binding_id": str(uuid4()),
                         "claim_id": claim_id_value,
-                        "passage_ids": passage_ids,
+                        "passage_ids": binding["passage_ids"],
                         "relationship": binding["relationship"],
                         "confidence": binding.get("confidence", 0.0),
                         "uncertainty": binding.get("uncertainty", ""),

@@ -5,15 +5,11 @@
   "type": "object",
   "properties": {
     "evaluations": {
-      "type": "array",
-      "items": {
+      "type": "object",
+      "description": "One evaluation for each claim, by claim ID.",
+      "additionalProperties": {
         "type": "object",
         "properties": {
-          "claim_id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "The exact claim_id from the input EvidencePacket."
-          },
           "unstated": {
             "type": "string",
             "maxLength": 200,
@@ -38,25 +34,16 @@
               "contradicted",
               "qualified",
               "unsupported",
-              "uncertain",
-              "unassessed"
+              "uncertain"
             ],
             "description": "The determined semantic status for this claim based on the passages."
           },
           "bindings": {
-            "type": "array",
-            "items": {
+            "type": "object",
+            "description": "One judgement for each cited passage, by passage ID.",
+            "additionalProperties": {
               "type": "object",
               "properties": {
-                "passage_ids": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "format": "uuid"
-                  },
-                  "minItems": 1,
-                  "description": "The exact passage IDs that form this binding."
-                },
                 "relationship": {
                   "type": "string",
                   "enum": [
@@ -75,11 +62,11 @@
                 },
                 "uncertainty": {
                   "type": "string",
-                  "description": "Explanation of any uncertainty or missing corroboration."
+                  "description": "Explanation of any uncertainty or missing corroboration.",
+                  "maxLength": 240
                 }
               },
               "required": [
-                "passage_ids",
                 "relationship",
                 "confidence",
                 "uncertainty"
@@ -89,7 +76,6 @@
           }
         },
         "required": [
-          "claim_id",
           "unstated",
           "all_stated",
           "outdated",

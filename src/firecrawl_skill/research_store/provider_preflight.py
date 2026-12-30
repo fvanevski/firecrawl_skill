@@ -158,6 +158,17 @@ class ProviderCommandResult:
     cancelled: bool = False
 
 
+# A NUL, or half of a character that JSON writes as two halves.
+_UNSTORABLE = re.compile(
+    rb"(\\u[dD][89abAB]..\\u[dD][c-fC-F]..|\\[^u])|\\u(?:0000|[dD][89a-fA-F]..)"
+)
+
+
+def storable(reply: bytes) -> bytes:
+    """Replace the characters in a JSON reply that no database text can hold."""
+    return _UNSTORABLE.sub(lambda found: found[1] or b"\\ufffd", reply)
+
+
 class BoundedSubprocessRunner:
     """Run one Firecrawl command and stop it when its time is up."""
 
@@ -191,7 +202,7 @@ class BoundedSubprocessRunner:
             message = f"{marker}; {message}" if message else marker
         return ProviderCommandResult(
             returncode=process.returncode,
-            stdout=stdout,
+            stdout=storable(stdout),
             stderr=message,
             elapsed_seconds=time.monotonic() - started,
             timeout_reason="page_timeout" if timed_out else None,

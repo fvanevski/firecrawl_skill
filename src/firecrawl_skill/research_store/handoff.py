@@ -21,6 +21,7 @@ from .completion_provenance import (
 )
 from .coverage_gap_authority import COVERAGE_GAP_AUTHORITIES, active_coverage_gap
 from .coverage_target_authority import coverage_target_text
+from .exact_source_authority import ANSWERING_STATUSES
 from .research_controller_contract import HANDOFF_SCHEMA_VERSION
 from .run_service import RunStatus
 
@@ -127,7 +128,7 @@ def _doubts(packet: Mapping[str, Any]) -> list[str]:
     answers = [
         claim
         for claim in packet.get("claims", ())
-        if claim["semantic_status"] in {"supported", "qualified"}
+        if claim["semantic_status"] in ANSWERING_STATUSES
     ]
     return [
         f"one of the cited sources contradicts this answer: {claim['statement']}"

@@ -17,9 +17,6 @@
         "status",
         "result",
         "action",
-        "approve",
-        "resolve",
-        "fork",
         "curate"
       ]
     },

@@ -71,8 +71,8 @@ and returns the HTML, and Firecrawl converts that to text.
 | Variable | Default | Meaning |
 |---|---:|---|
 | `PAGE_FALLBACK_URL` | empty | Address of the service, for example `http://127.0.0.1:8191/v1`. Empty turns it off. |
-| `PAGE_FALLBACK_EXCLUDE` | empty | Sites never to read this way, separated by commas. A site covers the hosts below it. |
-| `PAGE_FALLBACK_TIMEOUT_SECONDS` | `40` | Limit for one page, on top of the page's own limit. |
+| `PAGE_FALLBACK_EXCLUDE` | empty | Sites never to read this way, separated by commas. A site covers the hosts below it, and pages that lead there. |
+| `PAGE_FALLBACK_TIMEOUT_SECONDS` | `40` | Limit for one page, on top of the page's own limit. A service that stops in the middle of its reply can take twice as long. |
 
 - A page goes there once, and only after HTTP 403, a challenge page, or when none of
   Firecrawl's own ways of reading worked. Pages that are missing or too slow do not.

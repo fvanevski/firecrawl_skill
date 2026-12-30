@@ -251,6 +251,7 @@ def test_a_service_that_is_down_changes_nothing(
         ("other.test, WWW.Example.Test", 0),
         ("ample.test", 1),
         ("docs.example.test", 1),
+        ("example.test.", 0),
         (" , ", 1),
     ],
 )
@@ -265,3 +266,14 @@ def test_sites_can_be_excluded(
     monkeypatch.setenv("PAGE_FALLBACK_EXCLUDE", excluded)
     _read()
     assert len(service.asked) == asked
+
+
+def test_a_page_that_leads_to_an_excluded_site_is_not_used(
+    service: Service, firecrawl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firecrawl(REFUSED)
+    service.reply = _solved(f"<p>The text.</p>{LONG}", url="https://a.other.test./x")
+    monkeypatch.setenv("PAGE_FALLBACK_EXCLUDE", "other.test")
+    metadata, outcome, _ = _read()
+    assert outcome["http_status"] == 403
+    assert "read_by" not in metadata

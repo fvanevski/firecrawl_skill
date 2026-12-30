@@ -355,9 +355,8 @@ class World:
         skipped = self.unchecked_citations
         self.unchecked_citations = 0
         return {
-            "evaluations": [
-                {
-                    "claim_id": claim["claim_id"],
+            "evaluations": {
+                claim["claim_id"]: {
                     "unstated": (
                         unstated := "the date"
                         if self.beside_the_question
@@ -368,9 +367,8 @@ class World:
                     "answers_question": not self.beside_the_question
                     and claim["statement"] not in self.no_answers,
                     "semantic_status": self.verdict[0],
-                    "bindings": [
-                        {
-                            "passage_ids": [passage],
+                    "bindings": {
+                        passage: {
                             "relationship": (
                                 "contradicts"
                                 if self.last_disagrees and number
@@ -382,10 +380,10 @@ class World:
                         for number, passage in enumerate(
                             claim["required_passage_ids"][skipped:]
                         )
-                    ],
+                    },
                 }
                 for claim in payload["claims"]
-            ]
+            }
         }
 
 
@@ -2219,14 +2217,17 @@ def test_an_answer_citing_an_unknown_passage_is_refused(lab: Any) -> None:
     assert _statements(result) == []
 
 
-def test_a_run_goes_on_when_one_cited_passage_was_not_checked(lab: Any) -> None:
+def test_a_check_that_skips_a_cited_passage_is_asked_again(lab: Any) -> None:
     pages = {**_pages("maker", ANSWER), **_pages("reviewer", ANSWER)}
     run = lab(World({QUESTION: ANSWER}, [pages]))
     run.world.unchecked_citations = 1
-    paused = run.run("run", QUESTION)
-    assert paused["exit"] == 75
-    assert "the model gave" in json.dumps(paused["diagnostics"])
-    _assert_completed(run.run("continue", paused["run_id"]), run.world, ANSWER)
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["bindings"] == 2
+    ((judged,),) = run.sql(
+        "SELECT jsonb_array_length(payload->'claim_evidence_bindings') "
+        "FROM evidence_packets ORDER BY packet_revision DESC LIMIT 1"
+    )
+    assert judged == 2
 
 
 def _plan_dates(run: Lab) -> tuple[Any, ...]:
@@ -2418,6 +2419,32 @@ def test_a_page_selection_an_older_version_left_waiting_is_read(lab: Any) -> Non
             "lifecycle_revision=lifecycle_revision-1"
         )
     _assert_completed(run.run("continue", run_id), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("relationship", ["supports", "qualifies"])
+@pytest.mark.parametrize("status", ["supported", "qualified"])
+def test_an_answer_counts_whichever_way_the_check_words_it(
+    lab: Any, status: str, relationship: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.verdict = (status, relationship)
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+
+
+def test_a_check_that_reaches_no_verdict_can_be_repeated(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.verdict = ("unassessed", "supports")
+    result = run.run("run", QUESTION)
+    assert result["exit"] == 75, result
+    run.world.verdict = ("supported", "supports")
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("broken", ["\ud800", "\x00"])
+def test_a_broken_character_does_not_stop_a_run(lab: Any, broken: str) -> None:
+    text = f"{broken}{ANSWER} It ends with {broken} here."
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", text)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
 
 
 def test_unclear_wording_does_not_stop_a_run(lab: Any) -> None:
