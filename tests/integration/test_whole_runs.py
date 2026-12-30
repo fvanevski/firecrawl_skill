@@ -83,6 +83,8 @@ class World:
         self.failing_search = ""
         self.unreadable: set[str] = set()
         self.verdict = ("supported", "supports")
+        self.extra_citations: list[str] = []
+        self.unchecked_citations = 0
         self._lock = threading.Lock()
         self._stop_at: tuple[str, int] | None = None
         self._reached = threading.Event()
@@ -269,21 +271,18 @@ class World:
         claims = []
         for item in payload["coverage_items"]:
             answer = self.answers.get(item.get("text", ""), "")
-            passage = next(
-                (
-                    value["passage_id"]
-                    for value in payload["passages"]
-                    if answer and answer in value["text"]
-                ),
-                None,
-            )
+            cited = [
+                value["passage_id"]
+                for value in payload["passages"]
+                if answer and answer in value["text"]
+            ][:4]
             claims.append(
                 {
                     "coverage_item_id": item["coverage_item_id"],
-                    "answered": passage is not None,
-                    "source_passage_id": passage,
-                    "gap": "" if passage else "no page states it",
-                    "statement": answer if passage else "",
+                    "answered": bool(cited),
+                    "source_passage_ids": cited + self.extra_citations * bool(cited),
+                    "gap": "" if cited else "no page states it",
+                    "statement": answer if cited else "",
                     "authority_class": (classes or ["unclassified"])[0],
                     "freshness_status": "not_applicable",
                 }
@@ -292,6 +291,8 @@ class World:
 
     def _bindings(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
+        skipped = self.unchecked_citations
+        self.unchecked_citations = 0
         return {
             "evaluations": [
                 {
@@ -304,7 +305,7 @@ class World:
                             "confidence": 0.9,
                             "uncertainty": "",
                         }
-                        for passage in claim["required_passage_ids"]
+                        for passage in claim["required_passage_ids"][skipped:]
                     ],
                 }
                 for claim in payload["claims"]
@@ -1823,3 +1824,63 @@ def test_finished_pages_are_kept_if_a_run_is_killed_during_a_slow_one(
     run_id = run.kill(process)
     _assert_completed(run.run("continue", run_id), world, ANSWER)
     assert sorted(world.reads.values()) == [1] * others + [2], world.reads
+
+
+def test_a_repeated_question_is_answered_from_the_store_without_a_search(
+    lab: Any,
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.world.down.add("search")
+    before = run.world.events["scrape"]
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["scrape"] == before
+
+
+def test_a_page_read_too_long_ago_does_not_answer_without_a_search(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.sql(
+        "UPDATE asset_snapshots SET retrieved_at = retrieved_at - interval '8 days' "
+        "RETURNING id"
+    )
+    before = run.world.events["search"]
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["search"] > before
+
+
+def test_an_answer_cites_every_page_that_states_it(lab: Any) -> None:
+    pages = {**_pages("maker", ANSWER), **_pages("reviewer", ANSWER)}
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    result = run.run("run", QUESTION)
+    _assert_completed(result, run.world, ANSWER)
+    ready = result["handoff"]["citation_ready"]
+    url_of = {item["passage_ref"]: item["source_url"] for item in ready["passages"]}
+    cited = [url_of[ref] for item in ready["bindings"] for ref in item["passage_refs"]]
+    assert sorted(cited) == sorted(pages)
+
+
+def test_an_answer_can_cite_two_passages_of_one_page(lab: Any) -> None:
+    text = f"{ANSWER}\n\n{FILLER * 20}\n\n## Summary\n\n{ANSWER}"
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", text)]))
+    result = run.run("run", QUESTION)
+    _assert_completed(result, run.world, ANSWER)
+    assert len(result["handoff"]["citation_ready"]["bindings"]) == 2
+
+
+def test_an_answer_citing_an_unknown_passage_is_refused(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.extra_citations = ["00000000-0000-4000-8000-000000000001"]
+    result = run.run("run", QUESTION)
+    assert result.get("lifecycle_state") != "completed"
+    assert _statements(result) == []
+
+
+def test_a_run_goes_on_when_one_cited_passage_was_not_checked(lab: Any) -> None:
+    pages = {**_pages("maker", ANSWER), **_pages("reviewer", ANSWER)}
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    run.world.unchecked_citations = 1
+    paused = run.run("run", QUESTION)
+    assert paused["exit"] == 75
+    assert "the model gave" in json.dumps(paused["diagnostics"])
+    _assert_completed(run.run("continue", paused["run_id"]), run.world, ANSWER)

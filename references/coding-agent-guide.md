@@ -153,6 +153,8 @@ Exports are not runtime inputs.
 
 Retrieval combines PostgreSQL lexical candidates, compatible Qdrant dense candidates, reciprocal-rank fusion, and local reranking. On fingerprint mismatch, skip dense query embedding, remain lexical, and report unhealthy projection state.
 
+The lexical search (`search_lexical`) finds the passages that hold at least half of what a question asks about, where a rare word counts for more than a common one, and ranks them with the BM25 score in `passage_ranking.py`. New pages are ranked with the same score. Before it searches the web, a `fresearch` run looks for its answer this way in pages read during the last 7 days (`SAVED_PAGE_MAX_AGE`); older ones may be out of date and are read again. This needs neither Qdrant nor the reranker.
+
 ```bash
 rtk proxy "<skill-root>/scripts/research-db" search-assets "<query>" --limit 20
 rtk proxy "<skill-root>/scripts/research-db" inspect-asset "<candidate-id>"

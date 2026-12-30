@@ -19,6 +19,10 @@ from ..semantic_service import (
 logger = logging.getLogger(__name__)
 
 
+class UnusableBindings(UnusableModelAnswer, ValueError):
+    """The checking model left out or made up part of its answer."""
+
+
 class ClaimBindingService:
     """Bind packet claims to authoritative evidence passages via a semantic model."""
 
@@ -139,6 +143,10 @@ class ClaimBindingService:
             status = uow.runs.get_run_status(run_id=run_id)
             context["run_revision"] = status["lifecycle_revision"]
 
+        answers = sum(
+            len(required_passage_ids_by_claim.get(claim_id, ())) or 1
+            for claim_id in valid_claim_ids
+        )
         schema = deepcopy(self.schema)
         valid_passage_ids = [passage["passage_id"] for passage in prompt_passages]
         evaluations_schema = schema["properties"]["evaluations"]
@@ -200,7 +208,7 @@ class ClaimBindingService:
             schema=schema,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
-            max_output_tokens=min(4096, max(1024, len(claims) * 512)),
+            max_output_tokens=min(8192, max(1024, 512 * answers)),
             expand_output_on_length=False,
             prompt_version=prompt_version,
         )
@@ -252,16 +260,16 @@ class ClaimBindingService:
                 not isinstance(claim_id_value, str)
                 or claim_id_value not in valid_claim_ids
             ):
-                raise ValueError(f"unknown claim IDs: ['{claim_id_value}']")
+                raise UnusableBindings(f"unknown claim IDs: ['{claim_id_value}']")
             semantic_status = evaluation.get("semantic_status")
             if semantic_status not in valid_semantic_statuses:
-                raise ValueError(
+                raise UnusableBindings(
                     f"invalid semantic_status '{semantic_status}' for claim {claim_id_value}; "
                     f"expected one of {sorted(valid_semantic_statuses)}"
                 )
             bindings = evaluation.get("bindings", [])
             if not bindings:
-                raise ValueError(
+                raise UnusableBindings(
                     f"claim {claim_id_value} has no authoritative passage binding"
                 )
             required_ids = list(
@@ -271,48 +279,38 @@ class ClaimBindingService:
             for binding in bindings:
                 passage_ids = binding.get("passage_ids", [])
                 if required_ids and len(passage_ids) != 1:
-                    raise ValueError(
+                    raise UnusableBindings(
                         f"claim {claim_id_value} exact-source bindings must be singleton"
                     )
                 for passage_id in passage_ids:
                     if passage_id not in valid_passage_ids:
-                        raise ValueError(f"unknown passage IDs: ['{passage_id}']")
+                        raise UnusableBindings(f"unknown passage IDs: ['{passage_id}']")
                     if required_ids:
                         observed_required_ids.append(passage_id)
             if required_ids and (
                 len(observed_required_ids) != len(set(observed_required_ids))
                 or set(observed_required_ids) != set(required_ids)
             ):
-                raise ValueError(
+                raise UnusableBindings(
                     f"claim {claim_id_value} must independently bind every required passage"
                 )
 
         evaluated_claim_ids = [item.get("claim_id") for item in evaluations]
         if len(evaluated_claim_ids) != len(set(evaluated_claim_ids)):
-            raise ValueError(
+            raise UnusableBindings(
                 "claim binding output contains duplicate claim evaluations"
             )
         if set(evaluated_claim_ids) != valid_claim_ids:
-            raise ValueError("claim binding output must evaluate every packet claim")
+            raise UnusableBindings(
+                "claim binding output must evaluate every packet claim"
+            )
 
         new_bindings = []
         updated_claims_map: dict[str, str] = {}
         uncertainties: dict[str, list[str]] = {}
         for evaluation in evaluations:
-            claim_id_value = evaluation.get("claim_id")
-            semantic_status = evaluation.get("semantic_status")
-            if (
-                not isinstance(claim_id_value, str)
-                or claim_id_value not in valid_claim_ids
-            ):
-                raise ValueError(f"unknown claim IDs: ['{claim_id_value}']")
-            if (
-                not isinstance(semantic_status, str)
-                or semantic_status not in valid_semantic_statuses
-            ):
-                raise ValueError(
-                    f"invalid semantic_status '{semantic_status}' for claim {claim_id_value}"
-                )
+            claim_id_value = evaluation["claim_id"]
+            semantic_status = evaluation["semantic_status"]
             updated_claims_map[claim_id_value] = semantic_status
             uncertainties[claim_id_value] = [
                 text

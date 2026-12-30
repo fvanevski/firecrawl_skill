@@ -159,11 +159,13 @@ outcome.
 Every passage of the retained pages is ranked against the research questions, and
 the best ones (at most 50 passages or 16,000 tokens, with a place for each page
 where space allows) are offered to the model. For each question the model either
-cites the one passage that answers it or reports that none does. A question counts
-as satisfied only when it was answered and the separate binding check agrees that
-the cited passage supports the answer. Otherwise it stays `acquired`, its
-`remaining_gap` says what is missing, and it is listed in the packet's
-`unresolved_items`.
+answers and cites up to four passages, each of which must state part of the answer, or
+reports that no passage answers it. A separate check then judges every cited passage
+on its own. A question counts as satisfied only when it was answered and that check
+agrees with the answer; only passages that support it count as its sources. If the
+check skips a cited passage, its reply is unusable and is asked for again. Otherwise
+the question stays `acquired`, its `remaining_gap` says what is missing, and it is
+listed in the packet's `unresolved_items`.
 
 `CuratedEvidenceService` uses the same `EvidencePreparationService` as `fresearch`. Its inputs are derived solely from
 current PostgreSQL authority:

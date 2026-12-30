@@ -71,7 +71,7 @@ class _HonestHost:
         )
         return {
             "coverage_item_id": item["coverage_item_id"],
-            "source_passage_id": source,
+            "source_passage_ids": [source] if source else [],
             "answered": source is not None,
             "statement": f"The source {answer}." if source else "",
             "gap": "" if source else "No supplied passage answers this question.",

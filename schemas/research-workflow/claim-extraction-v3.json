@@ -1,5 +1,5 @@
 {
-  "$id": "https://fvanevski.github.io/firecrawl_skill/schemas/research-workflow/claim-extraction-v2.json",
+  "$id": "https://fvanevski.github.io/firecrawl_skill/schemas/research-workflow/claim-extraction-v3.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
@@ -9,8 +9,10 @@
         "properties": {
           "coverage_item_id": { "format": "uuid", "type": "string" },
           "answered": { "type": "boolean" },
-          "source_passage_id": {
-            "anyOf": [{ "format": "uuid", "type": "string" }, { "type": "null" }]
+          "source_passage_ids": {
+            "items": { "format": "uuid", "type": "string" },
+            "maxItems": 4,
+            "type": "array"
           },
           "statement": { "type": "string" },
           "gap": { "maxLength": 240, "type": "string" },
@@ -23,7 +25,7 @@
         "required": [
           "coverage_item_id",
           "answered",
-          "source_passage_id",
+          "source_passage_ids",
           "statement",
           "gap",
           "authority_class",

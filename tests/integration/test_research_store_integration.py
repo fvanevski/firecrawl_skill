@@ -1289,6 +1289,25 @@ def test_lexical_search_selects_only_configured_derivation(service):
     assert {row["candidate_id"] for row in alternate_hits} == set(alternate.chunk_ids)
 
 
+def test_lexical_search_needs_half_of_the_question_and_ranks_the_best_first(service):
+    port, limit, reset, owner = (f"{name}{uuid4().hex}" for name in "abcd")
+
+    def page(text: str) -> UUID:
+        url = f"https://integration.example/half/{uuid4()}"
+        (chunk,) = service.ingest(IngestRequest(url, text.encode())).chunk_ids
+        return chunk
+
+    half = page(f"The {port} and its {limit}.")
+    most = page(f"The {port}, its {limit} and all {reset}s.")
+    page(f"Only the {port} of the {owner} is named here.")
+
+    with service.uow_factory() as uow:
+        hits = uow.documents.search_lexical(f"{port} {limit} {reset}", 10, {})
+        nothing = uow.documents.search_lexical("' | ! ( ???", 10, {})
+    assert [row["candidate_id"] for row in hits] == [most, half]
+    assert nothing == []
+
+
 def test_batch_records_acquisition_failure_without_losing_success(service):
     invocation_id = f"fc_integration_{uuid4().hex}"
     good_url = f"https://integration.example/batch/{uuid4()}"

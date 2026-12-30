@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,6 +94,11 @@ def partition_temporal_passages(
     return qualifying, context_only
 
 
+def _each_once(ids: Iterable[UUID]) -> list[str]:
+    """List each ID once: several cited passages can be from one page."""
+    return list(dict.fromkeys(map(str, ids)))
+
+
 def _evidence_candidate_row(
     passage: dict[str, Any],
     chunk_to_candidate: dict[UUID, UUID],
@@ -132,7 +138,7 @@ def _evidence_candidate_row(
 class EvidencePreparationService:
     """Build claims, bindings, and a validated packet from exact run assets."""
 
-    PROMPT_VERSION = "claim-extraction-v2"
+    PROMPT_VERSION = "claim-extraction-v3"
 
     # Passages offered to the model for the whole run, and how many of those are
     # chosen purely on relevance before every page is given one place.
@@ -162,7 +168,7 @@ class EvidencePreparationService:
             Path(__file__).resolve().parents[3]
             / "schemas"
             / "research-workflow"
-            / "claim-extraction-v2.json"
+            / "claim-extraction-v3.json"
         )
         self.schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
@@ -795,7 +801,7 @@ class EvidencePreparationService:
         schema = json.loads(json.dumps(self.schema))
         claim_fields = schema["properties"]["claims"]["items"]["properties"]
         allow_only_ids(claim_fields["coverage_item_id"], allowed_item_ids)
-        allow_only_ids(claim_fields["source_passage_id"]["anyOf"][0], offered_ids)
+        allow_only_ids(claim_fields["source_passage_ids"], offered_ids)
         required_authority_classes = [
             str(requirement["source_class"])
             for requirement in spec.get("required_source_classes", ())
@@ -811,7 +817,7 @@ class EvidencePreparationService:
                 {
                     **item,
                     **(
-                        {"source_passage_id": str(assigned["chunk_id"])}
+                        {"source_passage_ids": [str(assigned["chunk_id"])]}
                         if (
                             assigned := assigned_passage_by_item.get(
                                 str(item["coverage_item_id"])
@@ -858,7 +864,7 @@ class EvidencePreparationService:
                 {
                     "coverage_item_id": str(item["coverage_item_id"]),
                     "answered": True,
-                    "source_passage_id": str(passage["chunk_id"]),
+                    "source_passage_ids": [str(passage["chunk_id"])],
                     "gap": "",
                     "statement": (
                         "The authoritative source evidence for "
@@ -880,8 +886,8 @@ class EvidencePreparationService:
                 "run_id": str(run_id),
                 "run_revision": run_revision,
                 "stage": "claim_extraction",
-                "schema_name": "claim-extraction-v2",
-                "schema_version": 2,
+                "schema_name": "claim-extraction-v3",
+                "schema_version": 3,
                 "idempotency_key": (f"{run_id}-c{coverage_revision}-claim-extraction"),
                 "input_artifact_ids": [str(p["chunk_id"]) for p in passages],
             },
@@ -893,15 +899,22 @@ class EvidencePreparationService:
             schema=schema,
             system_prompt=(
                 "Return exactly one entry for each supplied question or claim coverage "
-                "item. Choose the one supplied passage that most directly answers the "
-                "item; when the item already names a source_passage_id, consider only "
-                "that passage. If the passage answers it, set answered=true, return its "
-                "source_passage_id, leave gap empty, and write the statement as a "
-                "concise quote-like paraphrase of facts explicitly stated in that "
-                "passage. Do not combine facts from another passage, infer operational "
-                "consequences, or append a clause that the passage does not state. If no "
-                "supplied passage states an answer, set answered=false, "
-                "source_passage_id=null and an empty statement, and say in gap what "
+                "item. Answer only from the supplied passages; when the item already "
+                "names source_passage_ids, consider only those. If they answer the "
+                "item, set answered=true, leave gap empty, and write a concise "
+                "statement of facts that the passages explicitly state. List in "
+                "source_passage_ids every passage the statement relies on, at most "
+                "four, the most direct one first. Every cited passage must itself state "
+                "at least part of the statement, and every part of the statement must "
+                "be stated in a cited passage. Answer as precisely as the item asks: "
+                "for a latest version or a current figure, give the most specific and "
+                "most recent one that any passage states. When the item asks for a "
+                "comparison, reasons or trade-offs, use passages from different sources "
+                "where they agree, and leave out a point on which they contradict each "
+                "other. For a single fact, cite one passage, or two from different "
+                "sources. Do not infer consequences or add anything the passages do not "
+                "state. If no supplied passage states an answer, set answered=false, "
+                "source_passage_ids=[] and an empty statement, and say in gap what "
                 "information is missing. Never write a statement saying that the answer "
                 "is unavailable: that is answered=false. A passage that is merely on the "
                 "same topic is not an answer. Classify source authority and freshness. "
@@ -937,7 +950,9 @@ class EvidencePreparationService:
                 if item_id in assigned_passage_by_item
                 else offered_ids
             )
-            if generated["source_passage_id"] not in allowed_passage_ids:
+            cited = list(dict.fromkeys(generated["source_passage_ids"]))
+            generated["source_passage_ids"] = cited
+            if not cited or not set(cited) <= set(allowed_passage_ids):
                 raise UnusableEvidenceAnswer(
                     "claim extraction did not preserve its assigned passage provenance"
                 )
@@ -988,8 +1003,9 @@ class EvidencePreparationService:
             passages = self._packet_passages(
                 passages,
                 cited_ids={
-                    str(by_item[item_id]["source_passage_id"])
+                    passage_id
                     for item_id in answered_ids
+                    for passage_id in by_item[item_id]["source_passage_ids"]
                 },
             )
         candidate_rows = [
@@ -1067,7 +1083,7 @@ class EvidencePreparationService:
                     str(claim_id): list(
                         required_exact_passage_ids_by_item.get(
                             str(item_id),
-                            [str(by_item[str(item_id)]["source_passage_id"])],
+                            by_item[str(item_id)]["source_passage_ids"],
                         )
                     )
                     for claim_id, item_id in claim_to_item.items()
@@ -1382,8 +1398,8 @@ class EvidencePreparationService:
                 item_id=item_id,
                 new_status="satisfied",
                 payload={
-                    "candidate_ids": [str(p.candidate_id) for p in bound],
-                    "snapshot_ids": [str(p.snapshot_id) for p in bound],
+                    "candidate_ids": _each_once(p.candidate_id for p in bound),
+                    "snapshot_ids": _each_once(p.snapshot_id for p in bound),
                     "passage_ids": passage_ids,
                     "independent_source_count": len({p.source_url for p in bound}),
                     "authority_classes_present": [generated["authority_class"]],
@@ -1486,7 +1502,7 @@ class EvidencePreparationService:
                     "candidate_ids": [
                         str(value) for value in sorted(candidate_ids, key=str)
                     ],
-                    "snapshot_ids": [str(value.snapshot_id) for value in selected],
+                    "snapshot_ids": _each_once(p.snapshot_id for p in selected),
                     "passage_ids": [str(value.passage_id) for value in selected],
                     "independent_source_count": len(
                         {value.source_url for value in selected}

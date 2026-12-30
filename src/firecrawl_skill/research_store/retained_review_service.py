@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -37,6 +38,8 @@ from .url import canonicalize_url
 _RETAINED_SELECTION_EVENT = "controller.retained_selection_recorded"
 _RETAINED_EVALUATION_EVENT = "controller.retained_evaluation_recorded"
 _MAX_EVENT_READ = 2
+# A saved page read longer ago may be out of date, so the run reads it again.
+SAVED_PAGE_MAX_AGE = timedelta(days=7)
 
 
 @dataclass(frozen=True)
@@ -292,10 +295,13 @@ class RetainedReviewService:
         selected: list[dict[str, str]] = []
         seen_chunks: set[str] = set()
 
+        retrieved_since = datetime.now(UTC) - SAVED_PAGE_MAX_AGE
+
         for query_index, query in enumerate(query_texts):
             query_limit = base_quota + (1 if query_index < extra else 0)
             execution, candidates = self.corpus_service.search_assets(
                 query,
+                filters={"retrieved_since": retrieved_since.isoformat()},
                 candidate_limit=query_limit,
                 run_id=status.id,
                 requested_mode="lexical",
