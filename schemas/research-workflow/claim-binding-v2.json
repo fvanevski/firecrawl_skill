@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "claim-binding-v1",
+  "$id": "claim-binding-v2",
   "title": "Claim Binding Output",
   "type": "object",
   "properties": {
@@ -13,6 +13,15 @@
             "type": "string",
             "format": "uuid",
             "description": "The exact claim_id from the input EvidencePacket."
+          },
+          "unstated": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "What the claim says that the passages neither state nor make certain. Empty if nothing."
+          },
+          "answers_question": {
+            "type": "boolean",
+            "description": "Whether what the passages do state answers the question about exactly what it names."
           },
           "semantic_status": {
             "type": "string",
@@ -73,6 +82,8 @@
         },
         "required": [
           "claim_id",
+          "unstated",
+          "answers_question",
           "semantic_status",
           "bindings"
         ],

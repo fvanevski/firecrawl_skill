@@ -45,9 +45,6 @@ _MAX_EVENT_READ = 2
 SAVED_PAGE_MAX_AGE = timedelta(days=7)
 
 
-NAMED_PAGE_NOT_SAVED = "the saved pages do not include the exact page named"
-
-
 @dataclass(frozen=True)
 class RetainedEvaluation:
     outcome: str
@@ -169,19 +166,9 @@ class RetainedReviewService:
             evaluation = self._prepare_evidence(status, bundle, selection)
         except UnusableModelAnswer as exc:
             evaluation = self._without_usable_answer(status, exc, len(selection))
-        except ExactSourceCoverageUnsatisfied:
+        except (ExactSourceCoverageUnsatisfied, TemporalCoverageUnsatisfied) as exc:
             evaluation = RetainedEvaluation(
-                "insufficient", NAMED_PAGE_NOT_SAVED, len(selection)
-            )
-        except TemporalCoverageUnsatisfied:
-            evaluation = RetainedEvaluation(
-                "blocked",
-                (
-                    "retained temporal qualification diverged from the persisted "
-                    "controller evaluation clock"
-                ),
-                len(selection),
-                temporal_authority="publication_or_explicit_update",
+                "insufficient", bounded_text(exc), len(selection)
             )
         except (EvidencePreparationError, KeyError, TypeError, ValueError) as exc:
             evaluation = RetainedEvaluation(
@@ -239,19 +226,9 @@ class RetainedReviewService:
             evaluation = self._prepare_evidence(status, bundle, curated)
         except UnusableModelAnswer as exc:
             evaluation = self._without_usable_answer(status, exc, len(curated))
-        except ExactSourceCoverageUnsatisfied:
+        except (ExactSourceCoverageUnsatisfied, TemporalCoverageUnsatisfied) as exc:
             evaluation = RetainedEvaluation(
-                "insufficient", NAMED_PAGE_NOT_SAVED, len(curated)
-            )
-        except TemporalCoverageUnsatisfied:
-            evaluation = RetainedEvaluation(
-                "blocked",
-                (
-                    "curated retained temporal qualification diverged from the "
-                    "persisted controller evaluation clock"
-                ),
-                len(curated),
-                temporal_authority="publication_or_explicit_update",
+                "insufficient", bounded_text(exc), len(curated)
             )
         except (EvidencePreparationError, KeyError, TypeError, ValueError) as exc:
             evaluation = RetainedEvaluation(

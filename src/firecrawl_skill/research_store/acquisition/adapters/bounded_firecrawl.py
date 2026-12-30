@@ -190,9 +190,11 @@ class BoundedFirecrawlSearchAdapter:
             return result
         try:
             return self._other_page(url, fallback, result)
-        except NoPage as exc:
+        except Exception as exc:  # noqa: BLE001
+            # What a page or the service sends must never stop the run.
+            why = exc if isinstance(exc, NoPage) else type(exc).__name__
             noted = replace(
-                outcome, reason=f"{outcome.reason}; the other service failed too: {exc}"
+                outcome, reason=f"{outcome.reason}; the other service failed too: {why}"
             )
             return replace(
                 result,

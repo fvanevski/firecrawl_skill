@@ -367,7 +367,7 @@ def test_pages_over_a_limit_are_not_sealed(
     _corpus, runs, status, _manifest = _seed_retained_assets(promotion_config)
     run_id = status.id
     revision = status.lifecycle_revision
-    budget = replace(CandidateBudget(), max_chunks=0)
+    budget = replace(CandidateBudget(), max_candidates=0)
     service = AssetPromotionService(runs.uow_factory, candidate_budget=budget)
 
     with pytest.raises(CandidateBudgetHardRejected) as exc_info:
@@ -376,7 +376,7 @@ def test_pages_over_a_limit_are_not_sealed(
     assert service.get_active_seal(run_id) is None
     check = _completion_check(service, run_id)
     assert exc_info.value.context.check_id == UUID(check["id"])
-    assert [item["limit_name"] for item in check["violations"]] == ["max_chunks"]
+    assert [item["limit_name"] for item in check["violations"]] == ["max_candidates"]
 
     assert service.get_active_seal(run_id) is None
     assert runs.status(run_id=run_id).state == "indexing"

@@ -6,7 +6,7 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,6 +14,7 @@ import pytest
 import firecrawl_skill.research_store.composition as composition_module
 import firecrawl_skill.research_store.retrieval.projection.indexing as indexing_module
 from firecrawl_skill.research_store.semantic_service import UnusableModelAnswer
+from firecrawl_skill.research_store.temporal_coverage import TemporalCoverageUnsatisfied
 from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
     BoundedFirecrawlSearchAdapter,
 )
@@ -522,6 +523,32 @@ def test_an_unusable_answer_about_stored_pages_pauses_twice_then_searches(
         assert "unusable" in " ".join(result.diagnostics)
         assert not adapter.calls
         result = workflow.continue_run(result.run_id)
+    assert isinstance(result, ResearchResult)
+    assert result.lifecycle_state == "completed"
+    assert adapter.calls
+
+
+def test_stored_pages_that_leave_the_period_send_the_run_to_the_web(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run can wait so long that a stored page is no longer recent enough."""
+    objective = "aged stored answer"
+    workflow, adapter = _provider_controller(tmp_path, monkeypatch, label="aged")
+    workflow.corpus_service.ingest(
+        IngestRequest(
+            requested_url="https://retained.example/aged",
+            content=f"{objective} is answered by this page.".encode(),
+            title=objective,
+        )
+    )
+
+    def aged(*_args: Any) -> RetainedEvaluation:
+        raise TemporalCoverageUnsatisfied(cast(Any, None))
+
+    monkeypatch.setattr(RetainedReviewService, "_prepare_evidence", aged)
+
+    result = workflow.run(objective, execution_mode="deterministic_debug")
     assert isinstance(result, ResearchResult)
     assert result.lifecycle_state == "completed"
     assert adapter.calls

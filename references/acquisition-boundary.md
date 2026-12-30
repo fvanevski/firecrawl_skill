@@ -105,7 +105,9 @@ authority**. The invariants that bound acquisition are:
   `Release date`, `Updated`, `Last updated`, `Last modified` or `Date modified`
   and a full date is read (source `page_text_label`). Two different dates under
   the same kind of label leave the page undated, and so does a date inside a
-  sentence. A labelled date gives way to any other date for the page.
+  sentence. `Released` and `Release date` count only outside tables and within
+  the first ten lines of text; elsewhere they describe a product, not the page.
+  A labelled date gives way to any other date for the page.
 - **Cross-source disagreement fails closed by instant, not text.** Candidate,
   request, and document publication/update observations are reconciled without
   precedence guessing. Equivalent aware timestamp strings with different UTC

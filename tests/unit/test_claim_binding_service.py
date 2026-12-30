@@ -1,5 +1,6 @@
 """Tests for semantic claim binding service."""
 
+from collections import defaultdict
 import json
 from collections.abc import Mapping
 from copy import deepcopy
@@ -90,6 +91,8 @@ def test_evaluate_claims_success(service, mock_packet, monkeypatch):
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
                             {
@@ -112,6 +115,8 @@ def test_evaluate_claims_success(service, mock_packet, monkeypatch):
     )
 
     new_rev = service.evaluate_claims(
+        questions=defaultdict(str),
+        today="2026-12-30",
         run_id=UUID(mock_packet["run_id"]),
         packet_revision=mock_packet["coverage_revision"],
         prompt_version="v1",
@@ -129,7 +134,7 @@ def test_evaluate_claims_success(service, mock_packet, monkeypatch):
     assert binding.confidence == 0.95
     assert binding.model == "test-model"
     assert binding.prompt_version == "v1"
-    assert binding.schema_version == 1
+    assert binding.schema_version == 2
     assert binding.input_packet_revision == mock_packet["coverage_revision"]
 
     assert persisted.claims[0].semantic_status == "supported"
@@ -147,6 +152,8 @@ def test_evaluate_claims_preserves_required_extraction_lineage(
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
                             {
@@ -168,6 +175,8 @@ def test_evaluate_claims_preserves_required_extraction_lineage(
         mock_prompt,
     )
     service.evaluate_claims(
+        questions=defaultdict(str),
+        today="2026-12-30",
         run_id=UUID(mock_packet["run_id"]),
         packet_revision=mock_packet["coverage_revision"],
         prompt_version="v1",
@@ -186,6 +195,8 @@ def test_evaluate_claims_rejects_invented_claim_id(service, mock_packet, monkeyp
                 "evaluations": [
                     {
                         "claim_id": "00000000-0000-0000-0000-000000009999",
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [],
                     }
@@ -202,6 +213,8 @@ def test_evaluate_claims_rejects_invented_claim_id(service, mock_packet, monkeyp
 
     with pytest.raises(ValueError, match="unknown claim IDs"):
         service.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -218,6 +231,8 @@ def test_evaluate_claims_rejects_invented_passage_id(service, mock_packet, monke
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
                             {
@@ -241,6 +256,8 @@ def test_evaluate_claims_rejects_invented_passage_id(service, mock_packet, monke
 
     with pytest.raises(ValueError, match="unknown passage IDs"):
         service.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -259,6 +276,8 @@ def test_unsupported_claim_without_binding_fails_closed(
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "unsupported",
                         "bindings": [],
                     }
@@ -275,6 +294,8 @@ def test_unsupported_claim_without_binding_fails_closed(
 
     with pytest.raises(ValueError, match="no authoritative passage binding"):
         service.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -287,6 +308,8 @@ def test_no_claims_returns_same_revision(service, mock_packet, monkeypatch):
     mock_packet["claims"] = []
 
     new_rev = service.evaluate_claims(
+        questions=defaultdict(str),
+        today="2026-12-30",
         run_id=UUID(mock_packet["run_id"]),
         packet_revision=mock_packet["coverage_revision"],
         prompt_version="v1",
@@ -316,6 +339,8 @@ def test_call_structured_error_raises_runtime_error(service, mock_packet, monkey
         RuntimeError, match="Semantic claim binding failed: model timeout"
     ):
         service.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -340,6 +365,8 @@ def test_missing_evaluations_key_fails_closed(service, mock_packet, monkeypatch)
 
     with pytest.raises(ValueError, match="must evaluate every packet claim"):
         service.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -358,6 +385,8 @@ def test_multiple_bindings_per_claim(service, mock_packet, monkeypatch):
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "qualified",
                         "bindings": [
                             {
@@ -386,6 +415,8 @@ def test_multiple_bindings_per_claim(service, mock_packet, monkeypatch):
     )
 
     service.evaluate_claims(
+        questions=defaultdict(str),
+        today="2026-12-30",
         run_id=UUID(mock_packet["run_id"]),
         packet_revision=mock_packet["coverage_revision"],
         prompt_version="v1",
@@ -444,6 +475,8 @@ def test_missing_packet_raises_value_error(mock_packet, monkeypatch):
 
     with pytest.raises(ValueError, match="not found"):
         svc.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -462,6 +495,8 @@ def test_binding_ids_are_unique(service, mock_packet, monkeypatch):
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
                             {
@@ -484,6 +519,8 @@ def test_binding_ids_are_unique(service, mock_packet, monkeypatch):
     )
 
     service.evaluate_claims(
+        questions=defaultdict(str),
+        today="2026-12-30",
         run_id=UUID(mock_packet["run_id"]),
         packet_revision=mock_packet["coverage_revision"],
         prompt_version="v1",
@@ -612,6 +649,8 @@ def test_invalid_semantic_status_raises_value_error(service, mock_packet, monkey
 
     with pytest.raises(ValueError, match="invalid semantic_status"):
         service.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -632,6 +671,8 @@ def test_partial_evaluation_failure_no_partial_bindings(
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
                             {
@@ -660,6 +701,8 @@ def test_partial_evaluation_failure_no_partial_bindings(
 
     with pytest.raises(ValueError, match="unknown claim IDs"):
         service.evaluate_claims(
+            questions=defaultdict(str),
+            today="2026-12-30",
             run_id=UUID(mock_packet["run_id"]),
             packet_revision=mock_packet["coverage_revision"],
             prompt_version="v1",
@@ -684,6 +727,8 @@ def test_evaluate_claims_scopes_and_bounds_local_generation(
                 "evaluations": [
                     {
                         "claim_id": claim_id,
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
                             {
@@ -706,6 +751,8 @@ def test_evaluate_claims_scopes_and_bounds_local_generation(
     )
 
     service.evaluate_claims(
+        questions=defaultdict(str),
+        today="2026-12-30",
         run_id=UUID(mock_packet["run_id"]),
         packet_revision=mock_packet["coverage_revision"],
         prompt_version="v1",

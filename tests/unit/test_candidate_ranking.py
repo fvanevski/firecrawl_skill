@@ -172,15 +172,13 @@ def test_normal_article_size_is_not_treated_as_extreme():
     ("limit", "position"),
     [
         ("max_candidates", 0),
-        ("max_bytes", 1),
-        ("max_chunks", 2),
-        ("max_exploratory_extraction_attempts", 3),
+        ("max_exploratory_extraction_attempts", 1),
     ],
 )
 def test_a_limit_holds_up_to_its_value_and_not_beyond(limit: str, position: int):
     budget = replace(CandidateBudget(), **{limit: 5})
     for used, accepted in ((5, True), (6, False)):
-        amounts = [0, 0, 0, 0]
+        amounts = [0, 0]
         amounts[position] = used
         result = check_corpus_budget(*amounts, budget=budget)
         assert result.accepted is accepted

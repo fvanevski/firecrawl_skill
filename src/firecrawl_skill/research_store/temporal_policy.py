@@ -226,7 +226,10 @@ def _qualification_for_publication_or_update(
     max_age = _freshness_max_age(spec)
     if max_age is not None:
         reference = _reference(now)
-        cutoff = reference - timedelta(days=max_age)
+        # Pages mostly give a day without a time, so the first day counts whole.
+        cutoff = (reference - timedelta(days=max_age)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
         qualifying = [
             value
             for value in (publication_authority, update_authority)

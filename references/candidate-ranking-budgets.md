@@ -17,10 +17,12 @@ Ranking output is immutable audit evidence in `candidate_rankings`. Each row is 
 Candidate/corpus limits are evaluated in three persisted phases. Canonical controller planning additionally snapshots the configured `CandidateBudget` beside the immutable planning resource budget and persists the overlapping planned-acquisition extraction-attempt cap as the stricter of those two hard limits. Planned scheduling and restart consume that persisted cap, and the canonical planned-acquisition stage now persists a `pre_extraction` candidate-policy check over the deterministic discovered/selected scope before it constructs extraction requests or transitions the run to `extracting`. Any hard candidate-budget violation therefore rejects the run before provider extraction/ingestion can begin. Later candidate-policy checks for the same planned run reuse the same persisted candidate budget rather than re-reading process-local configuration.
 
 1. `pre_extraction`: the number of candidates and the projected extraction attempts are checked before any page is read. A run that stops after this check reuses the accepted selection instead of searching again.
-2. `post_extraction`: the retained bytes, chunks and extraction attempts in PostgreSQL are checked after reading.
+2. `post_extraction`: the retained pages and extraction attempts in PostgreSQL are checked after reading.
 3. `completion_admission`: the exact evidence-eligible/completion-critical PostgreSQL subject set is checked while the run lifecycle row is locked, before admission to completion-critical membership.
 
-The limits are candidate count, total retained bytes, total chunks, and extraction attempts. They hold for everyone: nobody can approve an exception, and going over one fails the check.
+The limits are candidate count and extraction attempts. They hold for everyone: nobody can approve an exception, and going over one fails the check.
+
+The check also records the bytes and chunks of the pages, but does not limit them. Until December 2026 it did (5 MB and 2,000 chunks). By then the pages were already stored and queued for indexing, so the limit saved nothing, and one large saved page failed every later question that used it.
 
 The completion-membership seal recomputes the locked final set and requires it to match an accepted `completion_admission` check. Direct promotion to `completion_critical` has the same gate, so callers cannot bypass the policy by avoiding the normal preparation loop. The membership and policy checks remain PostgreSQL-authoritative and use the existing lifecycle compare-and-swap lock; Qdrant, presentation exports, provisional synthesis, and inferred history cannot satisfy the gate.
 
@@ -45,8 +47,6 @@ scripts/candidate-budget config --json
 Candidate-budget environment variables:
 
 - `FIRECRAWL_BUDGET_MAX_CANDIDATES`
-- `FIRECRAWL_BUDGET_MAX_BYTES`
-- `FIRECRAWL_BUDGET_MAX_CHUNKS`
 - `FIRECRAWL_BUDGET_MAX_EXTRACTION_ATTEMPTS`
 
 Ranking environment variables:

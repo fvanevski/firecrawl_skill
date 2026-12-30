@@ -247,7 +247,7 @@ def _admission_context(run_id: UUID) -> CandidateBudgetAdmissionContext:
         check_id=uuid4(),
         scope={"subject_ids": [str(uuid4())]},
         scope_fingerprint="b" * 64,
-        violated_limits=("max_chunks",),
+        violated_limits=("max_candidates",),
     )
 
 
@@ -277,11 +277,11 @@ def test_resume_boundary_keeps_hard_gate_fail_closed(
     assert result.error == str(failure)
     assert orchestrator.failed_errors == [str(failure)]
     assert "candidate budget hard limit rejected" in orchestrator.failed_errors[0]
-    assert "max_chunks" in orchestrator.failed_errors[0]
+    assert "max_candidates" in orchestrator.failed_errors[0]
 
 
 def test_the_named_check_decides_not_another_one_of_the_same_revision() -> None:
-    rejected, accepted = _check("max_chunks"), _check()
+    rejected, accepted = _check("max_candidates"), _check()
     policy = _Policy([rejected, accepted])
 
     def outcome(check: dict[str, Any]) -> CandidateBudgetHardRejected | None:

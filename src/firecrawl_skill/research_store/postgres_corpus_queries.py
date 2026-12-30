@@ -141,7 +141,12 @@ class PostgresCorpusQueryRepository:
                 AND (%s::text IS NULL OR s.source_type=%s::text)
                 AND (%s::timestamptz IS NULL OR d.published_at >= %s::timestamptz)
                 AND (%s::timestamptz IS NULL OR d.published_at <= %s::timestamptz)
-                AND (%s::timestamptz IS NULL OR a.retrieved_at >= %s::timestamptz)
+                AND (%s::timestamptz IS NULL OR a.retrieved_at >= %s::timestamptz
+                     -- An unchanged page keeps its first record when it is read again.
+                     OR EXISTS (SELECT 1 FROM research_run_assets again
+                        WHERE again.snapshot_id=a.id AND again.role='acquired'
+                        AND NULLIF(again.metadata->'temporal_provenance'
+                            ->>'retrieved_at','')::timestamptz >= %s::timestamptz))
                 ) AS found(candidate_id,title,domain,date,heading_path,text,matched,
                 snapshot_id,source_id,url,retrieved_at)
                 WHERE matched >= %s ORDER BY matched DESC,candidate_id LIMIT %s""",
@@ -163,6 +168,7 @@ class PostgresCorpusQueryRepository:
                     date_from,
                     date_to,
                     date_to,
+                    retrieved_since,
                     retrieved_since,
                     retrieved_since,
                     half,

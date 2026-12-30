@@ -82,6 +82,7 @@ _PAGE_DATE_LINE = re.compile(
     r"|[a-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [a-z]{3,9}\.?,? \d{4})(?!\d)",
     re.IGNORECASE,
 )
+_PAGE_HEAD_LINES = 10
 _PAGE_DATE_LABEL = re.compile(
     r"^(?:date |last )?(?:updated|modified|published)\W*$", re.I
 )
@@ -463,6 +464,11 @@ def _collect_page_dates(
         match = _PAGE_DATE_LINE.match(text)
         if match and (value := _page_date(match["value"])):
             label = match["label"].lower()
+            # In a table or further down, this is a fact about a product.
+            if label.startswith("release") and (
+                text.startswith("|") or index >= _PAGE_HEAD_LINES
+            ):
+                continue
             kind = (
                 "update" if label.endswith(("updated", "modified")) else "publication"
             )

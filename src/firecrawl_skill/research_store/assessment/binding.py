@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Mapping
 from copy import deepcopy
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -35,7 +36,7 @@ class ClaimBindingService:
             Path(__file__).resolve().parents[4]
             / "schemas"
             / "research-workflow"
-            / "claim-binding-v1.json"
+            / "claim-binding-v2.json"
         )
         with schema_path.open(encoding="utf-8") as handle:
             self.schema = json.load(handle)
@@ -47,6 +48,9 @@ class ClaimBindingService:
         prompt_version: str,
         model_name: str,
         provider: str = "local",
+        *,
+        questions: Mapping[str, str],
+        today: str,
         required_passage_ids_by_claim: dict[str, list[str]] | None = None,
         idempotency_key: str | None = None,
     ) -> int:
@@ -109,13 +113,25 @@ class ClaimBindingService:
             "required passage ID, with exactly that one ID in the binding. Never group "
             "multiple required sources under one relationship. Otherwise use only the "
             "minimum passages needed. "
+            "Each claim comes with the question it is meant to answer, and today's date "
+            "is given. First write in unstated what the claim says that the passages "
+            "neither state nor make certain, above all a date, version, number or name; "
+            "leave it empty if there is nothing. That something seems likely, or that "
+            "nothing contradicts it, does not make it certain; a period that covers a "
+            "date does. Then set answers_question: does what the passages do state "
+            "answer the question, about exactly the thing, version, person, place and "
+            "date the question names? A true statement about another one does not. An "
+            "unstated detail that the question does not ask for makes a claim "
+            "qualified, not contradicted. "
             "Never repeat identifiers. Keep uncertainty concise. Respond strictly "
             "using the supplied JSON schema and do not invent IDs."
         )
         user_prompt_data = {
+            "today": today,
             "claims": [
                 {
                     "claim_id": claim["claim_id"],
+                    "question": questions[claim["claim_id"]],
                     "statement": claim["statement"],
                     "required_passage_ids": required_passage_ids_by_claim.get(
                         claim["claim_id"], []
@@ -132,8 +148,8 @@ class ClaimBindingService:
         context = {
             "run_id": str(run_id),
             "stage": "claim_binding",
-            "schema_name": "claim-binding-v1",
-            "schema_version": 1,
+            "schema_name": "claim-binding-v2",
+            "schema_version": 2,
             "idempotency_key": (
                 idempotency_key or f"{run_id}-r{packet_revision}-binding"
             ),
@@ -176,6 +192,8 @@ class ClaimBindingService:
             "evaluations": [
                 {
                     "claim_id": claim["claim_id"],
+                    "unstated": "",
+                    "answers_question": True,
                     "semantic_status": "supported",
                     "bindings": [
                         {
@@ -267,6 +285,10 @@ class ClaimBindingService:
                     f"invalid semantic_status '{semantic_status}' for claim {claim_id_value}; "
                     f"expected one of {sorted(valid_semantic_statuses)}"
                 )
+            if not isinstance(evaluation.get("answers_question"), bool):
+                raise UnusableBindings(
+                    f"claim {claim_id_value} does not say if it answers its question"
+                )
             bindings = evaluation.get("bindings", [])
             if not bindings:
                 raise UnusableBindings(
@@ -311,8 +333,16 @@ class ClaimBindingService:
         for evaluation in evaluations:
             claim_id_value = evaluation["claim_id"]
             semantic_status = evaluation["semantic_status"]
+            unstated = str(evaluation.get("unstated") or "").strip()
+            notes = []
+            if not evaluation["answers_question"]:
+                # Its passages may well support it, but not as an answer to this.
+                semantic_status = SemanticStatus.UNSUPPORTED.value
+                notes = [f"not stated by the passages: {unstated or 'the answer'}"]
+            elif unstated and semantic_status != SemanticStatus.SUPPORTED.value:
+                notes = [f"not stated by the passages: {unstated}"]
             updated_claims_map[claim_id_value] = semantic_status
-            uncertainties[claim_id_value] = [
+            uncertainties[claim_id_value] = notes + [
                 text
                 for binding in evaluation.get("bindings", [])
                 if (text := str(binding.get("uncertainty") or "").strip())

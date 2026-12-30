@@ -89,6 +89,7 @@ def build_handoff(
         )
     elif packet is None and not unmet:
         limitations.append("the run ended before any evidence was checked")
+    limitations += _disagreements(evidence)
     if status.state == "partial" and status.error:
         limitations.append(status.error)
     return {
@@ -113,6 +114,21 @@ def build_handoff(
         "unresolved_items": unresolved,
         "authority": authority,
     }
+
+
+def _disagreements(packet: Mapping[str, Any]) -> list[str]:
+    """Name each answer that one of its own sources contradicts."""
+    contradicted = {
+        str(binding["claim_id"])
+        for binding in packet.get("claim_evidence_bindings", ())
+        if binding["relationship"] == "contradicts"
+    }
+    return [
+        f"one of the cited sources contradicts this answer: {claim['statement']}"
+        for claim in packet.get("claims", ())
+        if str(claim["claim_id"]) in contradicted
+        and claim["semantic_status"] in {"supported", "qualified"}
+    ]
 
 
 def _in_short(error: str) -> str:

@@ -533,7 +533,7 @@ class _OperatorActions:
     @staticmethod
     def ensure_budget_action(_status: RunStatus, context: Any) -> Any:
         assert str(context.check_id) == "00000000-0000-0000-0000-000000000002"
-        assert tuple(context.violated_limits) == ("max_chunks",)
+        assert tuple(context.violated_limits) == ("max_candidates",)
         return SimpleNamespace(
             kind="candidate_budget_authorization",
             action_id="oa_00000000000000000000000000000001",

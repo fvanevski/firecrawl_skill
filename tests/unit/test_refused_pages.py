@@ -28,6 +28,7 @@ class Service:
         self.asked: list[dict[str, Any]] = []
         self.status = 200
         self.wait = 0.0
+        self.raw: bytes | None = None
         self.reply: Any = _solved(
             "<head><title>T</title></head><p>The text.</p>" + LONG
         )
@@ -49,6 +50,9 @@ def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Service]:
             size = int(self.headers["Content-Length"])
             state.asked.append(json.loads(self.rfile.read(size)))
             time.sleep(state.wait)
+            if state.raw is not None:
+                self.wfile.write(state.raw)
+                return
             data = json.dumps(state.reply).encode()
             self.send_response(state.status)
             self.end_headers()
@@ -194,6 +198,26 @@ def test_what_is_not_the_page_is_refused(
     assert "read_by" not in metadata
     assert text == "No"
     assert len(service.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"this is not HTTP\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n{",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{",
+        b"",
+    ],
+)
+def test_a_broken_reply_leaves_the_page_unread(
+    service: Service, firecrawl: Any, raw: bytes
+) -> None:
+    firecrawl(REFUSED)
+    service.raw = raw
+    metadata, outcome, _ = _read()
+    assert outcome["http_status"] == 403
+    assert "other service" in outcome["reason"]
+    assert "read_by" not in metadata
 
 
 def test_it_stops_at_its_time_limit(

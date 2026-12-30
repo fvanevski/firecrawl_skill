@@ -17,7 +17,12 @@ from .budget_policy import ResourceCaps
 
 CANDIDATE_BUDGET_KEY = "candidate_budget"
 # Runs planned before these limits were dropped still have them stored.
-_RETIRED_LIMITS = {"max_generic_page_share", "max_per_asset_contribution_chunks"}
+_RETIRED_LIMITS = {
+    "max_bytes",
+    "max_chunks",
+    "max_generic_page_share",
+    "max_per_asset_contribution_chunks",
+}
 PLANNED_EXTRACTION_AUTHORITY_KEY = "planned_acquisition_extraction_authority"
 PLANNED_EXTRACTION_AUTHORITY_SCHEMA = "planned-acquisition-extraction-authority-v1"
 

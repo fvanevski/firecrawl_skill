@@ -96,6 +96,8 @@ class _HonestHost:
                 "evaluations": [
                     {
                         "claim_id": claim["claim_id"],
+                        "unstated": "",
+                        "answers_question": True,
                         "semantic_status": self.binding_status,
                         "bindings": [
                             {

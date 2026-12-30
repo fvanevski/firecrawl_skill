@@ -17,6 +17,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from html import escape
+from http.client import HTTPException
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -153,7 +154,7 @@ class PageFallback:
         except urllib.error.HTTPError as exc:
             said = redact_error_text(exc.read(300).decode("utf-8", "replace"))
             raise NoPage(f"HTTP status {exc.code}: {said}") from exc
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, HTTPException) as exc:
             raise NoPage(redact_error_text(exc, max_chars=200)) from exc
         solution = answer.get("solution") if isinstance(answer, dict) else None
         if not isinstance(solution, dict) or answer.get("status") != "ok":

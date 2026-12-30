@@ -155,16 +155,16 @@ def test_future_publication_or_update_never_satisfies_freshness(
     )
 
 
-def test_five_day_max_age_boundary_is_inclusive() -> None:
+def test_the_first_day_of_a_max_age_counts_whole() -> None:
     now = datetime(2026, 8, 22, 12, tzinfo=timezone.utc)
     assert freshness_satisfied(
-        published_at="2026-08-17T12:00:00+00:00",
+        published_at="2026-08-17",
         updated_at=None,
         max_age_days=5,
         now=now,
     )
     assert not freshness_satisfied(
-        published_at="2026-08-17T11:59:59+00:00",
+        published_at="2026-08-16T23:59:59+00:00",
         updated_at=None,
         max_age_days=5,
         now=now,

@@ -90,7 +90,9 @@ class World:
         self.challenged: set[str] = set()
         self.verdict = ("supported", "supports")
         self.extra_citations: list[str] = []
-        self.extra_citations: list[str] = []
+        self.beside_the_question = False
+        self.last_disagrees = False
+        self.other_browser_says: Any = None
         self.unchecked_citations = 0
         self.temporal: dict[str, Any] = {}
         self.ambiguities: list[str] = []
@@ -193,10 +195,8 @@ class World:
         text = f"# Reference manual\n\n{self.pages[url]}\n\n{FILLER}\n\n{FILLER}"
         if url in self.challenged:
             text = "Checking your browser before you can continue"
-        return {
-            "status": "ok",
-            "solution": {"status": 200, "url": url, "response": text},
-        }
+        solution = {"status": 200, "url": url, "response": text}
+        return {"status": "ok", "solution": solution | (self.other_browser_says or {})}
 
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
@@ -340,15 +340,23 @@ class World:
             "evaluations": [
                 {
                     "claim_id": claim["claim_id"],
+                    "unstated": "the date" if self.beside_the_question else "",
+                    "answers_question": not self.beside_the_question,
                     "semantic_status": self.verdict[0],
                     "bindings": [
                         {
                             "passage_ids": [passage],
-                            "relationship": self.verdict[1],
+                            "relationship": (
+                                "contradicts"
+                                if self.last_disagrees and number
+                                else self.verdict[1]
+                            ),
                             "confidence": 0.9,
                             "uncertainty": "",
                         }
-                        for passage in claim["required_passage_ids"][skipped:]
+                        for number, passage in enumerate(
+                            claim["required_passage_ids"][skipped:]
+                        )
                     ],
                 }
                 for claim in payload["claims"]
@@ -1743,6 +1751,27 @@ def test_a_page_nobody_can_read_stays_unread(lab: Any, problem: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"response": f"<base href='http://[bad'>{ANSWER} {FILLER} {FILLER}"},
+        {"url": "http://[bad"},
+        {"response": f"\ud800 {ANSWER} {FILLER} {FILLER}"},
+    ],
+    ids=["base", "address", "half a character"],
+)
+def test_an_odd_page_from_the_other_browser_does_not_stop_a_run(
+    lab: Any, odd: dict[str, Any]
+) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    _refused(world)
+    world.other_browser_says = odd
+    run = lab(world)
+    result = run.run("run", QUESTION, **run.other_browser)
+    assert result["exit"] == 0, result
+    assert result["lifecycle_state"] in {"completed", "partial"}
+
+
 def test_a_run_killed_while_a_page_is_read_another_way_goes_on(lab: Any) -> None:
     world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
     _refused(world)
@@ -1759,6 +1788,31 @@ def test_unread_pages_are_not_listed_when_nothing_is_missing(lab: Any) -> None:
     result = lab(world).run("run", QUESTION)
     _assert_completed(result, world, ANSWER)
     assert result["handoff"]["limitations"] == []
+
+
+def test_a_true_statement_beside_the_question_is_no_answer(lab: Any) -> None:
+    """Who leads a company now does not say who led it on another date."""
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.beside_the_question = True
+    run = lab(world)
+    result = run.run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    (gap,) = _open_questions(result).values()
+    assert "the date" in gap
+    asked = [prompt for _system, prompt in world.prompts if '"statement"' in prompt]
+    assert asked and all(QUESTION in prompt for prompt in asked), asked[0][:700]
+    code = run.start("integrity", result["run_id"], script="research-db")
+    assert code.wait(timeout=RUN_SECONDS) == 0
+
+
+def test_a_source_that_disagrees_with_the_answer_is_mentioned(lab: Any) -> None:
+    pages = {**_pages("docs", ANSWER), **_pages("notes", f"{ANSWER} Or so.")}
+    world = World({QUESTION: ANSWER}, [pages])
+    world.last_disagrees = True
+    result = lab(world).run("run", QUESTION)
+    _assert_completed(result, world, ANSWER)
+    (said,) = result["handoff"]["limitations"]
+    assert "contradicts" in said and ANSWER in said
 
 
 @pytest.mark.parametrize("curated", [False, True])
@@ -1953,6 +2007,14 @@ def test_a_repeated_question_is_answered_from_the_store_without_a_search(
     assert run.world.events["scrape"] == before
 
 
+def test_a_very_large_page_does_not_stop_this_or_a_later_run(lab: Any) -> None:
+    changelog = "\n\n".join(f"Entry {n}: " + "x" * 5000 for n in range(1100))
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", f"{ANSWER}\n\n{changelog}")]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.world.down.add("search")
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+
+
 def test_a_page_read_too_long_ago_does_not_answer_without_a_search(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
     _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
@@ -1960,9 +2022,17 @@ def test_a_page_read_too_long_ago_does_not_answer_without_a_search(lab: Any) -> 
         "UPDATE asset_snapshots SET retrieved_at = retrieved_at - interval '8 days' "
         "RETURNING id"
     )
+    run.sql(
+        "UPDATE research_run_assets SET metadata = jsonb_set(metadata, "
+        "'{temporal_provenance,retrieved_at}', to_jsonb((now() - interval '8 days')"
+        "::text)) WHERE metadata ? 'temporal_provenance' RETURNING run_id"
+    )
     before = run.world.events["search"]
     _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
     assert run.world.events["search"] > before
+    # It was read again and had not changed, so it counts as fresh.
+    run.world.down.add("search")
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
 
 
 def test_an_answer_cites_every_page_that_states_it(lab: Any) -> None:

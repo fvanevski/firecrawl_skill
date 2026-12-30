@@ -47,8 +47,6 @@ class BudgetMetrics:
     def check(self, budget: CandidateBudget) -> BudgetCheckResult:
         return check_corpus_budget(
             self.candidate_count,
-            self.total_bytes,
-            self.total_chunks,
             self.extraction_attempts,
             budget=budget,
         )

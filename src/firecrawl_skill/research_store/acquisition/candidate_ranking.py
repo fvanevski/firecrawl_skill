@@ -370,15 +370,11 @@ def compute_ranking_score(
 @dataclass(frozen=True)
 class CandidateBudget:
     max_candidates: int = 40
-    max_bytes: int = 5_000_000
-    max_chunks: int = 2000
     max_exploratory_extraction_attempts: int = 10
 
     def __post_init__(self) -> None:
         for name in (
             "max_candidates",
-            "max_bytes",
-            "max_chunks",
             "max_exploratory_extraction_attempts",
         ):
             value = getattr(self, name)
@@ -396,8 +392,6 @@ class CandidateBudget:
             max_candidates=int(
                 env.get("FIRECRAWL_BUDGET_MAX_CANDIDATES", defaults.max_candidates)
             ),
-            max_bytes=int(env.get("FIRECRAWL_BUDGET_MAX_BYTES", defaults.max_bytes)),
-            max_chunks=int(env.get("FIRECRAWL_BUDGET_MAX_CHUNKS", defaults.max_chunks)),
             max_exploratory_extraction_attempts=int(
                 env.get(
                     "FIRECRAWL_BUDGET_MAX_EXTRACTION_ATTEMPTS",
@@ -429,8 +423,6 @@ class BudgetCheckResult:
 
 def check_corpus_budget(
     candidate_count: int,
-    total_bytes: int,
-    total_chunks: int,
     extraction_attempts: int,
     *,
     budget: CandidateBudget | None = None,
@@ -440,8 +432,6 @@ def check_corpus_budget(
     violations: list[BudgetViolation] = []
     for name, limit, observed in (
         ("max_candidates", budget.max_candidates, candidate_count),
-        ("max_bytes", budget.max_bytes, total_bytes),
-        ("max_chunks", budget.max_chunks, total_chunks),
         (
             "max_exploratory_extraction_attempts",
             budget.max_exploratory_extraction_attempts,

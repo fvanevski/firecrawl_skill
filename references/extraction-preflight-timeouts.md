@@ -79,7 +79,7 @@ and returns the HTML, and Firecrawl converts that to text.
 - The reply is judged like any other page. It is also refused when it is very short,
   because blocked sites often answer with a brief notice and a normal status, or when
   it shows a PDF.
-- If the service fails or is down, the page stays unread for its first reason, and the
+- If the service fails, is down or sends something that cannot be read, the page stays unread for its first reason, and the
   record says that the other service failed too.
 - A page read this way is stored with the method `browser_capable`.
 - It is used by research runs. `fscrape` reads pages with Firecrawl only.

@@ -845,6 +845,10 @@ def test_provider_date_retrieval_and_first_seen_remain_non_authoritative() -> No
         ("📅 Last updated on 20 December 2026", None, "2026-12-20"),
         ("Date modified:\n2026-12-15", None, "2026-12-15"),
         ("Python 3.15 was released on 9 October 2026.", None, None),
+        # Facts about a product, not about the page.
+        ("| Released | October 5, 2021 |", None, None),
+        ("| Release date | October 5, 2021 |", None, None),
+        ("Some text.\n\n" * 12 + "Release date: October 5, 2021", None, None),
         ("Redis sensor 1.1.50 is released on 18 August 2025.", None, None),
         ("Change Date: December 30, 2023", None, None),
         ("Released versions 10 11 2026", None, None),

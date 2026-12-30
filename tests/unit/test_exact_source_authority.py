@@ -789,6 +789,8 @@ def test_required_exact_passages_keep_independent_binding_relationships(
         evaluations=[
             {
                 "claim_id": claim_id,
+                "unstated": "",
+                "answers_question": True,
                 "semantic_status": "supported",
                 "bindings": [
                     {
@@ -807,7 +809,7 @@ def test_required_exact_passages_keep_independent_binding_relationships(
             }
         ],
         model_name="test-model",
-        prompt_version="claim-binding-v1",
+        prompt_version="claim-binding-v2",
         schema_version=1,
         packet_revision=1,
         required_passage_ids_by_claim={claim_id: [passage_a, passage_b]},
@@ -830,6 +832,8 @@ def test_required_exact_passages_keep_independent_binding_relationships(
             evaluations=[
                 {
                     "claim_id": claim_id,
+                    "unstated": "",
+                    "answers_question": True,
                     "semantic_status": "supported",
                     "bindings": [
                         {
@@ -842,7 +846,7 @@ def test_required_exact_passages_keep_independent_binding_relationships(
                 }
             ],
             model_name="test-model",
-            prompt_version="claim-binding-v1",
+            prompt_version="claim-binding-v2",
             schema_version=1,
             packet_revision=1,
             required_passage_ids_by_claim={claim_id: [passage_a, passage_b]},

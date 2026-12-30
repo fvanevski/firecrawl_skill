@@ -257,7 +257,7 @@ class _CandidatePolicyService:
     ) -> Any:
         del invocation_id
         result = check_corpus_budget(
-            len(rankings), 0, 0, len(selected_candidate_ids), budget=budget
+            len(rankings), len(selected_candidate_ids), budget=budget
         )
         self.calls.append(
             {
@@ -724,8 +724,8 @@ def test_candidate_policy_reuses_persisted_run_budget_after_runtime_change() -> 
     )
     assert persisted.max_exploratory_extraction_attempts == 10
 
-    admitted = check_corpus_budget(0, 0, 0, 10, budget=persisted)
-    rejected = check_corpus_budget(0, 0, 0, 11, budget=persisted)
+    admitted = check_corpus_budget(0, 10, budget=persisted)
+    rejected = check_corpus_budget(0, 11, budget=persisted)
     assert admitted.accepted
     assert not rejected.accepted
     assert [item.limit_name for item in rejected.violations] == [

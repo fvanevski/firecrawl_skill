@@ -1019,6 +1019,9 @@ class EvidencePreparationService:
                 )
             )
 
+        questions = {
+            str(item["coverage_item_id"]): str(item["text"]) for item in semantic_items
+        }
         claim_to_item: dict[UUID, UUID] = {}
         claims: list[EvidenceClaim] = []
         for item_id in answered_ids:
@@ -1114,9 +1117,14 @@ class EvidencePreparationService:
             bound_revision = binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=initial_revision,
-                prompt_version="claim-binding-v1",
+                prompt_version="claim-binding-v2",
                 model_name=self.config.generative_model,
                 provider="local",
+                questions={
+                    str(claim_id): questions[str(item_id)]
+                    for claim_id, item_id in claim_to_item.items()
+                },
+                today=temporal_reference.date().isoformat(),
                 required_passage_ids_by_claim={
                     str(claim_id): list(
                         required_exact_passage_ids_by_item.get(
@@ -1402,6 +1410,7 @@ class EvidencePreparationService:
                 gaps[str(item_id)] = (
                     "the cited passage does not support the proposed answer "
                     f"({claim.semantic_status.value})"
+                    + (f": {claim.uncertainty[:300]}" if claim.uncertainty else "")
                 )
                 continue
             bound_ids = list(
