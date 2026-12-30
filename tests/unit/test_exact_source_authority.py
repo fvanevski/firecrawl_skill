@@ -1057,7 +1057,7 @@ class _ComplianceUOW:
             list_candidates=lambda _run_id: list(candidates)
         )
         self.evidence_packets = SimpleNamespace(
-            get_evidence_packet=lambda _run_id: (
+            get_checked_packet=lambda _run_id: (
                 _CompliancePacketRecord(packet) if packet is not None else None
             )
         )

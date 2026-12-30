@@ -23,8 +23,9 @@ from .research_controller_contract import (
     ControllerConfig,
     bounded_text,
 )
+from .run_pauses import UNUSABLE_ANSWER, may_pause
 from .run_service import ResearchRunService, RunStatus
-from .semantic_service import SemanticCallService
+from .semantic_service import SemanticCallService, UnusableModelAnswer
 from .smart_orchestrator import PlanningBundle
 from .temporal_coverage import TemporalCoverageUnsatisfied
 from .temporal_policy import (
@@ -157,6 +158,8 @@ class RetainedReviewService:
 
         try:
             evaluation = self._prepare_evidence(status, bundle, selection)
+        except UnusableModelAnswer as exc:
+            evaluation = self._without_usable_answer(status, exc, len(selection))
         except TemporalCoverageUnsatisfied:
             evaluation = RetainedEvaluation(
                 "blocked",
@@ -221,6 +224,8 @@ class RetainedReviewService:
             return temporal_insufficiency
         try:
             evaluation = self._prepare_evidence(status, bundle, curated)
+        except UnusableModelAnswer as exc:
+            evaluation = self._without_usable_answer(status, exc, len(curated))
         except TemporalCoverageUnsatisfied:
             evaluation = RetainedEvaluation(
                 "blocked",
@@ -384,6 +389,15 @@ class RetainedReviewService:
             len(selection),
             temporal_authority="publication_or_explicit_update",
         )
+
+    def _without_usable_answer(
+        self, status: RunStatus, exc: UnusableModelAnswer, count: int
+    ) -> RetainedEvaluation:
+        """Pause to ask the model again later, or go on without the stored pages."""
+        uow_factory = self.run_service.uow_factory
+        if may_pause(uow_factory, status.id, UNUSABLE_ANSWER, str(exc)):
+            raise ControllerBlockedError(str(exc)) from exc
+        return RetainedEvaluation("insufficient", bounded_text(exc), count)
 
     def _prepare_evidence(
         self,

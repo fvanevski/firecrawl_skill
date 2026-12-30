@@ -330,34 +330,6 @@
       "severity": "error"
     },
     {
-      "column": 18,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `reopen`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `id`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `cancel`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `id`",
-      "severity": "error"
-    },
-    {
       "column": 26,
       "path": "src/firecrawl_skill/research_store/corpus_service.py",
       "name": "missing-attribute",

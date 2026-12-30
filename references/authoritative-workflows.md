@@ -52,17 +52,25 @@ nothing is recorded as a finding, no attempt limit is used up, and `continue` go
 from the same place. If PostgreSQL was down before the run was created, `run_id` is null.
 
 - **Searches.** The run stops if no search of a round works because Firecrawl cannot be
-  reached, gives a gateway error or does not answer in time, or refuses us (401, 402, 429), or if every search of the
-  first round fails. If only some fail, or a later search is rejected by a working
-  Firecrawl, the run goes on and the result lists them under `limitations`.
+  reached, gives a gateway error or does not answer in time, or refuses us (401, 402,
+  429). It also stops, at most twice, if Firecrawl rejects every search of the first
+  round. If only some fail, or a later search is rejected by a working Firecrawl, the run
+  goes on and the result lists them under `limitations`.
 - **Pages.** One unreadable page is not an outage. The run stops if Firecrawl cannot be
-  reached. If Firecrawl answers with a gateway error (502, 503, 504) or drops the
-  connection, the page itself may be the cause: the same page can stop the run twice, and
-  after that it counts as unreadable.
-- **The model.** A refused request (HTTP 400, 413 or 422) or an invalid answer is not an
-  outage. No reply after three tries is.
+  reached. No reply in time, a gateway error (502, 503, 504) or a dropped connection may
+  also be the page's own fault. That stops the run, at most twice, only if it happens to
+  every page of the round. After that the pages count as unreadable. If something is
+  still missing at the end, the result names the pages that could not be read.
+- **The model.** No reply after three tries is an outage. A refused request (HTTP 400, 413
+  or 422) or an unusable answer is not. An unusable answer about the evidence returns
+  `blocked` with exit code 1, and `continue` asks again. After two such stops the run goes
+  on without it: it searches the web if it was reading stored pages, and otherwise ends as
+  `partial` and says why.
 - **Qdrant, the embedding service and Valkey** are not needed for an answer
   (`evidence-lock.md`).
+
+The limits of two are in `run_pauses.py`. A service that cannot be reached at all has no
+limit.
 
 The signal is a `BaseException`, so that no broad `except Exception` can turn an outage
 into a result. It is raised only in `fresearch` and in the curated `frun` commands, which

@@ -28,6 +28,7 @@ from .acquisition.models import AcquisitionResult
 from .acquisition.ports import AcquisitionExecutor
 from .assessment.coverage import CoverageService
 from .config import StoreConfig
+from .run_pauses import SEARCHES_REJECTED, may_pause
 from .run_service import ResearchRunService
 from .strategy_service import StrategyRevisionService
 from .acquisition.temporal_acquisition import TemporalAcquisitionService
@@ -652,12 +653,15 @@ class DeterministicPlannedAcquisitionStage:
 
         # Once other searches have worked, one that Firecrawl keeps rejecting is a
         # limitation of the answer and not a reason to stop.
-        if (
-            failure
-            and not searches
-            and (not authority.executed_query_texts or search_got_no_reply(failure))
-        ):
-            report_outage(failed_service, f"no search could run: {failure}")
+        if failure and not searches:
+            reason = f"no search could run: {failure}"
+            if search_got_no_reply(failure) or (
+                not authority.executed_query_texts
+                and may_pause(
+                    self.run_service.uow_factory, run_id, SEARCHES_REJECTED, reason
+                )
+            ):
+                report_outage(failed_service, reason)
 
         follow_up_possible = (
             not follow_up_pending and len(executed_queries) < caps.max_search_branches

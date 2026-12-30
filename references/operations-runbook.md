@@ -351,11 +351,7 @@ python3 scripts/drain_index_jobs.py --batch-size 64
 scripts/research-db run-status 'fr_<uuid>'
 ```
 
-Low-level reopen remains an explicit specialist operation for intentional same-lifecycle work; it is not the normal continuation of a completed controller result. Material objective/scope change uses the durable `fresearch fork oa_<uuid> ...` child-run boundary. When specialist reopen is genuinely required:
-
-```bash
-scripts/frun reopen 'fr_<uuid>' --reason 'same-lifecycle specialist work required'
-```
+A run that has ended cannot be put back to work; start a new one. Material objective/scope change uses the durable `fresearch fork oa_<uuid> ...` child-run boundary.
 
 Cancel explicitly:
 
@@ -403,7 +399,7 @@ scripts/research-db export-run 'fr_<uuid>' --output run.json
 1. The `Merge gate` check passed on the exact commit being released.
 2. `scripts/research-db migrate` works on a restored copy of the production database.
 3. `scripts/live-smoke` passes against the live services.
-4. Read the smoke run's report and confirm that it answers the question. A
+4. Read the smoke run's claims and confirm that they answer the question. A
    satisfied status alone isn't enough.
 5. The release notes list schema changes and how to roll back.
 

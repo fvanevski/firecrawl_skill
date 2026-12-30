@@ -14,6 +14,7 @@ from .evidence_preparation_service import EvidencePreparationError
 from .exact_source_authority import ExactSourceCoverageUnsatisfied
 from .read_models import ExtractedAssetRecord
 from .run_hold import hold_run
+from .run_pauses import UNUSABLE_ANSWER, may_pause
 from .semantic_service import UnusableModelAnswer
 from .temporal_coverage import TemporalCoverageUnsatisfied
 
@@ -86,8 +87,7 @@ class CuratedEvidenceService:
         if packet_revision is None:
             if status.state == "validating":
                 raise CuratedEvidenceError(
-                    "the evidence of this run no longer matches its sources; reopen "
-                    "the run before finishing it"
+                    "the evidence of this run no longer matches its sources"
                 )
             self._require_model(status)
             coverage_items = self._coverage_items(
@@ -104,7 +104,9 @@ class CuratedEvidenceService:
                     coverage_items=coverage_items,
                 )
             except UnusableModelAnswer as exc:
-                raise CuratedEvidenceNotNow(str(exc)) from exc
+                if may_pause(self.uow_factory, status.id, UNUSABLE_ANSWER, str(exc)):
+                    raise CuratedEvidenceNotNow(str(exc)) from exc
+                raise CuratedEvidenceError(str(exc)) from exc
             except (
                 EvidencePreparationError,
                 ExactSourceCoverageUnsatisfied,

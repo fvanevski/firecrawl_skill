@@ -95,7 +95,7 @@ class WorkflowOperationService:
         if status.state in TERMINAL_STATES:
             raise WorkflowBoundaryError(
                 f"research run {external_run_id} is terminal ({status.state}); "
-                "reopen it before attaching new work"
+                "start a new run for new work"
             )
         return status
 
@@ -155,7 +155,7 @@ class WorkflowOperationService:
         if path is None:
             raise WorkflowBoundaryError(
                 f"cannot prepare run {external_run_id} from state {status.state}; "
-                "finish or explicitly reopen the current lifecycle phase first"
+                "finish the current lifecycle phase first"
             )
         command_key = idempotency_key or f"run:prepare:{external_run_id}"
         return self._advance_path(
@@ -364,6 +364,7 @@ class WorkflowOperationService:
         answer_sha256: str | None = None,
         idempotency_key: str | None = None,
         provenance_type: str | None = None,
+        error: str | None = None,
     ) -> RunStatus:
         """Finish a run.
 
@@ -444,6 +445,7 @@ class WorkflowOperationService:
                 command_key=command_key,
                 reason="operator declared a partial result",
                 outcome=outcome,
+                error=error,
                 completion={
                     "source_manifest_sha256": source_manifest_sha256,
                     "answer_sha256": answer_sha256,

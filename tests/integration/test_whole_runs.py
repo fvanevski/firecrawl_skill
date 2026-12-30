@@ -76,9 +76,11 @@ class World:
         self.nonsense: set[str] = set()
         self.refusals: list[tuple[int, str]] = []
         self.hanging: set[str] = set()
+        self.slow: set[str] = set()
         self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
         self.failing_search = ""
         self.unreadable: set[str] = set()
+        self.verdict = ("supported", "supports")
         self._lock = threading.Lock()
         self._stop_at: tuple[str, int] | None = None
         self._reached = threading.Event()
@@ -123,7 +125,7 @@ class World:
             raise RuntimeError("simulated outage")
 
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
-        if argv[0] in self.hanging:
+        if argv[0] in self.hanging or argv[1] in self.slow:
             time.sleep(3)
         if argv[0] in self.down:
             self.events[f"refused {argv[0]}"] += 1
@@ -286,11 +288,11 @@ class World:
             "evaluations": [
                 {
                     "claim_id": claim["claim_id"],
-                    "semantic_status": "supported",
+                    "semantic_status": self.verdict[0],
                     "bindings": [
                         {
                             "passage_ids": [passage],
-                            "relationship": "supports",
+                            "relationship": self.verdict[1],
                             "confidence": 0.9,
                             "uncertainty": "",
                         }
@@ -1189,7 +1191,8 @@ def test_a_result_says_when_no_page_could_be_read(lab: Any) -> None:
     result = lab(world).run("run", QUESTION)
     assert result["disposition"] == "terminal_partial"
     assert any(
-        "none of the 2 pages" in text and "page could not be read" in text
+        "2 of the 2 pages chosen could not be read" in text
+        and "page could not be read" in text
         for text in result["handoff"]["limitations"]
     )
 
@@ -1222,15 +1225,11 @@ def test_frun_names_a_postgresql_outage(lab: Any, command: tuple[str, ...]) -> N
     assert "ERROR: PostgreSQL could not be used" in err and "Traceback" not in err
 
 
-def test_a_page_that_never_gets_a_reply_does_not_stop_a_run_for_ever(lab: Any) -> None:
+def test_one_page_without_a_reply_does_not_stop_a_run(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
     run.world.no_reply = {url for url, text in run.world.pages.items() if text == OTHER}
     assert len(run.world.no_reply) == 1
-    result = run.run("run", QUESTION)
-    for _ in range(2):
-        _assert_paused(result, "Firecrawl")
-        result = run.run("continue", result["run_id"])
-    _assert_completed(result, run.world, ANSWER)
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
 
 
 @pytest.mark.parametrize("step", ["search", "scrape", "claims"])
@@ -1387,6 +1386,13 @@ _NEW_PACKET_CLAIM = (
         ),
         (["DELETE FROM research_specs"], "completion"),
         (["UPDATE chunks SET text='Port 1 is used.'"], "stored_pages"),
+        (
+            [
+                "UPDATE chunks SET text='Port 1 is used.',content_sha256="
+                "encode(sha256(convert_to('Port 1 is used.','UTF8')),'hex')"
+            ],
+            "stored_pages",
+        ),
         (["DELETE FROM chunks"], "stored_pages"),
         (["DELETE FROM documents"], "stored_pages"),
         (["DELETE FROM asset_snapshots"], "stored_pages"),
@@ -1402,6 +1408,7 @@ _NEW_PACKET_CLAIM = (
         "question",
         "no question",
         "page text",
+        "page text and its hash",
         "no page text",
         "no document",
         "no snapshot",
@@ -1497,8 +1504,8 @@ def test_an_unusable_model_answer_does_not_end_a_curated_run(
 ) -> None:
     run, run_id = _curated(lab, _half_answered())
     run.world.nonsense = {step}
-    for _ in range(4):
-        code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+    for outcome in ("satisfied", "partial"):
+        code, said = _frun(run, "finish", run_id, "--outcome", outcome)
         assert code == 1 and "same command" in said, said
         assert "Traceback" not in said
     assert run.sql("SELECT state::text FROM research_runs") == [("coverage_review",)]
@@ -1603,3 +1610,178 @@ def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
         "prompts", "--run", run_id, "--stage", "claim_extraction", script="finspect"
     )["items"]
     assert ANSWER in json.dumps(claims["answers"])
+
+
+def test_a_page_that_could_not_be_read_is_named_next_to_the_gap(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.unreadable = {url for url, text in world.pages.items() if text == ANSWER}
+    result = lab(world).run("run", QUESTION)
+    assert _open_questions(result) == {QUESTION: "no page states it"}
+    (url,) = world.unreadable
+    said = " ".join(result["handoff"]["limitations"])
+    assert f"1 of the 2 pages chosen could not be read: {url}" in said, said
+    assert "page could not be read" in said
+
+
+def test_unread_pages_are_not_listed_when_nothing_is_missing(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.unreadable = {url for url, text in world.pages.items() if text == OTHER}
+    result = lab(world).run("run", QUESTION)
+    _assert_completed(result, world, ANSWER)
+    assert result["handoff"]["limitations"] == []
+
+
+@pytest.mark.parametrize("curated", [False, True])
+def test_a_contradicted_claim_answers_nothing(lab: Any, curated: bool) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.verdict = ("contradicted", "contradicts")
+    if curated:
+        run, run_id = _curated(lab, world)
+        code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+        assert code != 0 and "--outcome partial" in said, said
+        assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
+        result = run.run("result", run_id)
+    else:
+        result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
+    assert "contradicted" in _open_questions(result)[QUESTION]
+
+
+@pytest.mark.parametrize("pages", [1, 3])
+def test_a_firecrawl_that_hangs_on_every_page_pauses_the_run(
+    lab: Any, pages: int
+) -> None:
+    texts = [OTHER, "The console log is kept for a week.", ANSWER][-pages:]
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", *texts)]))
+    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    run.world.hanging = {"scrape"}
+    result = run.run("run", QUESTION, **env)
+    _assert_paused(result, "Firecrawl")
+    run.world.hanging = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("how", ["hang", "gateway error"])
+def test_pages_that_never_get_a_reply_do_not_pause_a_run_for_ever(
+    lab: Any, how: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    if how == "hang":
+        run.world.hanging = {"scrape"}
+    else:
+        env, run.world.no_reply = {}, set(run.world.pages)
+    result = run.run("run", QUESTION, **env)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"], **env)
+    assert result["lifecycle_state"] == "partial", result
+    said = " ".join(result["handoff"]["limitations"])
+    assert "2 of the 2 pages chosen could not be read" in said, said
+    assert ("deadline exceeded)" if how == "hang" else "502") in said, said
+    assert "preflight" not in said
+
+
+def test_one_slow_page_does_not_pause_a_run(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    run.world.slow = {url for url, text in run.world.pages.items() if text == OTHER}
+    _assert_completed(run.run("run", QUESTION, **env), run.world, ANSWER)
+
+
+def test_searches_that_are_always_rejected_do_not_pause_a_run_for_ever(
+    lab: Any,
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.failing_search = "round"
+    result = run.run("run", QUESTION)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"])
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert "500" in " ".join(result["limitations"]), result
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_unusable_answers_do_not_block_a_run_for_ever(lab: Any, step: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.nonsense = {step}
+    result = run.run("run", QUESTION)
+    for _ in range(2):
+        assert result["disposition"] == "blocked", result
+        assert "unusable" in " ".join(result["diagnostics"]), result
+        result = run.run("continue", result["run_id"])
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert _statements(result) == []
+    assert "unusable" in " ".join(result["handoff"]["limitations"]), result
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_a_run_goes_on_after_an_unusable_answer(lab: Any, step: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.nonsense = {step}
+    result = run.run("run", QUESTION)
+    assert result["disposition"] == "blocked", result
+    run.world.nonsense = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_frun_cancel_explains_that_a_run_has_ended(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.run("run", QUESTION)["run_id"]
+    code, said = _frun(run, "cancel", run_id)
+    assert code == 1 and "ERROR" in said and "completed" in said, said
+    assert "Traceback" not in said
+    assert run.run("result", run_id)["lifecycle_state"] == "completed"
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_a_curated_run_can_end_as_partial_when_no_answer_is_ever_usable(
+    lab: Any, step: str
+) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    run.world.nonsense = {step}
+    finish = ("finish", run_id, "--outcome", "partial")
+    assert [_frun(run, *finish)[0] for _ in range(3)] == [1, 1, 0]
+    result = run.run("result", run_id)
+    assert _statements(result) == []
+    assert "unusable" in " ".join(result["handoff"]["limitations"]), result
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_an_unusable_answer_in_a_later_round_keeps_the_earlier_answers(
+    lab: Any, step: str
+) -> None:
+    rounds = [_pages("port", ANSWER), _pages("other", OTHER)]
+    run = lab(World({QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER}, rounds))
+    run.world.stop_at("plan", 2)
+    process = run.start("run", BOTH)
+    assert run.world.wait_until_stopped()
+    run.world.nonsense = {step}
+    run.world.release()
+    result = run.finish(process)
+    for _ in range(2):
+        assert result["disposition"] == "blocked", result
+        result = run.run("continue", result["run_id"])
+    assert result["lifecycle_state"] == "partial", result
+    assert _statements(result) == [ANSWER]
+    assert set(_open_questions(result)) == {SECOND_QUESTION}
+    code, verdict = _integrity(run, result["run_id"])
+    assert (code, verdict["overall_status"]) == (0, "pass"), verdict
+
+
+def test_a_silent_page_is_read_again_if_firecrawl_then_goes_down(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    run.world.hanging = {"scrape"}
+    run.world.stop_at("scrape", 1)
+    process = run.start("run", QUESTION, **env)
+    assert run.world.wait_until_stopped()
+    run.world.down = {"scrape"}
+    result = run.finish(process)
+    run.world.release()
+    _assert_paused(result, "Firecrawl")
+    assert run.sql("SELECT count(*) FROM extraction_attempts") == [(0,)]
+    run.world.down = run.world.hanging = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)

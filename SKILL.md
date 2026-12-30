@@ -38,6 +38,7 @@ Treat `schema_version`, `disposition`, and the associated typed fields as machin
 - `terminal_completed`: objective is authoritatively satisfied.
 - `terminal_partial`: terminal, but `objective_satisfied=false`; report limitations rather than treating exit status as success.
 - `blocked` with `action_kind` `restore_service`: a service the run needs (Firecrawl, the model, blob storage or PostgreSQL) could not be used, and the diagnostics name it. This is not a research finding. Tell the user; once the service works again, run `fresearch continue` with the same `run_id`. If `run_id` is null, start the question again.
+- `blocked` with a diagnostic that says the model gave an unusable answer: run `fresearch continue` with the same `run_id`. After two such stops the run goes on without that answer.
 - Other `blocked` / `failed`: report the typed blocker/failure; do not invent recovery choreography.
 - `cancelled`: terminal cancellation.
 

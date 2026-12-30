@@ -13,6 +13,7 @@ import pytest
 
 import firecrawl_skill.research_store.composition as composition_module
 import firecrawl_skill.research_store.retrieval.projection.indexing as indexing_module
+from firecrawl_skill.research_store.semantic_service import UnusableModelAnswer
 from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
     BoundedFirecrawlSearchAdapter,
 )
@@ -574,3 +575,34 @@ def test_a_claim_can_cite_the_same_retained_passage_before_and_after_a_search(
     assert {
         passages[ref] for row in cited["bindings"] for ref in row["passage_refs"]
     } == {kept_url}
+
+
+def test_an_unusable_answer_about_stored_pages_pauses_twice_then_searches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objective = "unusable stored answer"
+    workflow, adapter = _provider_controller(tmp_path, monkeypatch, label="unusable")
+    workflow.corpus_service.ingest(
+        IngestRequest(
+            requested_url="https://retained.example/unusable",
+            content=f"{objective} is answered by this page.".encode(),
+            title=objective,
+        )
+    )
+
+    def unusable(*_args: Any) -> RetainedEvaluation:
+        raise UnusableModelAnswer("nonsense")
+
+    monkeypatch.setattr(RetainedReviewService, "_prepare_evidence", unusable)
+
+    result = workflow.run(objective, execution_mode="deterministic_debug")
+    for _ in range(2):
+        assert isinstance(result, WorkflowDirective)
+        assert result.disposition == "blocked"
+        assert "unusable" in " ".join(result.diagnostics)
+        assert not adapter.calls
+        result = workflow.continue_run(result.run_id)
+    assert isinstance(result, ResearchResult)
+    assert result.lifecycle_state == "completed"
+    assert adapter.calls

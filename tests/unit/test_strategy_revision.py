@@ -332,7 +332,6 @@ class MemoryStrategyUow:
             "external_id": external_id or "",
             "state": "coverage_review",
             "lifecycle_revision": 1,
-            "reopened_from_revision": 0,
             "execution_mode": "autonomous_local",
             "objective": "",
             "declared_outcome": "",

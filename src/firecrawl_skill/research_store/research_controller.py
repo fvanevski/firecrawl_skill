@@ -1540,7 +1540,7 @@ class ResearchWorkflowController:
                 or not hasattr(uow, "candidates")
                 or not hasattr(uow.candidates, "list_candidates")
                 or not hasattr(uow, "evidence_packets")
-                or not hasattr(uow.evidence_packets, "get_evidence_packet")
+                or not hasattr(uow.evidence_packets, "get_checked_packet")
             ):
                 return None
             spec_record = uow.runs.get_research_spec(status.id)
@@ -1555,7 +1555,7 @@ class ResearchWorkflowController:
                     "requirements": [],
                 }
             candidates = list(uow.candidates.list_candidates(status.id))
-            packet_record = uow.evidence_packets.get_evidence_packet(status.id)
+            packet_record = uow.evidence_packets.get_checked_packet(status.id)
             packet = (
                 dict(packet_record.to_dict().get("payload") or {})
                 if packet_record is not None
@@ -1593,7 +1593,7 @@ class ResearchWorkflowController:
             if not isinstance(binding, dict) or not binding.get("claim_id"):
                 continue
             bindings_by_claim.setdefault(str(binding["claim_id"]), []).append(binding)
-        evaluated_statuses = {"supported", "contradicted", "qualified"}
+        evaluated_statuses = {"supported", "qualified"}
 
         projected: list[dict[str, Any]] = []
         for requirement in requirements:

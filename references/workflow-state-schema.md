@@ -159,6 +159,6 @@ scripts/research-db verify-blobs
 scripts/research-db doctor
 ```
 
-Never edit ledgers, synthesize state from exports, or let Qdrant/Valkey/local files become workflow authority. Explicit low-level reopen remains a specialist operation for intentional same-lifecycle work; it is not the normal response to a completed controller run. Material scope change uses the durable controller fork/child-run boundary.
+Never edit ledgers, synthesize state from exports, or let Qdrant/Valkey/local files become workflow authority. A run that has ended stays ended; new work is a new run. Material scope change uses the durable controller fork/child-run boundary.
 
 The clean schema head is `0038_postgres_authority`. See `migration-guide.md` for the exact legacy-tree import boundary.

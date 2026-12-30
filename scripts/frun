@@ -27,7 +27,6 @@ Usage:
   frun resume <fr_id>
   frun finish <fr_id> --outcome <satisfied|partial|...> [--status complete|failed]
        [--source-manifest FILE] [--answer-file FILE] [--auto-audit]
-  frun reopen <fr_id> [--reason TEXT]
   frun cancel <fr_id> [--reason TEXT]
   frun annotate <fr_id> --type pivot|retry|decision --reason TEXT
   frun status <fr_id>
@@ -151,10 +150,6 @@ case "${1:-}" in
     fi
     ;;
 
-  reopen)
-    shift
-    exec "$SCRIPT_DIR/research-db" run-reopen "$@"
-    ;;
   cancel)
     shift
     exec "$SCRIPT_DIR/research-db" run-cancel "$@"

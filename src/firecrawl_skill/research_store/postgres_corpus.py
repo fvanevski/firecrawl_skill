@@ -476,19 +476,28 @@ class PostgresCorpusRepository:
             )
             return {str(row[0]) for row in cur.fetchall()}
 
-    def pages_never_read(self, run_id: UUID) -> tuple[int, str]:
-        """Count the pages tried and give the last error, if none could be read."""
+    def unread_pages(self, run_id: UUID) -> tuple[int, list[tuple[str, str]]]:
+        """Count the pages the run chose; list those it could not read, and why."""
         with self.__connection.cursor() as cur:
             cur.execute(
-                """SELECT count(DISTINCT candidate_id),
-                          (array_agg(error_message ORDER BY end_time DESC NULLS LAST)
-                             FILTER (WHERE error_message IS NOT NULL))[1]
-                     FROM extraction_attempts WHERE run_id=%s
-                   HAVING NOT bool_or(exit_status='succeeded')""",
+                """SELECT candidate.canonical_url,
+                          bool_or(attempt.exit_status='succeeded'),
+                          (array_agg(attempt.error_message
+                                     ORDER BY attempt.end_time DESC NULLS LAST)
+                             FILTER (WHERE attempt.error_message IS NOT NULL))[1]
+                     FROM extraction_attempts attempt
+                     JOIN search_candidates candidate
+                       ON candidate.id=attempt.candidate_id
+                    WHERE attempt.run_id=%s GROUP BY 1 ORDER BY 1""",
                 (run_id,),
             )
-            row = cur.fetchone()
-        return (int(row[0]), str(row[1] or "no reason given")) if row else (0, "")
+            pages = cur.fetchall()
+        unread = [
+            (str(url), str(error or "no reason given"))
+            for url, was_read, error in pages
+            if not was_read
+        ]
+        return len(pages), unread
 
     def resume_assets_for_run(self, run_id) -> list[ExtractedAssetRecord]:
         """Return exact run-owned resume assets, including reused snapshots.

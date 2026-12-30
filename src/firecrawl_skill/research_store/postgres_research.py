@@ -91,7 +91,7 @@ class PostgresResearchRepository:
             raise ValueError("provide exactly one of run_id or external_id")
         with self.__connection.cursor() as cur:
             columns = """id,external_run_id,state,lifecycle_revision,
-                reopened_from_revision,execution_mode,objective,declared_outcome,
+                execution_mode,objective,declared_outcome,
                 completed_at,error"""
             if run_id is not None:
                 cur.execute(
@@ -110,7 +110,6 @@ class PostgresResearchRepository:
             "external_id",
             "state",
             "lifecycle_revision",
-            "reopened_from_revision",
             "execution_mode",
             "objective",
             "declared_outcome",
@@ -220,7 +219,6 @@ class PostgresResearchRepository:
         outcome=None,
         error=None,
         completion=None,
-        reopen=False,
     ):
         """Atomically lock, validate, record, and apply one lifecycle command."""
         completion = completion or {}
@@ -229,7 +227,7 @@ class PostgresResearchRepository:
             "reason": reason,
             "outcome": outcome,
             "completion": completion,
-            "reopen": reopen,
+            "reopen": False,  # Part of every stored command, so retries still match.
         }
         idempotent_command = {
             key: value for key, value in command.items() if key != "expected_revision"
@@ -372,7 +370,6 @@ class PostgresResearchRepository:
             }.get(next_state)
             cur.execute(
                 """UPDATE research_runs SET state=%s,lifecycle_revision=%s,
-                reopened_from_revision=CASE WHEN %s THEN %s ELSE reopened_from_revision END,
                 declared_outcome=%s,
                 completed_at=CASE WHEN %s THEN now() ELSE NULL END,
                 error=%s,
@@ -382,8 +379,6 @@ class PostgresResearchRepository:
                 (
                     next_state,
                     next_revision,
-                    reopen,
-                    current_revision,
                     declared_outcome,
                     terminal,
                     error,
@@ -394,30 +389,6 @@ class PostgresResearchRepository:
                     run_id,
                 ),
             )
-            if reopen:
-                cur.execute(
-                    """UPDATE semantic_artifacts
-                    SET validation_status='invalid',
-                    validation_errors=validation_errors || %s::jsonb
-                    WHERE run_id=%s AND validation_status='valid'""",
-                    (
-                        _canonical_json(
-                            [
-                                {
-                                    "code": "stale_after_reopen",
-                                    "invalidated_by_revision": next_revision,
-                                    "reason": reason,
-                                }
-                            ]
-                        ),
-                        run_id,
-                    ),
-                )
-                cur.execute(
-                    """UPDATE research_runs SET source_manifest_sha256=NULL,
-                    answer_sha256=NULL WHERE id=%s""",
-                    (run_id,),
-                )
             return {
                 "transition_id": transition_id,
                 "event_id": event_id,

@@ -349,8 +349,11 @@ class CuratedRunService:
             next_action = "none"
         return {**mode_status.to_dict(), "next_action": next_action}
 
-    def _check_evidence(self, status: RunStatus, outcome: str) -> None:
-        """Turn the sealed sources into checked claims before the run closes."""
+    def _check_evidence(self, status: RunStatus, outcome: str) -> str | None:
+        """Turn the sealed sources into checked claims before the run closes.
+
+        Returns why there are none, if the operator accepts a partial result.
+        """
         if self.evidence_service is None:
             raise CuratedRunError(
                 "curated evidence dependency was not injected; construct the service "
@@ -366,13 +369,14 @@ class CuratedRunService:
                 # Nothing more can be learned from these sources, and the operator
                 # has already said that the result is incomplete.
                 logger.warning("finishing without checked claims: %s", exc)
-                return
+                return str(exc)
             raise CuratedRunError(f"{exc}; to finish anyway, run '{partial}'") from exc
         if outcome != "partial" and evidence.coverage_status != "sufficient":
             raise CuratedRunError(
                 "the retained sources do not answer every research question "
                 f"(coverage: {evidence.coverage_status}); finish with '{partial}'"
             )
+        return None
 
     def finish(
         self,
@@ -385,13 +389,14 @@ class CuratedRunService:
         provenance_type: str | None = None,
     ) -> RunModeStatus:
         current = self._require_curated(external_run_id)
+        unchecked = None
         if status_name != "failed" and current.state not in TERMINAL_STATES:
             if self.promotion_service.get_active_seal(current.id) is None:
                 raise CuratedRunError(
                     f"run {external_run_id} has no active completion membership; "
                     f"run 'frun seal-acquisition {external_run_id}' before finish"
                 )
-            self._check_evidence(current, outcome)
+            unchecked = self._check_evidence(current, outcome)
         status = self.workflow_service.finish_run(
             external_run_id,
             outcome=outcome,
@@ -399,6 +404,7 @@ class CuratedRunService:
             source_manifest_sha256=source_manifest_sha256,
             answer_sha256=answer_sha256,
             provenance_type=provenance_type,
+            error=unchecked,
             idempotency_key=(
                 f"curated:finish:{external_run_id}:{status_name}:{outcome}:"
                 f"{source_manifest_sha256 or ''}:{answer_sha256 or ''}"

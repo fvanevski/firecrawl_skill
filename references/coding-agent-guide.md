@@ -120,7 +120,7 @@ created -> planning -> corpus_review -> acquiring -> extracting -> indexing
 -> completed | partial | failed
 ```
 
-Cancellation is explicit from nonterminal states. All mutations use lifecycle revision and idempotency keys. Terminal runs require explicit reopen.
+Cancellation is explicit from nonterminal states. All mutations use lifecycle revision and idempotency keys. A run that has ended stays ended.
 
 Wrapper code may advance only the states its operation reaches. It must not fake completion or infer state from non-authoritative layers.
 
@@ -161,7 +161,7 @@ rtk proxy "<skill-root>/scripts/research-db" fetch-passages "<candidate-id>" --m
 
 History and retained provider replay use `finspect`. `finspect prompts --run <fr_id>` shows what each model call was asked and answered. Candidate selection uses stable candidate UUIDs. Bounded outputs enforce record, byte, character, and tokenizer limits with scope-bound opaque cursors.
 
-Evidence packets are the exclusive report evidence input. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
+A result rests only on evidence packets. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
 
 ## 9. The result
 

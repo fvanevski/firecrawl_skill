@@ -40,7 +40,6 @@ def _completed_status() -> RunStatus:
         external_id=PUBLIC_ID,
         state="completed",
         lifecycle_revision=8,
-        reopened_from_revision=None,
         execution_mode="deterministic_debug",
         objective="issue314 completed handoff authority",
         declared_outcome=None,

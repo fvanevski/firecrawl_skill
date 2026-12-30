@@ -43,7 +43,7 @@ def build_handoff(
         spec = (uow.runs.get_research_spec(status.id) or {}).get("payload")
         if not spec:
             raise HandoffUnavailable("the run has no ResearchSpec")
-        record = uow.evidence_packets.get_evidence_packet(status.id)
+        record = uow.evidence_packets.get_checked_packet(status.id)
         packet = record.to_dict()["payload"] if record is not None else None
         snapshot = (
             uow.coverage.get_snapshot(status.id, packet["coverage_revision"])
@@ -58,9 +58,7 @@ def build_handoff(
             else uow.coverage.current_ledger(status.id)
         )
         completion = check_ended_run(uow, status.id)
-        unread, reason = (
-            (0, "") if packet is not None else uow.snapshots.pages_never_read(status.id)
-        )
+        chosen, unread = uow.snapshots.unread_pages(status.id)
 
     authority: dict[str, Any] = {}
     if record is not None:
@@ -77,12 +75,16 @@ def build_handoff(
     evidence = packet or {}
     unresolved = _unresolved_items(spec, ledger)
     limitations = [str(item) for item in evidence.get("limitations", ())]
-    if packet is None:
+    if unread and unresolved:
+        # What is missing may be on one of these pages.
         limitations.append(
-            f"none of the {unread} pages chosen could be read: {reason}"
-            if unread
-            else "the run ended before any evidence was checked"
+            f"{len(unread)} of the {chosen} pages chosen could not be read: "
+            + "; ".join(f"{url} ({_in_short(error)})" for url, error in unread)
         )
+    elif packet is None:
+        limitations.append("the run ended before any evidence was checked")
+    if status.state == "partial" and status.error:
+        limitations.append(status.error)
     return {
         "schema_version": HANDOFF_SCHEMA_VERSION,
         "run_id": status.external_id,
@@ -105,6 +107,11 @@ def build_handoff(
         "unresolved_items": unresolved,
         "authority": authority,
     }
+
+
+def _in_short(error: str) -> str:
+    """Return the reason in a stored page error, without its measurements."""
+    return error.rpartition("; reason=")[2].partition("; elapsed_seconds=")[0]
 
 
 def _unresolved_items(

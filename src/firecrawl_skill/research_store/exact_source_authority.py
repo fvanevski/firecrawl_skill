@@ -95,9 +95,10 @@ def candidate_identity_map(
     return {candidate_id: frozenset(values) for candidate_id, values in aliases.items()}
 
 
+# A claim is a paraphrase of its own passage. If that passage contradicts it, the
+# paraphrase is wrong and answers nothing. "No, it is not" is a supported claim.
 _AUTHORITATIVE_RELATIONSHIP_BY_STATUS = {
     "supported": "supports",
-    "contradicted": "contradicts",
     "qualified": "qualifies",
 }
 

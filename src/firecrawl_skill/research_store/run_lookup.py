@@ -17,7 +17,7 @@ def resolve_run_id(config, external_id, *, database_fn=database):
     if not row:
         raise SystemExit(f"research run not found: {external_id}")
     if row[1] in {"completed", "partial", "failed", "cancelled"}:
-        raise SystemExit(f"research run is finished; reopen it first: {external_id}")
+        raise SystemExit(f"research run is finished; start a new run: {external_id}")
     return row[0]
 
 
