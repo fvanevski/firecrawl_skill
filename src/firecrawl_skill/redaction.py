@@ -27,6 +27,7 @@ _ASSIGNMENT_SECRET = re.compile(
                     | x-amz-(?:signature|credential) )
         | (?-i:[A-Z0-9_]+_TOKEN) | token )
       (?:{_QUOTE})? \s* (?: => | [:=] ) \s*
+      (?! (?:{_QUOTE})? (?:none|null|empty|blank|required|optional|unset|true|false) \b (?!-) )
     | (?<![\w-]) [\w-]+ token (?:{_QUOTE})? \s* [:=] \s*  # may be a term, such as pad_token
       (?=(?:{_QUOTE})?(?=[^\s,;&\"'\\]{{7}})[^\s,;&\"'\\]*\d)
     | \b key \s* [:=] \s* (?=[^\s,;&]{{16}})  # too common a word to hide more

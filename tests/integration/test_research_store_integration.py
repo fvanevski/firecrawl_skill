@@ -808,9 +808,9 @@ def test_research_run_service_serializes_conflicting_transitions(service):
         assert cursor.fetchall() == [(1, 1), (2, 1)]
 
 
-def test_reopen_increments_revision_and_invalidates_semantic_artifacts(service):
+def test_a_proposal_for_an_earlier_revision_is_rejected(service):
     runs = ResearchRunService(service.uow_factory)
-    created = runs.create("reopen semantics", f"fr_reopen_service_{uuid4().hex}")
+    created = runs.create("proposal semantics", f"fr_proposal_{uuid4().hex}")
     with service.uow_factory() as uow:
         call_id = uow.semantic_calls.record_semantic_call(
             created.id,
@@ -843,50 +843,10 @@ def test_reopen_increments_revision_and_invalidates_semantic_artifacts(service):
             created.id,
             "corpus_review",
             expected_revision=1,
-            idempotency_key="transition:stale-before-reopen",
-            actor_type="host-agent",
-            semantic_proposal_id=artifact_id,
-        )
-    runs.fail(
-        created.id,
-        expected_revision=1,
-        idempotency_key="transition:failed",
-        actor_type="system",
-        error="synthetic failure",
-    )
-    reopened = runs.reopen(
-        created.id,
-        expected_revision=2,
-        idempotency_key="transition:reopen",
-        actor_type="operator",
-        reason="new evidence",
-    )
-    assert reopened.lifecycle_revision == 3
-    status = runs.status(run_id=created.id)
-    assert status.state == "created"
-    assert status.reopened_from_revision == 2
-
-    with pytest.raises(ValueError, match="stale"):
-        runs.transition(
-            created.id,
-            "planning",
-            expected_revision=3,
             idempotency_key="transition:stale-proposal",
             actor_type="host-agent",
             semantic_proposal_id=artifact_id,
         )
-    with connect(TEST_DSN) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            """SELECT validation_status,validation_errors
-            FROM semantic_artifacts WHERE id=%s""",
-            (artifact_id,),
-        )
-        row = cursor.fetchone()
-        assert row is not None
-        validation_status, errors = row
-        assert validation_status == "invalid"
-        assert errors[-1]["code"] == "stale_after_reopen"
-        assert errors[-1]["invalidated_by_revision"] == 3
 
 
 def test_semantic_call_service_retains_failures_and_host_provenance(service):
@@ -1327,6 +1287,25 @@ def test_lexical_search_selects_only_configured_derivation(service):
         alternate_hits = uow.documents.search_lexical(marker, 10, {})
     assert {row["candidate_id"] for row in active_hits} == set(active.chunk_ids)
     assert {row["candidate_id"] for row in alternate_hits} == set(alternate.chunk_ids)
+
+
+def test_lexical_search_needs_half_of_the_question_and_ranks_the_best_first(service):
+    port, limit, reset, owner = (f"{name}{uuid4().hex}" for name in "abcd")
+
+    def page(text: str) -> UUID:
+        url = f"https://integration.example/half/{uuid4()}"
+        (chunk,) = service.ingest(IngestRequest(url, text.encode())).chunk_ids
+        return chunk
+
+    half = page(f"The {port} and its {limit}.")
+    most = page(f"The {port}, its {limit} and all {reset}s.")
+    page(f"Only the {port} of the {owner} is named here.")
+
+    with service.uow_factory() as uow:
+        hits = uow.documents.search_lexical(f"{port} {limit} {reset}", 10, {})
+        nothing = uow.documents.search_lexical("' | ! ( ???", 10, {})
+    assert [row["candidate_id"] for row in hits] == [most, half]
+    assert nothing == []
 
 
 def test_batch_records_acquisition_failure_without_losing_success(service):
@@ -1964,12 +1943,10 @@ def test_finished_run_is_immutable_and_rejects_new_evidence(service):
         assert cursor.fetchone() == ("original request", "completed")
 
 
-def test_finish_reopen_refinish_clears_completion_state(service, monkeypatch):
-    external_id = f"fr_reopen_{uuid4().hex}"
+def test_a_completed_run_cannot_get_an_unknown_state(service):
+    external_id = f"fr_state_{uuid4().hex}"
     with service.uow_factory() as uow:
-        run_id = uow.runs.start_run(
-            "reopen lifecycle", {"external_run_id": external_id}
-        )
+        run_id = uow.runs.start_run("unknown state", {"external_run_id": external_id})
     runs = ResearchRunService(service.uow_factory)
 
     def advance_to_validating(start_revision):
@@ -1999,8 +1976,8 @@ def test_finish_reopen_refinish_clears_completion_state(service, monkeypatch):
         "scrape",
         [
             IngestRequest(
-                "https://integration.example/reopen",
-                b"# Reopen lifecycle\n\nTest evidence.",
+                "https://integration.example/state",
+                b"# Lifecycle\n\nTest evidence.",
             )
         ],
         research_run_external_id=external_id,
@@ -2026,58 +2003,12 @@ def test_finish_reopen_refinish_clears_completion_state(service, monkeypatch):
         outcome="sufficient",
         completion=completion_payload,
     )
-    monkeypatch.setenv("DATABASE_URL", TEST_DSN)
-    assert store_cli.main(["run-reopen", external_id]) == 0
     with connect(TEST_DSN) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            """SELECT declared_outcome,completed_at,source_manifest_sha256,answer_sha256,
-            state,lifecycle_revision,reopened_from_revision
-            FROM research_runs WHERE id=%s""",
-            (run_id,),
-        )
-        assert cursor.fetchone() == (
-            None,
-            None,
-            None,
-            None,
-            "created",
-            first_terminal_revision + 2,
-            first_terminal_revision + 1,
-        )
         with pytest.raises(Exception) as error:
             cursor.execute(
                 "UPDATE research_runs SET state='unexpected' WHERE id=%s", (run_id,)
             )
         assert "research_runs_state_check" in str(error.value)
-    second_terminal_revision = advance_to_validating(first_terminal_revision + 2)
-
-    # Re-seed authoritative completion provenance after reopen
-    seed_authoritative_completion_provenance(service.uow_factory, run_id)
-    with service.uow_factory() as uow:
-        authoritative2 = load_authoritative_completion_provenance(uow, run_id)
-    completion_payload2 = authoritative2.completion_fields()
-
-    runs.transition(
-        run_id,
-        "completed",
-        expected_revision=second_terminal_revision,
-        idempotency_key="finish:second",
-        actor_type="integration-test",
-        outcome="sufficient",
-        completion=completion_payload2,
-    )
-    with connect(TEST_DSN) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            """SELECT declared_outcome,source_manifest_sha256,answer_sha256,
-            state,lifecycle_revision
-            FROM research_runs WHERE id=%s""",
-            (run_id,),
-        )
-        row = cursor.fetchone()
-        assert row is not None
-        assert row[0] == "sufficient"
-        assert row[3] == "completed"
-        assert row[4] == second_terminal_revision + 1
 
 
 def test_expired_final_attempt_becomes_dead_and_manifest_failed(service):
@@ -3289,95 +3220,6 @@ def test_run_finish_idempotency_same_outcome(monkeypatch, capsys, service):
     assert second_result["id"] == first_run_id
 
 
-def test_run_reopen_after_finish_idempotency(monkeypatch, capsys, service):
-    """Verify that reopening a finished run transitions it back to created state."""
-    from firecrawl_skill.research_store.composition import build_run_service
-
-    external_id = f"fr_reopen_idem_{uuid4().hex}"
-    _configure_cli_for_service(monkeypatch, service)
-
-    # Start a run
-    assert (
-        store_cli.main(
-            [
-                "run-start",
-                external_id,
-                "Reopen idempotency test",
-                "--mode",
-                "autonomous_local",
-            ]
-        )
-        == 0
-    )
-    capsys.readouterr()  # discard run-start output
-    _seed_completed_indexed_asset(service, external_id)
-
-    # Seed authoritative completion provenance
-    completion_payload = _seed_cli_completion_provenance(service, external_id)
-
-    # Advance through all states to validating (required before completed)
-    svc = build_run_service()
-    status = svc.status(external_id=external_id)
-    revision = status.lifecycle_revision
-    for state in (
-        "planning",
-        "corpus_review",
-        "retrieving",
-        "synthesizing",
-        "validating",
-    ):
-        svc.transition(
-            status.id,
-            state,
-            expected_revision=revision,
-            idempotency_key=f"advance:reopen:{state}",
-            actor_type="integration-test",
-        )
-        revision += 1
-
-    # Finish the run with required provenance hashes
-    assert (
-        store_cli.main(
-            [
-                "run-finish",
-                external_id,
-                "--outcome",
-                "satisfied",
-                "--source-manifest-sha256",
-                completion_payload["source_manifest_sha256"],
-                "--answer-sha256",
-                completion_payload["answer_sha256"],
-                "--provenance-type",
-                "authoritative",
-            ]
-        )
-        == 0
-    )
-    finish_result = json.loads(capsys.readouterr().out)
-    finish_revision = finish_result["lifecycle_revision"]
-
-    # Reopen the run
-    assert (
-        store_cli.main(
-            [
-                "run-reopen",
-                external_id,
-                "--reason",
-                "need more research",
-            ]
-        )
-        == 0
-    )
-    reopen_result = json.loads(capsys.readouterr().out)
-    assert reopen_result["next_state"] == "created"
-    assert reopen_result["lifecycle_revision"] == finish_revision + 1
-
-    # Verify the run is back in created state
-    assert store_cli.main(["run-status", external_id]) == 0
-    status = json.loads(capsys.readouterr().out)
-    assert status["state"] == "created"
-
-
 def test_run_annotate_idempotency_same_key(monkeypatch, capsys):
     """Verify that two annotate calls with the same idempotency key return the same event.
 
@@ -4567,7 +4409,7 @@ class TestIndexRebuildRecovery:
 
     def test_doctor_includes_index_reconcile(self, service):
         """Include index reconciliation in doctor output."""
-        from firecrawl_skill.research_store.cli import _doctor
+        from firecrawl_skill.research_store.doctor_diagnostics import doctor
 
         config, _definition_id, _collection, _chunk_id = self._build_and_activate(
             service,
@@ -4575,7 +4417,7 @@ class TestIndexRebuildRecovery:
             "doctor test",
             "doctor chunk",
         )
-        checks, _failed = _doctor(config)
+        checks, _failed = doctor(config)
         assert "index_job_health" in checks
         assert checks["index_job_health"]["status"] == "pass"
         assert checks["index_job_health"]["total_active_chunks"] >= 1

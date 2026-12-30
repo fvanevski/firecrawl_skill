@@ -12,7 +12,6 @@ from firecrawl_skill.research_store.resume_state_repository import (
 )
 from firecrawl_skill.research_store.smart_result import (
     SmartOrchestratorResult,
-    format_attempt_census,
 )
 from pathlib import Path
 from uuid import uuid4
@@ -128,7 +127,7 @@ def test_repeated_resume_census_is_stable_and_not_double_counted() -> None:
     assert second.attempted == 6
 
 
-def test_smart_result_preserves_successful_urls_and_formats_census() -> None:
+def test_smart_result_preserves_successful_urls() -> None:
     rows = _rows()
     census = PostgresResumeStateReader(lambda: _Uow(rows)).attempt_census(RUN_ID)
     base = OrchestratorResult(
@@ -142,9 +141,6 @@ def test_smart_result_preserves_successful_urls_and_formats_census() -> None:
     result = SmartOrchestratorResult.from_result(base, census)
 
     assert result.successful_urls == 5
-    assert format_attempt_census(result) == (
-        "Attempt census: 5 of 6 succeeded; 1 unsuccessful; timeout=1"
-    )
     assert result.to_dict()["failure_counts"] == {"timeout": 1}
 
 

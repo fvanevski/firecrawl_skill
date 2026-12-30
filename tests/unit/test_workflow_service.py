@@ -29,7 +29,6 @@ def _run_status(run_id, external_id, state="created", revision=0):
         external_id=external_id,
         state=state,
         lifecycle_revision=revision,
-        reopened_from_revision=None,
         execution_mode="autonomous_local",
         objective="workflow test",
         declared_outcome=None,

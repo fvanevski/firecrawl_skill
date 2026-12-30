@@ -167,23 +167,16 @@ def _candidate_record(
 def _temporal_none() -> dict[str, Any]:
     return {
         "kind": "none",
-        "relative_quantity": None,
-        "relative_unit": None,
-        "freshness_basis": None,
-        "temporal_basis": "none",
-        "publication_start": None,
-        "publication_end": None,
-        "event_start": None,
-        "event_end": None,
-        "as_of": None,
-        "uncertainty": "none",
-        "rationale": "no temporal restriction",
+        "start": None,
+        "end": None,
+        "last_quantity": None,
+        "last_unit": None,
     }
 
 
 def _intent(*, exact_url: str | None) -> dict[str, Any]:
     return {
-        "schema_version": "smart-objective-intent-v2",
+        "schema_version": "smart-objective-intent-v3",
         "objective": "Use the required canonical page as evidentiary authority",
         "research_questions": ["What does the required page establish?"],
         "entities": [],
@@ -264,23 +257,19 @@ def test_explicit_research_spec_rejects_more_than_sixteen_exact_sources() -> Non
         replace(materialized.spec, exact_source_requirements=requirements)
 
 
-def test_objective_interpreter_projects_oneof_out_of_provider_schema(
+def test_dates_that_contradict_each_other_are_refused_and_exact_pages_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     objective = "Use exactly https://example.com/canonical as evidentiary authority"
-    captured: dict[str, Any] = {}
 
     def fake_call_authorized_structured(**kwargs: Any):
-        captured["schema"] = kwargs["schema"]
         invalid = _intent(exact_url="https://example.com/canonical")
         invalid["objective"] = objective
         invalid["temporal"] = {
             **invalid["temporal"],
-            "kind": "relative_freshness",
-            "relative_quantity": 7,
-            "relative_unit": "day",
-            "freshness_basis": "publication_or_update",
-            "temporal_basis": "none",
+            "kind": "published",
+            "start": "2026-09-01",
+            "end": "2026-08-01",
         }
         with pytest.raises(SmartObjectiveIntentError):
             kwargs["post_validate"](invalid)
@@ -310,8 +299,6 @@ def test_objective_interpreter_projects_oneof_out_of_provider_schema(
         evaluated_at=datetime(2026, 9, 13, tzinfo=timezone.utc),
     )
 
-    temporal_schema = captured["schema"]["properties"]["temporal"]
-    assert "oneOf" not in temporal_schema
     assert result.error is None
     assert result.value["exact_source_requirements"] == [
         {"canonical_url": "https://example.com/canonical"}
@@ -600,9 +587,9 @@ def _unusable_selector_result(*_args: Any, **kwargs: Any) -> HostArtifactResult:
 
 def _context_binding_result(*_args: Any, **kwargs: Any) -> HostArtifactResult:
     payload = deepcopy(kwargs["deterministic_fixture"])
-    for evaluation in payload["evaluations"]:
+    for evaluation in payload["evaluations"].values():
         evaluation["semantic_status"] = "qualified"
-        for binding in evaluation["bindings"]:
+        for binding in evaluation["bindings"].values():
             binding["relationship"] = "context"
     return HostArtifactResult(value=payload, provenance={}, attempts=())
 
@@ -797,11 +784,15 @@ def test_required_exact_passages_keep_independent_binding_relationships(
         ],
         "claim_evidence_bindings": [],
     }
-    revision = service._process_evaluations(
+    revision = service._store_evaluations(
         packet_dict=packet,
-        evaluations=[
-            {
+        evaluations={
+            claim_id: {
                 "claim_id": claim_id,
+                "unstated": "",
+                "all_stated": True,
+                "outdated": False,
+                "answers_question": True,
                 "semantic_status": "supported",
                 "bindings": [
                     {
@@ -818,12 +809,11 @@ def test_required_exact_passages_keep_independent_binding_relationships(
                     },
                 ],
             }
-        ],
+        },
+        notes={},
         model_name="test-model",
-        prompt_version="claim-binding-v1",
-        schema_version=1,
+        prompt_version="claim-binding-v2",
         packet_revision=1,
-        required_passage_ids_by_claim={claim_id: [passage_a, passage_b]},
     )
 
     assert revision == 2
@@ -836,30 +826,6 @@ def test_required_exact_passages_keep_independent_binding_relationships(
         "supports",
         "context",
     ]
-
-    with pytest.raises(ValueError, match="bindings must be singleton"):
-        service._process_evaluations(
-            packet_dict=packet,
-            evaluations=[
-                {
-                    "claim_id": claim_id,
-                    "semantic_status": "supported",
-                    "bindings": [
-                        {
-                            "passage_ids": [passage_a, passage_b],
-                            "relationship": "supports",
-                            "confidence": 0.9,
-                            "uncertainty": "",
-                        }
-                    ],
-                }
-            ],
-            model_name="test-model",
-            prompt_version="claim-binding-v1",
-            schema_version=1,
-            packet_revision=1,
-            required_passage_ids_by_claim={claim_id: [passage_a, passage_b]},
-        )
 
 
 def test_context_only_exact_source_binding_cannot_satisfy_authority(
@@ -1057,7 +1023,7 @@ class _ComplianceUOW:
             list_candidates=lambda _run_id: list(candidates)
         )
         self.evidence_packets = SimpleNamespace(
-            get_evidence_packet=lambda _run_id: (
+            get_checked_packet=lambda _run_id: (
                 _CompliancePacketRecord(packet) if packet is not None else None
             )
         )

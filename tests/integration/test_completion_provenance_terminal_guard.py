@@ -246,7 +246,7 @@ def test_terminal_run_rejects_public_provenance_mutation_families(
         )
 
 
-def test_reopen_is_the_only_path_that_reenables_provenance_writes(
+def test_a_completed_run_accepts_no_new_evidence(
     terminal_guard_config: StoreConfig,
 ):
     runs, status, _provenance, workflow = _ready(terminal_guard_config)
@@ -260,21 +260,6 @@ def test_reopen_is_the_only_path_that_reenables_provenance_writes(
         runs.uow_factory() as uow,
     ):
         _persist_next_packet(uow, status.id, packet)
-
-    current = runs.status(run_id=status.id)
-    reopened = runs.reopen(
-        status.id,
-        expected_revision=current.lifecycle_revision,
-        idempotency_key=f"terminal-guard:reopen:{status.id}",
-        actor_type="integration-test",
-        reason="explicitly reopen before revising authoritative provenance",
-    )
-    assert reopened.next_state == "created"
-    assert runs.status(run_id=status.id).state == "created"
-
-    with runs.uow_factory() as uow:
-        new_packet_id = _persist_next_packet(uow, status.id, packet)
-    assert new_packet_id is not None
 
 
 def test_writer_waits_for_terminal_commit_then_rejects(

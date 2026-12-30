@@ -19,7 +19,6 @@ from uuid import UUID
 
 from ..candidate_budget_outcomes import (
     CandidateBudgetHardRejected,
-    CandidateBudgetOverrideRequired,
 )
 from ..coverage_gap_authority import EVIDENCE_PREPARED_EVENT, coverage_gap_authority
 from ..exact_source_authority import (
@@ -30,15 +29,10 @@ from ..exact_source_authority import (
     requirement_candidate_groups,
 )
 from ..orchestrator import OrchestratorResult
-from ..read_models import ExtractedAssetRecord
 from ..run_service import RunStateError, StaleRunRevisionError
-from ..smart_result import OperatorActionOrchestratorResult
 from ..stages import ContextKeys
 from ..temporal_coverage import (
     TemporalCoverageUnsatisfied,
-    diagnose_temporal_coverage,
-    should_classify_temporal_gap,
-    temporal_gap_payload,
 )
 from .commands import RunResearchCommand
 from .ports import ResumeOrchestratorPort, ResumeStatePort
@@ -50,44 +44,6 @@ from .resume_support import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _operator_action_result(
-    state_port: ResumeStatePort,
-    run_id,
-    state: str,
-    coverage_revision: int | None,
-    exc: CandidateBudgetOverrideRequired,
-) -> OperatorActionOrchestratorResult:
-    counts = state_port.counts(run_id)
-    return OperatorActionOrchestratorResult(
-        run_id=run_id,
-        final_state=state,
-        outcome="operator_action_required",
-        coverage_revision=coverage_revision,
-        wave_count=counts.waves,
-        successful_urls=counts.assets,
-        operator_action=exc.to_dict(),
-    )
-
-
-def _coverage_gap_operator_action_result(
-    state_port: ResumeStatePort,
-    run_id,
-    state: str,
-    coverage_revision: int | None,
-    gap: dict[str, Any],
-) -> OperatorActionOrchestratorResult:
-    counts = state_port.counts(run_id)
-    return OperatorActionOrchestratorResult(
-        run_id=run_id,
-        final_state=state,
-        outcome="operator_action_required",
-        coverage_revision=coverage_revision,
-        wave_count=counts.waves,
-        successful_urls=counts.assets,
-        operator_action=dict(gap),
-    )
 
 
 def _active_temporal_gap(state_port: ResumeStatePort, run_id) -> dict[str, Any] | None:
@@ -116,52 +72,6 @@ def _active_exact_source_gap(
     if not isinstance(gap, dict) or gap.get("kind") != "exact_source_coverage_gap":
         raise SmartResumeError("resume state returned malformed exact-source gap")
     return dict(gap)
-
-
-def _normalized_chunk_ids(assets: list[ExtractedAssetRecord]) -> list[UUID]:
-    """Restore persisted chunk identifiers to the canonical ``UUID`` form.
-
-    This is retained for bounded diagnostic inspection only. Production smart
-    recovery is driven by the typed evidence-boundary exception and never
-    reclassifies a generic stage error by rerunning this diagnostic path.
-    """
-    chunk_ids: list[UUID] = []
-    for asset in assets:
-        if asset.chunk_ids:
-            chunk_ids.append(asset.chunk_ids[0])
-    return chunk_ids
-
-
-def _temporal_gap_from_authority(
-    orchestrator: ResumeOrchestratorPort,
-    state_port: ResumeStatePort,
-    run_id,
-    spec: dict[str, Any],
-    coverage_revision: int | None,
-) -> dict[str, Any] | None:
-    """Diagnostic-only bounded re-evaluation; never reinterpret stage failures."""
-
-    corpus = getattr(orchestrator, "corpus_service", None)
-    if corpus is None:
-        return None
-    chunk_ids = _normalized_chunk_ids(state_port.assets(run_id))
-    if not chunk_ids:
-        return None
-    _execution, passages = corpus.select_run_passages(
-        run_id,
-        chunk_ids,
-        max_tokens=3000,
-        max_passages=min(20, len(chunk_ids)),
-    )
-    if not should_classify_temporal_gap(passages, spec):
-        return None
-    diagnostics = diagnose_temporal_coverage(passages, spec)
-    if diagnostics.qualifying_passages:
-        return None
-    return temporal_gap_payload(
-        diagnostics,
-        coverage_revision=coverage_revision,
-    )
 
 
 def _missing_exact_source_gap(
@@ -447,10 +357,6 @@ def run_resume(
                     _persist_coverage_gap(orchestrator, run_id, revision, gap)
                     ctx[str(gap["kind"])] = gap
                     state, revision = orchestrator._refresh(run_id)
-                    if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) >= max_cycles:
-                        return _coverage_gap_operator_action_result(
-                            state_port, run_id, state, coverage_revision, gap
-                        )
                     continue
                 if error:
                     return orchestrator._failed_result(run_id, error)
@@ -512,22 +418,6 @@ def run_resume(
                                 active_exact_gap,
                             )
                             ctx["exact_source_coverage_gap"] = active_exact_gap
-                    if active_exact_gap is not None:
-                        return _coverage_gap_operator_action_result(
-                            state_port,
-                            run_id,
-                            state,
-                            coverage_revision,
-                            active_exact_gap,
-                        )
-                    if active_gap is not None:
-                        return _coverage_gap_operator_action_result(
-                            state_port,
-                            run_id,
-                            state,
-                            coverage_revision,
-                            active_gap,
-                        )
                 result = orchestrator._execute_stage(
                     "coverage_review",
                     run_id,
@@ -596,11 +486,6 @@ def run_resume(
             coverage_revision=coverage_revision,
             wave_count=counts.waves,
             successful_urls=counts.assets,
-        )
-    except CandidateBudgetOverrideRequired as exc:
-        logger.info("smart-run requires exact candidate-budget override: %s", exc)
-        return _operator_action_result(
-            state_port, run_id, state, coverage_revision, exc
         )
     except CandidateBudgetHardRejected as exc:
         logger.error("smart-run candidate budget rejected: %s", exc)

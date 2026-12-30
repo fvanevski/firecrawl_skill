@@ -16,42 +16,24 @@ Ranking output is immutable audit evidence in `candidate_rankings`. Each row is 
 
 Candidate/corpus limits are evaluated in three persisted phases. Canonical controller planning additionally snapshots the configured `CandidateBudget` beside the immutable planning resource budget and persists the overlapping planned-acquisition extraction-attempt cap as the stricter of those two hard limits. Planned scheduling and restart consume that persisted cap, and the canonical planned-acquisition stage now persists a `pre_extraction` candidate-policy check over the deterministic discovered/selected scope before it constructs extraction requests or transitions the run to `extracting`. Any hard candidate-budget violation therefore rejects the run before provider extraction/ingestion can begin. Later candidate-policy checks for the same planned run reuse the same persisted candidate budget rather than re-reading process-local configuration.
 
-1. `pre_extraction`: candidate composition and projected extraction attempts are checked before constructing or invoking direct-scrape transport. In the canonical planned path, hard violations are enforced at this boundary and soft violations that dropping generic pages cannot resolve stop before extraction with the existing exact scope-bound operator-override requirement. A matching persisted override can authorize an identical-scope replay; hard violations remain non-overridable and a changed scope does not inherit the prior soft authorization.
-2. `post_extraction`: actual PostgreSQL-retained bytes, chunks, per-asset contribution, generic-page share, and extraction-attempt counts are checked after successful extraction.
+1. `pre_extraction`: the number of candidates and the projected extraction attempts are checked before any page is read. A run that stops after this check reuses the accepted selection instead of searching again.
+2. `post_extraction`: the retained pages and extraction attempts in PostgreSQL are checked after reading.
 3. `completion_admission`: the exact evidence-eligible/completion-critical PostgreSQL subject set is checked while the run lifecycle row is locked, before admission to completion-critical membership.
 
-Hard limits are never overridable. The default hard limits are candidate count, total retained bytes, total chunks, and exploratory extraction attempts. Soft limits are generic-page share and per-asset chunk contribution. A soft violation is **not accepted** until a matching override exists.
+The limits are the pages considered while choosing, checked before reading, and extraction attempts. Saved pages do not count: using them again costs nothing, and a run takes at most 40 saved passages. They hold for everyone: nobody can approve an exception, and going over one fails the check.
+
+The check also records the bytes and chunks of the pages, but does not limit them. Until December 2026 it did (5 MB and 2,000 chunks). By then the pages were already stored and queued for indexing, so the limit saved nothing, and one large saved page failed every later question that used it.
 
 The completion-membership seal recomputes the locked final set and requires it to match an accepted `completion_admission` check. Direct promotion to `completion_critical` has the same gate, so callers cannot bypass the policy by avoiding the normal preparation loop. The membership and policy checks remain PostgreSQL-authoritative and use the existing lifecycle compare-and-swap lock; Qdrant, presentation exports, provisional synthesis, and inferred history cannot satisfy the gate.
 
-### Generic pages
+### Home, overview and reference pages
 
-At most `max_generic_page_share` (25%) of a run's pages may be generic: home pages, topic hubs, search pages, reference pages, and URLs that cannot be classified. A run over that share drops its lowest-ranked extra generic pages and continues:
-
-- Before extraction, the share is measured over the pages selected for fetching. `fsearch` gives a dropped page's place to the next ordinary result. Dropped candidates stay in the persisted scope as `rejected`, with the reason. A search that fetches nothing is measured over all of its results.
-- Before sealing, failed downloads can push the share back over the limit, so extra generic pages are rejected again with reason code `generic_page_share_exceeded`. Evidence and indexing then use only the sealed pages.
-
-The run still stops for approval when dropping cannot help or is not its decision: only generic pages were found, the objective names the page, the run is curated, or the evidence was already prepared from the retained corpus. The request states the numbers, for example `3 of 9 pages (33%) are generic (...); the limit is 25%`, with the same values under `exceeded_limits`.
-
-## Exact soft overrides
-
-A soft override is immutable and belongs to one `corpus_budget_checks` row and one violated soft limit. It requires an explicit non-empty reason and author. Attempts to override a hard limit or a limit that was not violated fail closed.
-
-Budget-check fingerprints contain the authoritative candidate/asset scope and configured limits, but not a transient fsearch invocation identifier. For canonical planned acquisition, the selected scope additionally binds the persisted search-response/candidate-occurrence provenance needed to reconstruct those exact inputs after authorization. This permits a deliberate retry of the *same* persisted candidate scope after an operator records an override without repeating provider discovery. The replay re-evaluates current durable metrics against that exact scope; if the scope or metrics change, the fingerprint changes and the previous override does not authorize the new work.
+These pages rank lower but are read and used like any other. There is no limit on their share, nor on how many passages one page contributes. Both limits existed until December 2026. The first was the only one that ever stopped a run, and it stopped questions whose best source was a reference page; the second never applied.
 
 Inspect checks:
 
 ```bash
 scripts/candidate-budget checks <fr_id>
-```
-
-Record an override:
-
-```bash
-scripts/candidate-budget override <fr_id> <budget-check-uuid> \
-  max_generic_page_share \
-  --author "<operator identity>" \
-  --reason "<specific justification for this exact scope>"
 ```
 
 Show effective environment-configured limits:
@@ -65,10 +47,6 @@ scripts/candidate-budget config --json
 Candidate-budget environment variables:
 
 - `FIRECRAWL_BUDGET_MAX_CANDIDATES`
-- `FIRECRAWL_BUDGET_MAX_BYTES`
-- `FIRECRAWL_BUDGET_MAX_CHUNKS`
-- `FIRECRAWL_BUDGET_MAX_PER_ASSET_CHUNKS`
-- `FIRECRAWL_BUDGET_MAX_GENERIC_PAGE_SHARE`
 - `FIRECRAWL_BUDGET_MAX_EXTRACTION_ATTEMPTS`
 
 Ranking environment variables:
@@ -89,6 +67,6 @@ Standalone policy services validate these values at service construction. Canoni
 
 ## Migration and compatibility
 
-Migration `0042_candidate_ranking_budgets` is additive and forward-only. It creates append-only `candidate_rankings`, `corpus_budget_checks`, and `budget_override_justifications` tables with relational foreign keys to authoritative PostgreSQL identities. Existing historical candidates, assets, and runs are left unchanged: the migration does not synthesize prior ranking decisions, budget checks, overrides, or provenance.
+Migration `0042_candidate_ranking_budgets` is additive and forward-only. It creates append-only `candidate_rankings`, `corpus_budget_checks`, and `budget_override_justifications` tables with relational foreign keys to authoritative PostgreSQL identities. Existing historical candidates, assets, and runs are left unchanged: the migration does not synthesize prior ranking decisions, budget checks, overrides, or provenance. Nothing writes to `budget_override_justifications` any more; old rows stay readable.
 
 Runs with historical assets whose promotion stage is unknown continue to fail closed under the existing issue #211 compatibility policy. Recovery from migration 0042 is a forward repair or PostgreSQL restore, not a destructive downgrade.

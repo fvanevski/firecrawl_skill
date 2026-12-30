@@ -71,7 +71,7 @@ class _HonestHost:
         )
         return {
             "coverage_item_id": item["coverage_item_id"],
-            "source_passage_id": source,
+            "source_passage_ids": [source] if source else [],
             "answered": source is not None,
             "statement": f"The source {answer}." if source else "",
             "gap": "" if source else "No supplied passage answers this question.",
@@ -91,28 +91,26 @@ class _HonestHost:
                 ]
             }
         elif stage == "claim_binding":
-            fallback = data["passages"][0]["passage_id"]
+            supported = self.binding_status == "supported"
             payload = {
-                "evaluations": [
-                    {
-                        "claim_id": claim["claim_id"],
+                "evaluations": {
+                    claim["claim_id"]: {
+                        "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
+                        "answers_question": True,
                         "semantic_status": self.binding_status,
-                        "bindings": [
-                            {
-                                "passage_ids": claim.get("required_passage_ids")
-                                or [fallback],
-                                "relationship": (
-                                    "supports"
-                                    if self.binding_status == "supported"
-                                    else "context"
-                                ),
+                        "bindings": {
+                            passage_id: {
+                                "relationship": "supports" if supported else "context",
                                 "confidence": 1.0,
                                 "uncertainty": "",
                             }
-                        ],
+                            for passage_id in claim["required_passage_ids"]
+                        },
                     }
                     for claim in data["claims"]
-                ]
+                }
             }
         else:
             raise AssertionError(f"unexpected host semantic stage: {stage}")

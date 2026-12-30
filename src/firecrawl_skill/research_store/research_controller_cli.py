@@ -73,25 +73,6 @@ def build_parser() -> argparse.ArgumentParser:
     action = subparsers.add_parser("action", help="inspect one public operator action")
     action.add_argument("action_id", type=_public_action_id_arg)
 
-    approve = subparsers.add_parser("approve", help="approve one soft policy action")
-    approve.add_argument("action_id", type=_public_action_id_arg)
-    approve.add_argument("--reason", required=True)
-    approve.add_argument("--authorized-by", required=True)
-
-    resolve = subparsers.add_parser(
-        "resolve", help="accept one exact semantic ambiguity proposal"
-    )
-    resolve.add_argument("action_id", type=_public_action_id_arg)
-    resolve.add_argument("--accept-proposed-intent", action="store_true", required=True)
-    resolve.add_argument("--reason", required=True)
-    resolve.add_argument("--authorized-by", required=True)
-
-    fork = subparsers.add_parser("fork", help="fork a material scope change")
-    fork.add_argument("action_id", type=_public_action_id_arg)
-    fork.add_argument("revised_objective", nargs="+")
-    fork.add_argument("--reason", required=True)
-    fork.add_argument("--authorized-by", required=True)
-
     curate = subparsers.add_parser(
         "curate", help="submit one complete curated selection"
     )
@@ -178,26 +159,6 @@ def _run_command(args: argparse.Namespace) -> Any:
         return controller.result(args.run_id)
     if args.command == "action":
         return controller.action(args.action_id)
-    if args.command == "approve":
-        return controller.approve(
-            args.action_id,
-            reason=args.reason,
-            authorized_by=args.authorized_by,
-        )
-    if args.command == "resolve":
-        return controller.resolve(
-            args.action_id,
-            accept_proposed_intent=bool(args.accept_proposed_intent),
-            reason=args.reason,
-            authorized_by=args.authorized_by,
-        )
-    if args.command == "fork":
-        return controller.fork(
-            args.action_id,
-            " ".join(args.revised_objective),
-            reason=args.reason,
-            authorized_by=args.authorized_by,
-        )
     if args.command == "curate":
         return controller.curate(
             args.action_id,

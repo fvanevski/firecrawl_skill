@@ -35,47 +35,15 @@ class CandidateBudgetAdmissionContext:
         }
 
 
-class CandidateBudgetAdmissionBoundaryError(AssetPromotionError):
-    """Base type for an exact persisted completion-admission failure."""
-
-    outcome = "candidate_budget_rejected"
-    description = "candidate budget rejected"
+class CandidateBudgetHardRejected(AssetPromotionError):
+    """A set of pages is over one or more limits."""
 
     def __init__(self, context: CandidateBudgetAdmissionContext) -> None:
         self.context = context
         super().__init__(
-            f"{self.description}: check={context.check_id}; "
+            f"candidate budget hard limit rejected: check={context.check_id}; "
             f"limits={','.join(context.violated_limits)}"
         )
-
-    def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.outcome, **self.context.to_dict()}
-
-
-class CandidateBudgetOverrideRequired(CandidateBudgetAdmissionBoundaryError):
-    """An exact completion set is blocked only by unresolved soft limits."""
-
-    outcome = "candidate_budget_override_required"
-    description = "candidate budget override required"
-
-
-class CandidateBudgetHardRejected(CandidateBudgetAdmissionBoundaryError):
-    """An exact completion set violates one or more non-overridable limits."""
-
-    outcome = "candidate_budget_hard_rejected"
-    description = "candidate budget hard limit rejected"
-
-
-def _limit_names(rows: Any) -> set[str]:
-    if not isinstance(rows, list):
-        return set()
-    names: set[str] = set()
-    for row in rows:
-        if isinstance(row, Mapping):
-            value = row.get("limit_name")
-            if value is not None and str(value).strip():
-                names.add(str(value))
-    return names
 
 
 def classify_persisted_completion_admission(
@@ -84,7 +52,7 @@ def classify_persisted_completion_admission(
     lifecycle_revision: int,
     *,
     check_id: UUID | None = None,
-) -> CandidateBudgetAdmissionBoundaryError | None:
+) -> CandidateBudgetHardRejected | None:
     """Classify one exact-revision persisted completion check, if blocked.
 
     Production callers pass ``check_id`` from the decision that just failed. The
@@ -102,29 +70,22 @@ def classify_persisted_completion_admission(
     if not matching:
         return None
     check = matching[-1]
-    hard = _limit_names(check.get("hard_violations"))
-    soft = _limit_names(check.get("soft_violations"))
-    overridden = {str(value) for value in check.get("overridden_limits", ())}
-    unresolved_soft = soft - overridden
+    limits = {str(item["limit_name"]) for item in check.get("violations") or ()}
+    if not limits:
+        return None
     context = CandidateBudgetAdmissionContext(
         run_id=run_id,
         lifecycle_revision=lifecycle_revision,
         check_id=UUID(str(check["id"])),
         scope=dict(check.get("scope") or {}),
         scope_fingerprint=str(check.get("content_sha256") or ""),
-        violated_limits=tuple(sorted(hard or unresolved_soft)),
+        violated_limits=tuple(sorted(limits)),
     )
-    if hard:
-        return CandidateBudgetHardRejected(context)
-    if unresolved_soft:
-        return CandidateBudgetOverrideRequired(context)
-    return None
+    return CandidateBudgetHardRejected(context)
 
 
 __all__ = [
-    "CandidateBudgetAdmissionBoundaryError",
     "CandidateBudgetAdmissionContext",
     "CandidateBudgetHardRejected",
-    "CandidateBudgetOverrideRequired",
     "classify_persisted_completion_admission",
 ]

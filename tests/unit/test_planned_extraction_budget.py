@@ -19,12 +19,11 @@ from firecrawl_skill.research_store.budget_policy import (
 )
 from firecrawl_skill.research_store.candidate_budget_outcomes import (
     CandidateBudgetHardRejected,
-    CandidateBudgetOverrideRequired,
 )
 from firecrawl_skill.research_store.candidate_policy_service import (
+    BudgetDecision,
     CandidatePolicyError,
     CandidatePolicyService,
-    pre_extraction_generic_pages,
     pre_extraction_scope,
 )
 from firecrawl_skill.research_store.planned_acquisition import (
@@ -234,7 +233,6 @@ class _CandidatePolicyService:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.replay: dict[str, Any] | None = None
-        self.overridden_limits: frozenset[str] = frozenset()
         self.check_id = uuid4()
 
     def settled_selection(
@@ -243,7 +241,7 @@ class _CandidatePolicyService:
         lifecycle_revision: int | None = None,
     ) -> dict[str, Any] | None:
         del run_id, lifecycle_revision
-        if self.replay is None or not self.overridden_limits:
+        if self.replay is None:
             return None
         return self.replay
 
@@ -258,18 +256,8 @@ class _CandidatePolicyService:
         lifecycle_revision: int | None = None,
     ) -> Any:
         del invocation_id
-        generic_page_count, generic_page_base = pre_extraction_generic_pages(
-            rankings, selected_candidate_ids
-        )
         result = check_corpus_budget(
-            (None,) * len(rankings),
-            0,
-            0,
-            generic_page_count,
-            len(selected_candidate_ids),
-            {},
-            budget=budget,
-            generic_page_base=generic_page_base,
+            len(rankings), len(selected_candidate_ids), budget=budget
         )
         self.calls.append(
             {
@@ -287,13 +275,7 @@ class _CandidatePolicyService:
             "scope": scope,
             "content_sha256": "f" * 64,
         }
-        return SimpleNamespace(
-            status="succeeded",
-            check_id=self.check_id,
-            result=result,
-            overridden_limits=self.overridden_limits,
-            content_sha256="f" * 64,
-        )
+        return BudgetDecision(self.check_id, "pre_extraction", result, "f" * 64)
 
 
 def _chosen(policy: _CandidatePolicyService) -> set[str]:
@@ -564,67 +546,18 @@ def test_planned_pre_extraction_rejects_non_extraction_hard_limit_before_handoff
     assert policy.calls[0]["lifecycle_revision"] == 3
     assert policy.calls[0]["budget"].max_candidates == 1
     assert len(policy.calls[0]["rankings"]) == 2
-    assert [item.limit_name for item in policy.calls[0]["result"].hard_violations] == [
+    assert [item.limit_name for item in policy.calls[0]["result"].violations] == [
         "max_candidates"
     ]
 
 
-def test_planned_pre_extraction_requires_soft_override_before_handoff() -> None:
-    run_service = _RunService()
+def test_home_and_overview_pages_are_read_like_any_other() -> None:
     acquisition = _AcquisitionService(
-        candidate_count=2,
-        url_template="https://example.test/hub/topic-{index}",
+        candidate_count=3, generic_indexes=frozenset({0, 1, 2})
     )
     policy = _CandidatePolicyService()
     stage = DeterministicPlannedAcquisitionStage(
-        run_service,
-        acquisition,
-        _CoverageService(),
-        object(),
-        SimpleNamespace(),
-        candidate_policy_service=policy,
-    )
-    context = _context(
-        planning_attempts=18,
-        candidate_attempts=10,
-    )
-
-    with pytest.raises(
-        CandidateBudgetOverrideRequired,
-        match="max_generic_page_share",
-    ) as caught:
-        stage.execute(
-            uuid4(),
-            run_revision=3,
-            coverage_revision=None,
-            run_state="acquiring",
-            context=context,
-        )
-
-    assert caught.value.context.lifecycle_revision == 3
-    assert caught.value.context.violated_limits == ("max_generic_page_share",)
-    assert run_service.transitions == []
-    assert "raw_ingest_requests" not in context
-    assert len(policy.calls) == 1
-    assert [item.limit_name for item in policy.calls[0]["result"].soft_violations] == [
-        "max_generic_page_share"
-    ]
-
-
-@pytest.mark.parametrize(
-    ("named_hub", "dropped_index"),
-    [(None, 7), (7, 4)],
-)
-def test_planned_acquisition_drops_extra_generic_pages_and_continues(
-    named_hub: int | None, dropped_index: int
-) -> None:
-    run_service = _RunService()
-    acquisition = _AcquisitionService(
-        candidate_count=10, generic_indexes=frozenset({1, 4, 7})
-    )
-    policy = _CandidatePolicyService()
-    stage = DeterministicPlannedAcquisitionStage(
-        run_service,
+        _RunService(),
         acquisition,
         _CoverageService(),
         object(),
@@ -632,13 +565,6 @@ def test_planned_acquisition_drops_extra_generic_pages_and_continues(
         candidate_policy_service=policy,
     )
     context = _context(planning_attempts=18, candidate_attempts=10)
-    if named_hub is not None:
-        context["spec"]["exact_source_requirements"] = [
-            {
-                "requirement_id": str(uuid4()),
-                "canonical_url": f"https://example.test/hub/topic-{named_hub}",
-            }
-        ]
 
     result = stage.execute(
         uuid4(),
@@ -649,59 +575,18 @@ def test_planned_acquisition_drops_extra_generic_pages_and_continues(
     )
 
     assert result.outcome is StageOutcome.CONTINUE
-    dropped = str(acquisition.last_result.candidates[dropped_index].candidate_id)
-    fetched = _chosen(policy)
-    everything = {str(item.candidate_id) for item in acquisition.last_result.candidates}
-    assert fetched == everything - {dropped}
-    assert context["extraction_attempt_count"] == 9
-    (check,) = policy.calls
-    assert check["result"].accepted
-    rows = {
-        row["candidate_id"]: row for row in policy.replay["scope"]["ranked_candidates"]
+    assert _chosen(policy) == {
+        str(item.candidate_id) for item in acquisition.last_result.candidates
     }
-    assert rows[dropped]["decision"] == "rejected"
-    assert rows[dropped]["decision_reason"] == "extra generic page"
-    assert sorted(
-        row["selected_ordinal"] for key, row in rows.items() if key != dropped
-    ) == list(range(9))
 
 
-def test_planned_acquisition_asks_before_dropping_a_page_the_objective_names() -> None:
-    policy = _CandidatePolicyService()
-    stage = DeterministicPlannedAcquisitionStage(
-        _RunService(),
-        _AcquisitionService(candidate_count=2, generic_indexes=frozenset({0})),
-        _CoverageService(),
-        object(),
-        SimpleNamespace(),
-        candidate_policy_service=policy,
-    )
-    context = _context(planning_attempts=18, candidate_attempts=10)
-    context["spec"]["exact_source_requirements"] = [
-        {
-            "requirement_id": str(uuid4()),
-            "canonical_url": "https://example.test/hub/topic-0",
-        }
-    ]
-
-    with pytest.raises(CandidateBudgetOverrideRequired):
-        stage.execute(
-            uuid4(),
-            run_revision=3,
-            coverage_revision=None,
-            run_state="acquiring",
-            context=context,
-        )
-
-    assert len(policy.calls[0]["selected_candidate_ids"]) == 2
-
-
-def test_planned_soft_override_replays_exact_scope_without_new_search() -> None:
+def test_a_selection_made_before_a_crash_is_used_without_a_new_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     run_id = uuid4()
     run_service = _RunService()
     acquisition = _AcquisitionService(
         candidate_count=2,
-        url_template="https://example.test/hub/topic-{index}",
     )
     policy = _CandidatePolicyService()
     stage = DeterministicPlannedAcquisitionStage(
@@ -714,16 +599,20 @@ def test_planned_soft_override_replays_exact_scope_without_new_search() -> None:
     )
     context = _context(planning_attempts=18, candidate_attempts=10)
 
-    with pytest.raises(CandidateBudgetOverrideRequired):
-        stage.execute(
-            run_id,
-            run_revision=3,
-            coverage_revision=None,
-            run_state="acquiring",
-            context=context,
-        )
+    def crash(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("stopped before the next state")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_service, "transition", crash)
+        with pytest.raises(RuntimeError, match="stopped before"):
+            stage.execute(
+                run_id,
+                run_revision=3,
+                coverage_revision=None,
+                run_state="acquiring",
+                context=context,
+            )
     run_service.seed_result(acquisition.last_result)
-    policy.overridden_limits = frozenset({"max_generic_page_share"})
 
     resumed_context = _context(planning_attempts=18, candidate_attempts=10)
     result = stage.execute(
@@ -736,11 +625,8 @@ def test_planned_soft_override_replays_exact_scope_without_new_search() -> None:
 
     assert result.outcome is StageOutcome.CONTINUE
     assert len(acquisition.calls) == 1
-    assert len(policy.calls) == 2
-    assert (
-        policy.calls[1]["selected_candidate_ids"]
-        == policy.calls[0]["selected_candidate_ids"]
-    )
+    # It was accepted once; a second record could contradict the first.
+    assert len(policy.calls) == 1
     assert resumed_context["extraction_attempt_count"] == 2
     assert len(_chosen(policy)) == 2
     assert len(run_service.transitions) == 1
@@ -748,7 +634,7 @@ def test_planned_soft_override_replays_exact_scope_without_new_search() -> None:
 
 
 @POSTGRES
-def test_persisted_soft_override_exposes_exact_planned_replay_scope() -> None:
+def test_only_an_accepted_selection_is_offered_for_replay() -> None:
     migrate(TEST_DSN)
 
     def uow_factory() -> PostgresUnitOfWork:
@@ -772,7 +658,7 @@ def test_persisted_soft_override_exposes_exact_planned_replay_scope() -> None:
     rankings = [
         {
             "candidate_id": candidate_id,
-            "url_type": "topic_hub",
+            "url_type": "article",
             "decision": "selected",
             "selected_ordinal": 0,
             "search_response_id": response_id,
@@ -780,33 +666,26 @@ def test_persisted_soft_override_exposes_exact_planned_replay_scope() -> None:
             "coverage_item_ids": [coverage_item_id],
         }
     ]
-    decision = service.evaluate_pre_extraction(
-        run_id,
-        None,
-        rankings,
-        [candidate_id],
-        CandidateBudget(),
-        lifecycle_revision=0,
-    )
 
-    assert not decision.accepted
-    assert [item.limit_name for item in decision.result.soft_violations] == [
-        "max_generic_page_share"
-    ]
+    def check(max_candidates: int) -> Any:
+        return service.evaluate_pre_extraction(
+            run_id,
+            None,
+            rankings,
+            [candidate_id],
+            CandidateBudget(max_candidates=max_candidates),
+            lifecycle_revision=0,
+        )
+
+    rejected = check(0)
+    assert not rejected.accepted
     assert service.settled_selection(run_id, 0) is None
 
-    service.record_override(
-        run_id,
-        decision.check_id,
-        "max_generic_page_share",
-        reason="issue 339 exact planned replay regression",
-        author="test",
-    )
+    accepted = check(1)
     replay = service.settled_selection(run_id, 0)
-
     assert replay is not None
-    assert replay["check_id"] == decision.check_id
-    assert replay["content_sha256"] == decision.content_sha256
+    assert replay["check_id"] == accepted.check_id
+    assert replay["content_sha256"] == accepted.content_sha256
     assert replay["scope"] == pre_extraction_scope(rankings, [candidate_id])
 
 
@@ -842,11 +721,11 @@ def test_candidate_policy_reuses_persisted_run_budget_after_runtime_change() -> 
     )
     assert persisted.max_exploratory_extraction_attempts == 10
 
-    admitted = check_corpus_budget((), 0, 0, 0, 10, {}, budget=persisted)
-    rejected = check_corpus_budget((), 0, 0, 0, 11, {}, budget=persisted)
+    admitted = check_corpus_budget(0, 10, budget=persisted)
+    rejected = check_corpus_budget(0, 11, budget=persisted)
     assert admitted.accepted
     assert not rejected.accepted
-    assert [item.limit_name for item in rejected.hard_violations] == [
+    assert [item.limit_name for item in rejected.violations] == [
         "max_exploratory_extraction_attempts"
     ]
 

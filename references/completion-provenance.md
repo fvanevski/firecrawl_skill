@@ -44,15 +44,13 @@ Migration `0044_terminal_provenance_guard` installs one database-level writer gu
 
 Before a row mutation on any guarded table can be accepted, its trigger locks the owning `research_runs` row with `FOR KEY SHARE` and checks the current run state. Terminalization independently locks that same run row with `FOR UPDATE` before final provenance revalidation. Those lock modes conflict, so a provenance write and terminalization cannot both commit across the same run boundary unnoticed.
 
-If a writer establishes the run-side lock and commits first, terminalization waits and then revalidates the writer's committed provenance. If terminalization commits first, a waiting writer resumes, observes the terminal state, and is rejected. For `UPDATE` or `DELETE`, PostgreSQL may already hold a target-row lock before the row-level trigger requests the run lock; if opposite lock acquisition produces a deadlock, PostgreSQL aborts one transaction rather than allowing both mutations to commit. In every ordering, the invariant is fail-closed: terminal provenance cannot change successfully without an explicit reopen.
+If a writer establishes the run-side lock and commits first, terminalization waits and then revalidates the writer's committed provenance. If terminalization commits first, a waiting writer resumes, observes the terminal state, and is rejected. For `UPDATE` or `DELETE`, PostgreSQL may already hold a target-row lock before the row-level trigger requests the run lock; if opposite lock acquisition produces a deadlock, PostgreSQL aborts one transaction rather than allowing both mutations to commit. In every ordering, the invariant is fail-closed: terminal provenance cannot change successfully at all.
 
 This database guard is deliberate defense in depth. It protects service methods, raw SQL, future repository paths, and concurrent callers rather than relying on each Python writer to remember a state check.
 
-## Reopen semantics
+## Ended runs stay ended
 
-`completed`, `partial`, `failed`, and `cancelled` runs have immutable completion-critical provenance. The only supported way to revise that provenance is the explicit lifecycle reopen command.
-
-The reopen transaction moves `research_runs.state` back to `created` before invalidating prior semantic artifacts. Because the run is nonterminal at that point, the terminal-provenance trigger permits the invalidation and subsequent new evidence writes. Reopen also clears the run's completion hashes under the existing lifecycle semantics. A new completion therefore requires a fresh authoritative provenance chain.
+`completed`, `partial`, `failed`, and `cancelled` runs have immutable completion-critical provenance, and no command puts them back to work. To look again, ask the question in a new run, which can use the pages already stored. (`frun reopen` did exist. It could end a good run as `failed`, and was removed.)
 
 Existing terminal rows are not rewritten or retroactively upgraded.
 
@@ -95,7 +93,6 @@ The production-seam tests cover:
 - factory wiring to `GuardedResearchRunService`;
 - migration installation on every guarded provenance table;
 - post-terminal rejection of EvidencePacket, claim insert/update/delete, evidence-link insert/delete, semantic-call insert/update, semantic-artifact, and membership mutations;
-- explicit reopen restoring legal provenance writes;
 - a new EvidencePacket writer blocked behind terminalization that resumes and rejects after terminal commit;
 - an `UPDATE research_claims` writer blocked behind the fully locked terminal provenance snapshot that resumes and rejects after terminal commit;
 - a writer that commits first and forces final terminal revalidation to fail;
@@ -110,4 +107,4 @@ The production-seam tests cover:
 
 For a completed run, inspect the `completed` `research_run_transitions.validation_result->'completion'->'completion_provenance'` object together with `research_runs.source_manifest_sha256` and `answer_sha256`. The recorded IDs and hashes locate the exact PostgreSQL membership, EvidencePacket and coverage snapshot used for completion.
 
-If completion fails because provenance is stale or incomplete, do not edit terminal metadata or manufacture replacement hashes. Prepare the evidence again on a nonterminal run, or explicitly reopen a terminal run before producing new authoritative provenance, then retry completion.
+If completion fails because provenance is stale or incomplete, do not edit terminal metadata or manufacture replacement hashes. Prepare the evidence again on a nonterminal run, then retry completion. For a run that has ended, start a new one.

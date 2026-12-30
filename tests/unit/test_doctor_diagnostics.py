@@ -35,7 +35,7 @@ class _Cursor:
 
     def fetchall(self) -> list[tuple[Any, ...]]:
         if "from asset_snapshots" in self.query:
-            return list(self.blob_rows)
+            return [("asset_snapshots", *row) for row in self.blob_rows]
         if "from index_jobs" in self.query:
             return []
         raise AssertionError(f"unexpected fetchall query: {self.query}")

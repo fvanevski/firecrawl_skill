@@ -19,8 +19,8 @@ Every diagnostic report contains these seven top-level domains:
 | Domain | Meaning |
 |---|---|
 | `postgres_authority` | PostgreSQL connectivity and authoritative schema availability |
-| `referenced_blob_integrity` | Integrity of immutable blobs referenced by persisted PostgreSQL snapshots |
-| `unreferenced_blob_inventory` | Global blob files that are not referenced by persisted snapshots |
+| `referenced_blob_integrity` | Integrity of immutable blobs that PostgreSQL refers to: search responses, pages as received, and their text |
+| `unreferenced_blob_inventory` | Blob files that none of these records refers to |
 | `index_job_health` | PostgreSQL manifest/job reconciliation health |
 | `qdrant_projection` | Compatibility and coverage of the rebuildable Qdrant projection |
 | `worker_health` | Durable worker heartbeat, lease, dead-job, and stale-lease health |
@@ -33,7 +33,7 @@ Each domain has one `status` from:
 - `failure`: the domain was checked and a required condition failed;
 - `inconclusive`: the domain cannot be interpreted authoritatively because a prerequisite is absent or unavailable.
 
-A nonempty `unreferenced_blob_inventory` is a `warning`; it does **not** change an otherwise healthy `referenced_blob_integrity` result and does not by itself make doctor exit nonzero. Missing or corrupt referenced blobs remain a `failure`.
+A nonempty `unreferenced_blob_inventory` is a `warning`; it does **not** change an otherwise healthy `referenced_blob_integrity` result and does not by itself make doctor exit nonzero. A file is saved just before its record, so only a run that is working, or was killed at that moment, leaves one; continuing the run uses it again. Missing or corrupt referenced blobs remain a `failure`.
 
 ## Qdrant projection semantics
 

@@ -8,7 +8,43 @@ left on the legacy UoW after issues #255-#258.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
+from itertools import accumulate
 from typing import Any
+
+from .passage_ranking import distinct_words, score_passages, word_weight
+
+# Only the first words of a very long question are searched for.
+MAX_QUESTION_WORDS = 64
+# PostgreSQL hands over this many passages to be ranked in full.
+RANKED_PASSAGES = 200
+
+
+_JOINED = re.compile(r"\w+(?:[./]\w+)+")
+
+
+def _word_queries(question: str, words: Sequence[str]) -> dict[str, str]:
+    """Match each word, its simple plural, and the longer word it is part of.
+
+    PostgreSQL keeps ``node.js`` and ``3.15.3`` as one word each. A question's
+    ``3.15`` also has to find ``3.15.3``.
+    """
+    joined = _JOINED.findall(question.lower())
+    return {
+        word: " | ".join(
+            [
+                f"'{word}'",
+                *([f"'{word}s'"] if len(word) > 2 else []),
+                *(
+                    f"'{whole}':*"
+                    for whole in dict.fromkeys(joined)
+                    if word in distinct_words(whole)
+                ),
+            ]
+        )
+        for word in words
+    }
 
 
 class PostgresCorpusQueryRepository:
@@ -70,30 +106,81 @@ class PostgresCorpusQueryRepository:
             return overview
 
     def search_lexical(self, query: str, limit: int, filters: dict):
+        """Return the passages that best match a question, best first.
+
+        PostgreSQL picks the passages holding at least half of what the question
+        asks about, where a rare word counts for more than a common one. They are
+        then ranked like the passages of new pages.
+        """
+        words = distinct_words(query)[:MAX_QUESTION_WORDS]
+        if not words:
+            return []
+        matching = _word_queries(query, words)
         domain = filters.get("domain")
         source_type = filters.get("source_type")
         date_from = filters.get("date_from")
         date_to = filters.get("date_to")
+        retrieved_since = filters.get("retrieved_since")
         with self.__connection.cursor() as cur:
             cur.execute(
-                """SELECT c.id,d.title,s.registered_domain,d.published_at,
-                c.metadata->'heading_path',left(c.text,400),
-                ts_rank_cd(c.search_vector,websearch_to_tsquery('simple',%s)) score,
+                "SELECT (SELECT count(*) FROM chunks),"
+                + ",".join(
+                    "(SELECT count(*) FROM chunks "
+                    "WHERE search_vector @@ to_tsquery('simple',%s))"
+                    for _ in words
+                ),
+                [matching[word] for word in words],
+            )
+            total, *counts = cur.fetchone()
+            weights = {
+                word: word_weight(total, count) for word, count in zip(words, counts)
+            }
+            half = sum(weights.values()) / 2
+            found = sorted(
+                (word for word, count in zip(words, counts) if count),
+                key=lambda word: weights[word],
+            )
+            # The commonest words that together weigh less than half cannot make a
+            # passage qualify, so only the other words have to be searched for.
+            running = accumulate(weights[word] for word in found)
+            telling = [word for word, weight in zip(found, running) if weight >= half]
+            if not telling:
+                return []
+            matched = "+".join(
+                "(c.search_vector @@ to_tsquery('simple',%s))::int*%s::float8"
+                for _ in found
+            )
+            cur.execute(
+                f"""SELECT * FROM (
+                SELECT c.id,d.title,s.registered_domain,d.published_at,
+                c.metadata->'heading_path',c.text,{matched} AS matched,
                 a.id,s.id,s.canonical_url,a.retrieved_at
                 FROM chunks c JOIN documents d ON d.id=c.document_id
                 JOIN asset_snapshots a ON a.id=d.snapshot_id
                 JOIN sources s ON s.id=a.source_id
-                WHERE c.search_vector @@ websearch_to_tsquery('simple',%s)
+                WHERE c.search_vector @@ to_tsquery('simple',%s)
                 AND d.parser_version=%s AND d.normalization_version=%s
                 AND c.chunker_version=%s
                 AND (%s::text IS NULL OR s.registered_domain=%s::text)
                 AND (%s::text IS NULL OR s.source_type=%s::text)
                 AND (%s::timestamptz IS NULL OR d.published_at >= %s::timestamptz)
                 AND (%s::timestamptz IS NULL OR d.published_at <= %s::timestamptz)
-                ORDER BY score DESC LIMIT %s""",
+                AND (%s::timestamptz IS NULL OR a.retrieved_at >= %s::timestamptz
+                     -- An unchanged page keeps its first record when it is read again.
+                     OR EXISTS (SELECT 1 FROM research_run_assets again
+                        WHERE again.snapshot_id=a.id AND again.role='acquired'
+                        AND NULLIF(again.metadata->'temporal_provenance'
+                            ->>'retrieved_at','')::timestamptz >= %s::timestamptz))
+                ) AS found(candidate_id,title,domain,date,heading_path,text,matched,
+                snapshot_id,source_id,url,retrieved_at)
+                WHERE matched >= %s ORDER BY matched DESC,candidate_id LIMIT %s""",
                 (
-                    query,
-                    query,
+                    *(
+                        value
+                        for word in found
+                        for value in (matching[word], weights[word])
+                    ),
+                    "|".join(f"({matching[word]})" for word in telling),
                     self.__parser_version,
                     self.__normalization_version,
                     self.__chunker_version,
@@ -105,7 +192,11 @@ class PostgresCorpusQueryRepository:
                     date_from,
                     date_to,
                     date_to,
-                    limit,
+                    retrieved_since,
+                    retrieved_since,
+                    retrieved_since,
+                    half,
+                    max(limit, RANKED_PASSAGES),
                 ),
             )
             keys = (
@@ -121,7 +212,12 @@ class PostgresCorpusQueryRepository:
                 "url",
                 "retrieved_at",
             )
-            return [dict(zip(keys, row)) for row in cur.fetchall()]
+            rows = [dict(zip(keys, row)) for row in cur.fetchall()]
+        scores = score_passages(weights, [row["excerpt"] for row in rows])
+        for row, score in zip(rows, scores):
+            row["lexical_score"] = score
+            row["excerpt"] = row["excerpt"][:400]
+        return sorted(rows, key=lambda row: -row["lexical_score"])[:limit]
 
     def inspect_asset(self, candidate_id):
         with self.__connection.cursor() as cur:

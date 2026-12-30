@@ -1,7 +1,7 @@
 """Typed authority registry for persisted coverage gaps.
 
 A coverage gap is an extensible workflow concept.  Its event names, durable
-payload key, and public operator rationale live in one registry so new gap
+payload key, and the reason shown in the result live in one registry so new gap
 kinds cannot accidentally be routed through a temporal-only implementation.
 """
 
@@ -19,7 +19,7 @@ class CoverageGapAuthority:
     gap_event: str
     resolved_event: str
     payload_key: str
-    operator_reason: str
+    limitation: str
 
 
 COVERAGE_GAP_AUTHORITIES: dict[str, CoverageGapAuthority] = {
@@ -28,14 +28,14 @@ COVERAGE_GAP_AUTHORITIES: dict[str, CoverageGapAuthority] = {
         gap_event="evidence.temporal_coverage_gap",
         resolved_event="evidence.temporal_coverage_resolved",
         payload_key="temporal_coverage_gap",
-        operator_reason="authoritative temporal coverage remains unsatisfied",
+        limitation="no page was found with a date in the period the question sets",
     ),
     "exact_source_coverage_gap": CoverageGapAuthority(
         kind="exact_source_coverage_gap",
         gap_event="evidence.exact_source_coverage_gap",
         resolved_event="evidence.exact_source_coverage_resolved",
         payload_key="exact_source_coverage_gap",
-        operator_reason="exact canonical-source authority remains unsatisfied",
+        limitation="the exact page the question names could not be used",
     ),
 }
 

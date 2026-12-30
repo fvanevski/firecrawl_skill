@@ -423,7 +423,7 @@ def _blob_health(
     monkeypatch.setattr(
         research_store_cli,
         "_db",
-        lambda _config: _RowsConnection(rows),
+        lambda _config: _RowsConnection([("asset_snapshots", *row) for row in rows]),
     )
     return research_store_cli._blob_health(SimpleNamespace(blob_root=blob_root))
 
@@ -753,55 +753,67 @@ def test_orphans_do_not_fail_referenced_blob_integrity(
 
 
 def test_connectivity_failure_classifies_network_policy_denial() -> None:
-    from firecrawl_skill.research_store.cli import _classify_connectivity_failure
+    from firecrawl_skill.research_store.doctor_diagnostics import (
+        classify_connectivity_failure,
+    )
 
     exc = PermissionError("Operation not permitted")
-    result = _classify_connectivity_failure(exc)
+    result = classify_connectivity_failure(exc)
     assert result["status"] == "failure"
     assert result["reason_code"] == "network_policy_denial"
 
 
 def test_connectivity_failure_classifies_server_unavailable() -> None:
-    from firecrawl_skill.research_store.cli import _classify_connectivity_failure
+    from firecrawl_skill.research_store.doctor_diagnostics import (
+        classify_connectivity_failure,
+    )
 
     exc = ConnectionRefusedError("Connection refused")
-    result = _classify_connectivity_failure(exc)
+    result = classify_connectivity_failure(exc)
     assert result["status"] == "failure"
     assert result["reason_code"] == "server_unavailable"
 
 
 def test_connectivity_failure_classifies_credential_failure() -> None:
-    from firecrawl_skill.research_store.cli import _classify_connectivity_failure
+    from firecrawl_skill.research_store.doctor_diagnostics import (
+        classify_connectivity_failure,
+    )
 
     exc = RuntimeError("authentication failed: invalid password")
-    result = _classify_connectivity_failure(exc)
+    result = classify_connectivity_failure(exc)
     assert result["status"] == "failure"
     assert result["reason_code"] == "credential_failure"
 
 
 def test_connectivity_failure_classifies_network_namespace_denial() -> None:
-    from firecrawl_skill.research_store.cli import _classify_connectivity_failure
+    from firecrawl_skill.research_store.doctor_diagnostics import (
+        classify_connectivity_failure,
+    )
 
     exc = OSError("No route to host")
-    result = _classify_connectivity_failure(exc)
+    result = classify_connectivity_failure(exc)
     assert result["status"] == "failure"
     assert result["reason_code"] == "network_namespace_denial"
 
 
 def test_connectivity_failure_classifies_database_rejection() -> None:
-    from firecrawl_skill.research_store.cli import _classify_connectivity_failure
+    from firecrawl_skill.research_store.doctor_diagnostics import (
+        classify_connectivity_failure,
+    )
 
     exc = RuntimeError("database connection failed: psycopg error")
-    result = _classify_connectivity_failure(exc)
+    result = classify_connectivity_failure(exc)
     assert result["status"] == "failure"
     assert result["reason_code"] == "database_rejection"
 
 
 def test_connectivity_failure_classifies_query_runtime_failure() -> None:
-    from firecrawl_skill.research_store.cli import _classify_connectivity_failure
+    from firecrawl_skill.research_store.doctor_diagnostics import (
+        classify_connectivity_failure,
+    )
 
     exc = RuntimeError("unexpected query runtime error")
-    result = _classify_connectivity_failure(exc)
+    result = classify_connectivity_failure(exc)
     assert result["status"] == "failure"
     assert result["reason_code"] == "query_runtime_failure"
 
@@ -829,13 +841,15 @@ def test_orphan_inventory_is_separate_domain_from_integrity(
 
 
 def test_sandbox_denial_not_reported_as_database_failure() -> None:
-    from firecrawl_skill.research_store.cli import _classify_connectivity_failure
+    from firecrawl_skill.research_store.doctor_diagnostics import (
+        classify_connectivity_failure,
+    )
 
     sandbox_exc = PermissionError("Operation not permitted")
     db_exc = RuntimeError("database connection failed: psycopg error")
 
-    sandbox_result = _classify_connectivity_failure(sandbox_exc)
-    db_result = _classify_connectivity_failure(db_exc)
+    sandbox_result = classify_connectivity_failure(sandbox_exc)
+    db_result = classify_connectivity_failure(db_exc)
 
     assert sandbox_result["reason_code"] == "network_policy_denial"
     assert db_result["reason_code"] == "database_rejection"

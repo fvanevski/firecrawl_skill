@@ -24,6 +24,9 @@ LOCAL_QUERY_PLANNER_PROMPT_VERSION = "search-query-proposal-v1"
 class UnusableModelAnswer(RuntimeError):
     """The model answered, but not with something the code can accept."""
 
+    def __str__(self) -> str:
+        return f"the model gave an unusable answer: {super().__str__()}"
+
 
 def _redact_schema(value: Any) -> Any:
     """Preserve schema property names while sanitizing embedded examples/defaults."""

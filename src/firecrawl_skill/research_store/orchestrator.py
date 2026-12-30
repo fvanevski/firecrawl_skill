@@ -36,7 +36,7 @@ from firecrawl_skill.research_store.acquisition.ports import AcquisitionExecutor
 
 from .assessment.coverage import CoverageService
 from .asset_promotion_service import AssetPromotionError, AssetPromotionService
-from .candidate_budget_outcomes import CandidateBudgetAdmissionBoundaryError
+from .candidate_budget_outcomes import CandidateBudgetHardRejected
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
 from .evidence_lock import lock_evidence
@@ -353,8 +353,8 @@ class IndexingStage:
                 actor_type="orchestrator",
                 actor_identifier="IndexingStage",
             )
-        except CandidateBudgetAdmissionBoundaryError:
-            # The resume layer turns this into a question for the operator.
+        except CandidateBudgetHardRejected:
+            # The resume layer ends the run with this reason.
             raise
         except AssetPromotionError as exc:
             return StageResult.failed("indexing", f"evidence lock failed: {exc}")
@@ -433,7 +433,8 @@ class EvidencePreparationStage:
         )
         from .research_controller_contract import ControllerBlockedError
         from .retained_review_service import with_retained_assets
-        from .semantic_service import SemanticCallService
+        from .run_pauses import UNUSABLE_ANSWER, may_pause
+        from .semantic_service import SemanticCallService, UnusableModelAnswer
 
         service = EvidencePreparationService(
             corpus_service=self.corpus_service,
@@ -481,6 +482,22 @@ class EvidencePreparationStage:
                 ),
                 coverage_items=context.get("coverage_items", []),
             )
+        except UnusableModelAnswer as exc:
+            if may_pause(
+                self.run_service.uow_factory, run_id, UNUSABLE_ANSWER, str(exc)
+            ):
+                raise
+            self.run_service.partial(
+                run_id,
+                expected_revision=run_revision,
+                idempotency_key=f"stage:evidence_preparation:partial:{run_id}",
+                actor_type="orchestrator",
+                actor_identifier="EvidencePreparationStage",
+                reason="the model gave no usable answer about the evidence",
+                outcome="partial",
+                error=str(exc),
+            )
+            return StageResult.terminal("evidence_preparation", str(exc))
         except (
             ControllerBlockedError,
             EvidencePreparationError,

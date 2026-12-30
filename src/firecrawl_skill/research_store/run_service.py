@@ -73,7 +73,6 @@ class RunStatus:
     external_id: str | None
     state: str
     lifecycle_revision: int
-    reopened_from_revision: int | None
     execution_mode: str
     objective: str
     declared_outcome: str | None
@@ -87,7 +86,6 @@ class RunStatus:
             external_id=value.get("external_id"),
             state=value["state"],
             lifecycle_revision=value["lifecycle_revision"],
-            reopened_from_revision=value.get("reopened_from_revision"),
             execution_mode=value["execution_mode"],
             objective=value["objective"],
             declared_outcome=value.get("declared_outcome"),
@@ -101,7 +99,6 @@ class RunStatus:
             "external_id": self.external_id,
             "state": self.state,
             "lifecycle_revision": self.lifecycle_revision,
-            "reopened_from_revision": self.reopened_from_revision,
             "execution_mode": self.execution_mode,
             "objective": self.objective,
             "declared_outcome": self.declared_outcome,
@@ -476,31 +473,6 @@ class ResearchRunService:
             permitted_prior_states=RUN_STATES - TERMINAL_STATES,
         )
 
-    def reopen(
-        self,
-        run_id: UUID,
-        *,
-        expected_revision: int,
-        idempotency_key: str,
-        actor_type: str,
-        actor_identifier: str | None = None,
-        reason: str,
-    ) -> TransitionResult:
-        if not reason.strip():
-            raise ValueError("reopen reason is required")
-        return self._apply(
-            run_id,
-            "created",
-            expected_revision=expected_revision,
-            idempotency_key=idempotency_key,
-            actor_type=actor_type,
-            actor_identifier=actor_identifier,
-            triggering_event="run.reopened",
-            reason=reason,
-            permitted_prior_states=TERMINAL_STATES,
-            reopen=True,
-        )
-
     def _apply(
         self,
         run_id: UUID,
@@ -517,7 +489,6 @@ class ResearchRunService:
         outcome: str | None = None,
         error: str | None = None,
         completion: dict[str, Any] | None = None,
-        reopen: bool = False,
     ) -> TransitionResult:
         if expected_revision < 0:
             raise ValueError("expected revision must be non-negative")
@@ -540,7 +511,6 @@ class ResearchRunService:
                     outcome=outcome,
                     error=error,
                     completion=completion or {},
-                    reopen=reopen,
                 )
             except ValueError as exc:
                 if str(exc).startswith("stale research run revision"):

@@ -16,6 +16,13 @@ from .acquisition.candidate_ranking import CandidateBudget
 from .budget_policy import ResourceCaps
 
 CANDIDATE_BUDGET_KEY = "candidate_budget"
+# Runs planned before these limits were dropped still have them stored.
+_RETIRED_LIMITS = {
+    "max_bytes",
+    "max_chunks",
+    "max_generic_page_share",
+    "max_per_asset_contribution_chunks",
+}
 PLANNED_EXTRACTION_AUTHORITY_KEY = "planned_acquisition_extraction_authority"
 PLANNED_EXTRACTION_AUTHORITY_SCHEMA = "planned-acquisition-extraction-authority-v1"
 
@@ -36,7 +43,7 @@ def load_persisted_candidate_budget(snapshot: Mapping[str, Any]) -> CandidateBud
     expected = {item.name for item in fields(CandidateBudget)}
     present = set(raw_budget)
     missing = sorted(expected - present)
-    unknown = sorted(present - expected)
+    unknown = sorted(present - expected - _RETIRED_LIMITS)
     if missing or unknown:
         raise ValueError(
             f"invalid persisted candidate budget; missing={missing}, unknown={unknown}"

@@ -111,9 +111,8 @@ projects already persisted PostgreSQL acquisition authority.
 
 Before `seal-acquisition` advances `acquiring -> extracting -> indexing`, it
 persists and revalidates the completion-admission preview against the exact
-retained set while holding the authoritative run lock. Hard-limit violations
-are never overrideable. Any soft override is bound to the exact persisted
-preview and predecessor revision.
+retained set while holding the authoritative run lock. A set of pages over a
+limit is not sealed: reject pages and try again.
 
 `seal-acquisition` then promotes admitted assets through evidence eligibility,
 locks exact PostgreSQL completion membership, and moves the run to
@@ -146,7 +145,8 @@ claims, or reuses the claims it already has, and then closes the run:
 | Every question is answered | completes | ends as partial |
 | Some or no questions are answered | refused; names the partial command | ends as partial, with the claims found |
 | The evidence cannot be prepared, for example because no page meets a date limit | refused; names the partial command | ends as partial, without claims |
-| A service such as the model cannot be used (exit 75), the model's answer is unusable, or another process works on the run | refused; run the same command again later | the same |
+| A service such as the model cannot be used (exit 75), or another process works on the run | refused; run the same command again later | the same |
+| The model's answer is unusable | refused; run the same command again later | the same twice, then ends as partial, without claims |
 
 A refused or interrupted `frun finish` leaves the run as it was, except that finished
 model work is kept, so repeating the command continues it. `--status failed` closes the
@@ -156,13 +156,18 @@ outcome.
 ## Curated EvidencePacket preparation
 
 Every passage of the retained pages is ranked against the research questions, and
-the best ones (at most 50 passages or 16,000 tokens, with a place for each page
-where space allows) are offered to the model. For each question the model either
-cites the one passage that answers it or reports that none does. A question counts
-as satisfied only when it was answered and the separate binding check agrees that
-the cited passage supports the answer. Otherwise it stays `acquired`, its
-`remaining_gap` says what is missing, and it is listed in the packet's
-`unresolved_items`.
+the best ones (at most 50 passages or 16,000 tokens) are offered to the model: the
+four best, then the best of each page, then the rest, so that one long page cannot
+hide what the others say. `fresearch` shares out the places in the same way when it
+picks up to 40 saved passages from earlier runs. For each question the model either
+answers and cites up to four passages, each of which must state part of the answer, or
+reports that no passage answers it. A separate check then judges every cited passage
+on its own. Passages that supported an answer keep their place in the next round (at
+most eight). A question counts as satisfied only when it was answered and that check
+agrees with the answer; only passages that support it count as its sources. If the
+check skips a cited passage, its reply is unusable and is asked for again. Otherwise
+the question stays `acquired`, its `remaining_gap` says what is missing, and it is
+listed in the packet's `unresolved_items`.
 
 `CuratedEvidenceService` uses the same `EvidencePreparationService` as `fresearch`. Its inputs are derived solely from
 current PostgreSQL authority:
@@ -231,11 +236,17 @@ current evaluation clock**. A date-only end bound includes the entire named day,
 but a declared end in the future does not authorize future-dated provider
 metadata. Numeric `max_age_days` freshness is similarly a closed observed-time
 interval: qualifying publication or explicit update authority must satisfy
-`reference - max_age <= timestamp <= reference`. Future publication and future
+`reference - max_age <= timestamp <= reference`, where the first day counts whole. Future publication and future
 update/modification timestamps are therefore `UNSATISFIED`, not fresh. Retrieval
 time cannot satisfy either rule. An old publication with a recent, non-future
 update can satisfy a max-age freshness obligation while still failing a recent
 publication-window obligation.
+
+Only a limit on the sources, such as "published in 2024" or "updated within 90
+days", restricts which pages count. An event ("the 2022 final") or an "as of" date
+is part of the question: a page of any date can answer it, and the answer is judged
+by what the page says. For "current" and "latest", the controller sets the date to
+the day of the run. The model that reads the question is told today's date.
 
 ## Background evidence versus temporal satisfaction
 

@@ -85,6 +85,9 @@ authority**. The invariants that bound acquisition are:
   a provider projection may be a coarser non-narrowing superset (`qdr:5d` may
   project to `qdr:w`) or may be left unbounded when no safe provider bound
   exists. Neither case weakens local evidence qualification.
+  A self-hosted Firecrawl that searches with SearXNG drops this window unless it
+  is patched to pass it on as `time_range`, and some search engines ignore it
+  even then. So never read "searched with `tbs`" as "the results are recent".
 - **Candidate admission is response-scoped and immutable.** First execution
   evaluates temporal authority against the exact persisted
   `search_response.responded_at` and persists one
@@ -97,6 +100,14 @@ authority**. The invariants that bound acquisition are:
   updated` markers, and HTTP `Last-Modified` are retained as update/modification
   signals, never publication signals. `Last-Modified` remains identified as an
   HTTP-header signal rather than being upgraded to stronger page metadata.
+- **A date written on the page counts when it has a label.** If a page gives no
+  date in a stricter form, a line that starts with `Published`, `Released`,
+  `Release date`, `Updated`, `Last updated`, `Last modified` or `Date modified`
+  and a full date is read (source `page_text_label`). Two different dates under
+  the same kind of label leave the page undated, and so does a date inside a
+  sentence. `Released` and `Release date` count only outside tables and within
+  the first ten lines of text; elsewhere they describe a product, not the page.
+  A labelled date gives way to any other date for the page.
 - **Cross-source disagreement fails closed by instant, not text.** Candidate,
   request, and document publication/update observations are reconciled without
   precedence guessing. Equivalent aware timestamp strings with different UTC

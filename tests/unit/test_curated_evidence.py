@@ -163,7 +163,7 @@ def test_database_research_spec_identity_is_used_not_domain_id() -> None:
 def test_validating_state_refuses_stale_evidence_rebuild(monkeypatch) -> None:
     service, status, evidence = _service(state="validating")
     _with_packet(monkeypatch, service, None)
-    with pytest.raises(CuratedEvidenceError, match="reopen"):
+    with pytest.raises(CuratedEvidenceError, match="no longer matches"):
         service.prepare(status.id)
     assert evidence.calls == 0
 

@@ -52,17 +52,25 @@ nothing is recorded as a finding, no attempt limit is used up, and `continue` go
 from the same place. If PostgreSQL was down before the run was created, `run_id` is null.
 
 - **Searches.** The run stops if no search of a round works because Firecrawl cannot be
-  reached, gives a gateway error or does not answer in time, or refuses us (401, 402, 429), or if every search of the
-  first round fails. If only some fail, or a later search is rejected by a working
-  Firecrawl, the run goes on and the result lists them under `limitations`.
+  reached, gives a gateway error or does not answer in time, or refuses us (401, 402,
+  429). It also stops, at most twice, if Firecrawl rejects every search of the first
+  round. If only some fail, or a later search is rejected by a working Firecrawl, the run
+  goes on and the result lists them under `limitations`.
 - **Pages.** One unreadable page is not an outage. The run stops if Firecrawl cannot be
-  reached. If Firecrawl answers with a gateway error (502, 503, 504) or drops the
-  connection, the page itself may be the cause: the same page can stop the run twice, and
-  after that it counts as unreadable.
-- **The model.** A refused request (HTTP 400, 413 or 422) or an invalid answer is not an
-  outage. No reply after three tries is.
+  reached. No reply in time, a gateway error (502, 503, 504) or a dropped connection may
+  also be the page's own fault. That stops the run, at most twice, only if it happens to
+  every page of the round. After that the pages count as unreadable. If something is
+  still missing at the end, the result names the pages that could not be read.
+- **The model.** No reply after three tries is an outage. A refused request (HTTP 400, 413
+  or 422) or an unusable answer is not. An unusable answer about the evidence returns
+  `blocked` with exit code 1, and `continue` asks again. After two such stops the run goes
+  on without it: it searches the web if it was reading stored pages, and otherwise ends as
+  `partial` and says why.
 - **Qdrant, the embedding service and Valkey** are not needed for an answer
   (`evidence-lock.md`).
+
+The limits of two are in `run_pauses.py`. A service that cannot be reached at all has no
+limit.
 
 The signal is a `BaseException`, so that no broad `except Exception` can turn an outage
 into a result. It is raised only in `fresearch` and in the curated `frun` commands, which
@@ -99,18 +107,20 @@ When the directive is `operator_action_required`, inspect the returned public ac
 scripts/fresearch action oa_<uuid>
 ```
 
-Resolve only the human decision represented by that action. Examples:
+Only a run started with `--curated` asks for one: a person chooses the pages it may use.
 
 ```bash
-scripts/fresearch approve oa_<uuid> --reason "approved bounded soft exception" --authorized-by "operator"
-scripts/fresearch resolve oa_<uuid> --accept-proposed-intent --reason "accept the exact proposed semantic interpretation" --authorized-by "operator"
 scripts/fresearch curate oa_<uuid> --retain <subject-uuid> --reject-rest --reason "curated evidence" --authorized-by "operator"
-scripts/fresearch fork oa_<uuid> "Revised research objective" --reason "material scope change" --authorized-by "operator"
 ```
 
-A `semantic_resolution_required` action is emitted only when the semantic artifact is otherwise representable but still marks ambiguity. Its public payload describes the exact proposed interpretation and bounded ambiguity diagnostics. `resolve --accept-proposed-intent` is a human authorization of that exact persisted proposal; controller code deterministically materializes the resulting ResearchSpec and resumes the same `fr_` run. There is no raw ResearchSpec submission path. Unsupported/unrepresentable intent remains fail-closed. If the human wants a materially different objective or scope, use `fork` so the existing durable child-run lineage boundary applies.
+Then continue the run. Nothing else waits for a person:
 
-Then continue the public run returned by the controller. Hard budget violations are not approvable. Material scope change creates a child run; there is no canonical in-place mutation of the parent ResearchSpec meaning.
+- **Unclear wording.** The model takes the most likely meaning. What it assumed is listed under `objective_authority` in the handoff.
+- **Dates.** The model copies the period from the question and the program works out the dates from today's date. Dates in a question are one of: published in a period, published or updated in a period, an event in a period, or the state on a day. Only the first two limit which pages count. A question cannot ask for a publication period and a separate update period at once; use two questions.
+- **No page with a date in the period, or a named page that cannot be used.** The run ends `partial` after its last round, and the handoff's `limitations` give the reason.
+- **Limits on pages considered and pages read.** Going over one fails; there is no exception to approve.
+
+To change an objective, start a new run. A question that an older version left waiting is closed as `superseded` by the next `continue`, and the run goes on.
 
 ## Continuing after an interruption
 

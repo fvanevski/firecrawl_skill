@@ -1,15 +1,16 @@
-"""Order a run's passages by how well they match its research questions."""
+"""Order passages, saved or new, by how well they match research questions."""
 
 from __future__ import annotations
 
 import math
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Hashable, Mapping, Sequence
 
 _WORD = re.compile(r"\w+")
 _K1 = 1.2
 _B = 0.75
+BEST_FIRST = 4
 
 
 def _terms(text: str) -> list[str]:
@@ -18,6 +19,41 @@ def _terms(text: str) -> list[str]:
     return [
         word[:-1] if len(word) > 3 and word[-1] == "s" and word[-2] != "s" else word
         for word in _WORD.findall(text.lower())
+    ]
+
+
+def distinct_words(text: str) -> list[str]:
+    """Return each word of a question once, as passages are matched against it."""
+
+    return list(dict.fromkeys(_terms(text)))
+
+
+def word_weight(passages: int, containing: int) -> float:
+    """Return how much a word says about a passage: rare words say the most."""
+
+    return math.log(1 + (passages - containing + 0.5) / (containing + 0.5))
+
+
+def score_passages(weights: Mapping[str, float], texts: Sequence[str]) -> list[float]:
+    """Score each text with BM25 for the weighted words."""
+
+    return _score(weights, [Counter(_terms(text)) for text in texts])
+
+
+def _score(
+    weights: Mapping[str, float], documents: Sequence[Counter[str]]
+) -> list[float]:
+    lengths = [document.total() for document in documents]
+    average_length = (sum(lengths) / len(lengths) if lengths else 0) or 1
+    return [
+        sum(
+            weight
+            * document[term]
+            * (_K1 + 1)
+            / (document[term] + _K1 * (1 - _B + _B * length / average_length))
+            for term, weight in weights.items()
+        )
+        for document, length in zip(documents, lengths)
     ]
 
 
@@ -31,29 +67,16 @@ def rank_passages(questions: Sequence[str], texts: Sequence[str]) -> list[int]:
     """
 
     documents = [Counter(_terms(text)) for text in texts]
-    lengths = [document.total() for document in documents]
-    average_length = (sum(lengths) / len(lengths) if lengths else 0) or 1
     frequency = Counter(term for document in documents for term in document)
 
     rankings: list[list[int]] = []
     for question in questions:
         weights = {
-            term: math.log(
-                1 + (len(texts) - frequency[term] + 0.5) / (frequency[term] + 0.5)
-            )
-            for term in set(_terms(question))
+            term: word_weight(len(texts), frequency[term])
+            for term in distinct_words(question)
             if term in frequency
         }
-        scores = [
-            sum(
-                weight
-                * document[term]
-                * (_K1 + 1)
-                / (document[term] + _K1 * (1 - _B + _B * length / average_length))
-                for term, weight in weights.items()
-            )
-            for document, length in zip(documents, lengths)
-        ]
+        scores = _score(weights, documents)
         matching = [index for index, score in enumerate(scores) if score > 0]
         rankings.append(sorted(matching, key=lambda index: -scores[index]))
 
@@ -65,3 +88,20 @@ def rank_passages(questions: Sequence[str], texts: Sequence[str]) -> list[int]:
     for index in range(len(texts)):
         ordered.setdefault(index)
     return list(ordered)
+
+
+def share_between_pages[Passage](
+    ranked: Sequence[tuple[Passage, Hashable]],
+) -> list[Passage]:
+    """Reorder ``(passage, page)`` pairs, best first, so that every page is heard.
+
+    The few best passages come first, then the best of each page, then the rest.
+    Otherwise one long page can use up every place and hide what the others say.
+    """
+    best_of_page: dict[Hashable, Passage] = {}
+    for passage, page in ranked:
+        best_of_page.setdefault(page, passage)
+    passages = [passage for passage, _ in ranked]
+    return list(
+        dict.fromkeys([*passages[:BEST_FIRST], *best_of_page.values(), *passages])
+    )

@@ -271,6 +271,23 @@ class PostgresEvidencePacketRepository:
             )
             return cur.fetchone()[0]
 
+    def get_checked_packet(self, run_id: UUID):
+        """Return the newest packet whose claims were all checked, else the newest.
+
+        A search round that ended before its claims were checked must not hide
+        what an earlier round found.
+        """
+        with self.__connection.cursor() as cur:
+            cur.execute(
+                """SELECT packet_revision FROM evidence_packets WHERE run_id=%s
+                    ORDER BY payload @? '$.claims[*]
+                                 ? (@.semantic_status == "unassessed")',
+                             packet_revision DESC LIMIT 1""",
+                (run_id,),
+            )
+            row = cur.fetchone()
+        return self.get_evidence_packet(run_id, row[0]) if row else None
+
     def get_evidence_packet(self, run_id: UUID, packet_revision: int | None = None):
         with self.__connection.cursor() as cur:
             if packet_revision is not None:

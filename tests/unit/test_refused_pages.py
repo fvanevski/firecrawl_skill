@@ -1,0 +1,279 @@
+"""Pages that refuse Firecrawl and are read through another browser service."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
+    BoundedFirecrawlSearchAdapter,
+)
+from firecrawl_skill.research_store.provider_preflight import extract_markdown
+
+PAGE = "https://www.example.test/docs/page"
+LONG = "<p>" + "One more sentence of a real page. " * 60 + "</p>"
+REFUSED = "print(json.dumps({'markdown': 'No', 'metadata': {'statusCode': 403}}))"
+
+
+class Service:
+    def __init__(self) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.status = 200
+        self.wait = 0.0
+        self.raw: bytes | None = None
+        self.reply: Any = _solved(
+            "<head><title>T</title></head><p>The text.</p>" + LONG
+        )
+
+
+def _solved(html: str, status: int = 200, url: str = PAGE) -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "solution": {"status": status, "url": url, "response": html},
+    }
+
+
+@pytest.fixture
+def service(monkeypatch: pytest.MonkeyPatch) -> Iterator[Service]:
+    state = Service()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            size = int(self.headers["Content-Length"])
+            state.asked.append(json.loads(self.rfile.read(size)))
+            time.sleep(state.wait)
+            if state.raw is not None:
+                self.wfile.write(state.raw)
+                return
+            data = json.dumps(state.reply).encode()
+            self.send_response(state.status)
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("PAGE_FALLBACK_URL", f"http://127.0.0.1:{server.server_port}/v1")
+    monkeypatch.delenv("PAGE_FALLBACK_EXCLUDE", raising=False)
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def firecrawl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A Firecrawl that answers a page read with ``body`` and can convert HTML."""
+
+    def install(body: str) -> None:
+        command = tmp_path / "firecrawl"
+        command.write_text(
+            "#!/usr/bin/env python3\nimport json, sys\n"
+            "if sys.argv[1] == 'parse':\n"
+            "    html = open(sys.argv[2]).read()\n"
+            "    title = html.partition('<title>')[2].partition('</title>')[0]\n"
+            "    print(json.dumps({'markdown': html, 'rawHtml': html, 'metadata':"
+            " {'title': title, 'url': 'https://parser.test/x', 'statusCode': 200}}))\n"
+            f"else:\n    {body}\n"
+        )
+        command.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+    return install
+
+
+def _read(url: str = PAGE) -> tuple[dict[str, Any], dict[str, Any], str]:
+    result = BoundedFirecrawlSearchAdapter().scrape_url(
+        url, include_temporal_sidecar=True
+    )
+    metadata = dict(result.transport_metadata)
+    data = json.loads(result.raw_payload)
+    return metadata, metadata["preflight"], extract_markdown(data) or ""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        REFUSED,
+        "print(json.dumps({'markdown': 'Just a moment', 'metadata': {}}))",
+        "sys.exit('Error: All scraping engines failed to retrieve content')",
+    ],
+    ids=["403", "challenge", "no engine worked"],
+)
+def test_a_refused_page_is_read_by_the_other_service(
+    service: Service, firecrawl: Any, body: str
+) -> None:
+    firecrawl(body)
+    metadata, outcome, text = _read()
+    assert outcome["classification"] == "suitable"
+    assert metadata["read_by"] == "page_fallback"
+    assert "The text." in text
+    (asked,) = service.asked
+    assert (asked["cmd"], asked["url"]) == ("request.get", PAGE)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "print(json.dumps({'markdown': 'Text', 'metadata': {'statusCode': 200}}))",
+        "print(json.dumps({'markdown': 'No', 'metadata': {'statusCode': 404}}))",
+        "sys.exit('Error: Request failed with status code 502')",
+        "sys.exit('Error: connect ECONNREFUSED 127.0.0.1:3002')",
+    ],
+    ids=["readable", "missing", "no reply", "Firecrawl down"],
+)
+def test_other_pages_are_not_sent_there(
+    service: Service, firecrawl: Any, body: str
+) -> None:
+    firecrawl(body)
+    metadata, _, _ = _read()
+    assert service.asked == []
+    assert "read_by" not in metadata
+
+
+def test_the_page_keeps_its_own_address(service: Service, firecrawl: Any) -> None:
+    firecrawl(REFUSED)
+    service.reply = _solved(
+        "<HEAD lang='en'></HEAD>" + LONG, url="https://example.test/new"
+    )
+    result = BoundedFirecrawlSearchAdapter().scrape_url(PAGE)
+    (page,) = json.loads(result.raw_payload)["data"]["web"]
+    assert page["url"] == page["metadata"]["url"] == "https://example.test/new"
+    assert page["metadata"]["sourceURL"] == PAGE
+    # Without this, links on the page would point at the converter.
+    assert (
+        "<HEAD lang='en'><base href=\"https://example.test/new\">" in page["markdown"]
+    )
+
+
+def test_a_base_address_set_by_the_page_is_kept(
+    service: Service, firecrawl: Any
+) -> None:
+    firecrawl(REFUSED)
+    service.reply = _solved("<head><base href='/other/'></head>" + LONG)
+    _, _, text = _read()
+    assert '<base href="https://www.example.test/other/">' in text
+
+
+@pytest.mark.parametrize(
+    ("reply", "status"),
+    [
+        (_solved("<title>Client Challenge</title>"), 200),
+        (_solved("Verify you are human"), 200),
+        (_solved(LONG, status=403), 200),
+        (_solved("", status=200), 200),
+        (_solved(LONG, url="file:///etc/passwd"), 200),
+        (_solved("<h1>Page Unavailable</h1>Call our support team."), 200),
+        (_solved("<script src='resource://pdf.js/build/pdf.mjs'>" + LONG), 200),
+        ({"detail": "Timed out while solving the challenge"}, 408),
+        ({"status": "error", "message": "no"}, 200),
+        (["odd"], 200),
+        ({"status": "ok", "solution": "odd"}, 200),
+        ({"status": "ok", "solution": {"status": "x", "url": 5, "response": 7}}, 200),
+    ],
+)
+def test_what_is_not_the_page_is_refused(
+    service: Service, firecrawl: Any, reply: Any, status: int
+) -> None:
+    firecrawl(REFUSED)
+    service.reply, service.status = reply, status
+    metadata, outcome, text = _read()
+    assert outcome["classification"] == "http_error"
+    assert outcome["http_status"] == 403
+    assert outcome["reason"].startswith("HTTP status 403 is not extraction-suitable")
+    assert "other service" in outcome["reason"]
+    assert "read_by" not in metadata
+    assert text == "No"
+    assert len(service.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"this is not HTTP\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\n{",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 90\r\n\r\n{",
+        b"",
+    ],
+)
+def test_a_broken_reply_leaves_the_page_unread(
+    service: Service, firecrawl: Any, raw: bytes
+) -> None:
+    firecrawl(REFUSED)
+    service.raw = raw
+    metadata, outcome, _ = _read()
+    assert outcome["http_status"] == 403
+    assert "other service" in outcome["reason"]
+    assert "read_by" not in metadata
+
+
+def test_it_stops_at_its_time_limit(
+    service: Service, firecrawl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firecrawl(REFUSED)
+    monkeypatch.setenv("PAGE_FALLBACK_TIMEOUT_SECONDS", "1")
+    service.wait = 5
+    result = BoundedFirecrawlSearchAdapter().scrape_url(PAGE)
+    # The record covers the whole wait.
+    assert 1 <= (result.responded_at - result.requested_at).total_seconds() < 3
+    assert result.transport_metadata["preflight"]["http_status"] == 403
+    assert len(service.asked) == 1
+    assert service.asked[0]["maxTimeout"] <= 1000
+
+
+def test_a_service_that_is_down_changes_nothing(
+    firecrawl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firecrawl(REFUSED)
+    monkeypatch.setenv("PAGE_FALLBACK_URL", "http://127.0.0.1:9/v1")
+    _, outcome, _ = _read()
+    assert (outcome["classification"], outcome["http_status"]) == ("http_error", 403)
+    assert outcome["terminal"] is True
+
+
+@pytest.mark.parametrize(
+    ("excluded", "asked"),
+    [
+        ("example.test", 0),
+        ("other.test, WWW.Example.Test", 0),
+        ("ample.test", 1),
+        ("docs.example.test", 1),
+        ("example.test.", 0),
+        (" , ", 1),
+    ],
+)
+def test_sites_can_be_excluded(
+    service: Service,
+    firecrawl: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    excluded: str,
+    asked: int,
+) -> None:
+    firecrawl(REFUSED)
+    monkeypatch.setenv("PAGE_FALLBACK_EXCLUDE", excluded)
+    _read()
+    assert len(service.asked) == asked
+
+
+def test_a_page_that_leads_to_an_excluded_site_is_not_used(
+    service: Service, firecrawl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    firecrawl(REFUSED)
+    service.reply = _solved(f"<p>The text.</p>{LONG}", url="https://a.other.test./x")
+    monkeypatch.setenv("PAGE_FALLBACK_EXCLUDE", "other.test")
+    metadata, outcome, _ = _read()
+    assert outcome["http_status"] == 403
+    assert "read_by" not in metadata

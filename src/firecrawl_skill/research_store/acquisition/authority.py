@@ -264,8 +264,7 @@ def require_authoritative_acquisition(
                     lifecycle_revision = int(run_row[2])
                     if run_state in TERMINAL_STATES:
                         raise AcquisitionPreflightError(
-                            f"research run is terminal ({run_state}); reopen it "
-                            "before acquisition"
+                            f"research run is terminal ({run_state}); start a new run"
                         )
                     if run_state not in ACQUISITION_ENTRY_STATES:
                         raise AcquisitionPreflightError(

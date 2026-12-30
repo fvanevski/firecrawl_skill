@@ -15,13 +15,9 @@ from firecrawl_skill.research_store.fallback_temporal_spec import (
 from firecrawl_skill.research_store.plan_recency import plan_query_recency_tbs
 from firecrawl_skill.research_store.smart_objective_intent import (
     SMART_OBJECTIVE_INTENT_SCHEMA,
-    SmartObjectiveAmbiguityError,
     SmartObjectiveIntentError,
-    SmartObjectiveUnsupportedError,
-    materialize_resolved_smart_objective_intent,
     materialize_smart_objective_intent,
     validate_smart_objective_intent,
-    validate_smart_objective_intent_proposal,
 )
 from firecrawl_skill.research_store.smart_search_application import canonical_plan
 from firecrawl_skill.research_store.temporal_policy import passage_temporally_qualifies
@@ -30,39 +26,15 @@ from firecrawl_skill.research_store.smart_objective_intent import (
     interpret_smart_objective,
 )
 from firecrawl_skill.research_domain.models import ExecutionMode
-from firecrawl_skill.research_store.plan_recency import TemporalPlanTransportError
 from firecrawl_skill.research_store.recency import normalize_recency_window
 
 
 CLOCK = datetime(2026, 8, 23, 12, 0, tzinfo=timezone.utc)
 
 
-def _intent(kind: str, **temporal):
-    basis_by_kind = {
-        "none": "none",
-        "relative_freshness": "publication_or_update_within",
-        "relative_publication_window": "publication_within",
-        "absolute_publication_window": "publication_within",
-        "event_window": "event_within",
-        "current_as_of": "current_as_of",
-        "conjunctive": "conjunctive",
-    }
-    defaults = {
-        "relative_quantity": None,
-        "relative_unit": None,
-        "freshness_basis": None,
-        "temporal_basis": basis_by_kind[kind],
-        "publication_start": None,
-        "publication_end": None,
-        "event_start": None,
-        "event_end": None,
-        "as_of": None,
-        "uncertainty": "none",
-        "rationale": "test",
-    }
-    defaults.update(temporal)
+def _intent(kind: str = "none", **temporal: Any) -> dict[str, Any]:
     return {
-        "schema_version": "smart-objective-intent-v2",
+        "schema_version": "smart-objective-intent-v3",
         "objective": "Latest reporting about Trump and Iran from the past 5 days",
         "research_questions": [
             "What are the latest material developments involving Trump and Iran?"
@@ -72,18 +44,159 @@ def _intent(kind: str, **temporal):
         "user_constraints": [
             "Prioritize serious reporting and primary sources where available."
         ],
-        "temporal": {"kind": kind, **defaults},
+        "exact_source_requirements": [],
+        "temporal": {
+            "kind": kind,
+            "start": None,
+            "end": None,
+            "last_quantity": None,
+            "last_unit": None,
+            **temporal,
+        },
         "assumptions": [],
         "ambiguities": [],
     }
 
 
+def _read(payload: dict[str, Any], today: datetime = CLOCK) -> Any:
+    assert Draft202012Validator(SMART_OBJECTIVE_INTENT_SCHEMA).is_valid(payload)
+    return materialize_smart_objective_intent(
+        payload, execution_mode="autonomous_local", evaluated_at=today
+    )
+
+
+@pytest.mark.parametrize(
+    ("today", "quantity", "unit", "start"),
+    [
+        ("2026-08-23", 5, "day", "2026-08-18"),
+        ("2026-08-23", 2, "week", "2026-08-09"),
+        ("2026-08-23", 36, "hour", "2026-08-21"),
+        ("2026-08-23", 3, "month", "2026-05-23"),
+        ("2026-08-23", 1, "year", "2025-08-23"),
+        ("2027-01-15", 3, "month", "2026-10-15"),
+        ("2026-05-31", 3, "month", "2026-02-28"),
+        ("2028-02-29", 1, "year", "2027-02-28"),
+        ("2028-05-31", 3, "month", "2028-02-29"),
+    ],
+)
+def test_a_period_counted_back_is_worked_out_by_the_program(
+    today: str, quantity: int, unit: str, start: str
+) -> None:
+    clock = datetime.fromisoformat(today).replace(tzinfo=timezone.utc)
+    payload = _intent("published", last_quantity=quantity, last_unit=unit)
+    window = _read(payload, clock).spec.time_window
+    assert (window.start, window.end) == (start, today)
+
+
+@pytest.mark.parametrize(
+    ("kind", "dates", "basis", "window", "max_age"),
+    [
+        ("none", {}, "none", (None, None), None),
+        ("as_of", {}, "current_as_of", ("2026-08-23", "2026-08-23"), None),
+        (
+            "as_of",
+            {"end": "2021-03-01"},
+            "current_as_of",
+            ("2021-03-01", "2021-03-01"),
+            None,
+        ),
+        ("event", {}, "none", (None, None), None),
+        (
+            "event",
+            {"start": "2022-01-01", "end": "2022-12-31"},
+            "event_within",
+            ("2022-01-01", "2022-12-31"),
+            None,
+        ),
+        (
+            "published",
+            {"start": "2026-08-18", "end": "2026-08-23"},
+            "publication_within",
+            ("2026-08-18", "2026-08-23"),
+            None,
+        ),
+        (
+            "published",
+            {"end": "2020-01-01"},
+            "publication_within",
+            (None, "2020-01-01"),
+            None,
+        ),
+        (
+            "published_or_updated",
+            {"start": "2026-08-01"},
+            "publication_or_update_within",
+            ("2026-08-01", None),
+            None,
+        ),
+        (
+            "published_or_updated",
+            {"last_quantity": 3, "last_unit": "week"},
+            "publication_or_update_within",
+            (None, None),
+            21,
+        ),
+        (
+            "published_or_updated",
+            {"start": "2026-03-01", "end": "2026-03-31"},
+            "publication_or_update_within",
+            ("2026-03-01", "2026-03-31"),
+            None,
+        ),
+        (
+            "published",
+            {"start": "2026-01-01", "last_quantity": 1, "last_unit": "day"},
+            "publication_within",
+            ("2026-01-01", None),
+            None,
+        ),
+    ],
+)
+def test_each_kind_of_date_becomes_its_own_requirement(
+    kind: str, dates: dict[str, Any], basis: str, window: Any, max_age: int | None
+) -> None:
+    spec = _read(_intent(kind, **dates)).spec
+    assert spec.temporal_basis == basis
+    assert (spec.time_window.start, spec.time_window.end) == window
+    demanded = [item.max_age_days for item in spec.freshness_requirements]
+    assert demanded == ([max_age] if kind.startswith("published") else [])
+
+
+@pytest.mark.parametrize(
+    ("kind", "dates"),
+    [
+        ("published", {}),
+        ("published_or_updated", {}),
+        ("published", {"start": "2026-02-30"}),
+        ("event", {"start": "2026-08-20", "end": "2026-08-01"}),
+        ("published", {"last_quantity": 3}),
+        ("published", {"last_unit": "day"}),
+        ("published", {"last_quantity": 99999, "last_unit": "year"}),
+        ("someday", {}),
+    ],
+)
+def test_dates_that_make_no_sense_are_refused(kind: str, dates: dict[str, Any]) -> None:
+    payload = _intent(kind, **dates)
+    with pytest.raises(SmartObjectiveIntentError):
+        validate_smart_objective_intent(
+            payload, objective=payload["objective"], today=CLOCK.date()
+        )
+
+
+def test_unclear_wording_is_kept_as_a_remark() -> None:
+    payload = _intent()
+    payload["ambiguities"] = ["Zeddb may be a database or a band"]
+    payload["assumptions"] = ["the database is meant"]
+    spec = _read(payload).spec
+    assert spec.ambiguities == tuple(payload["ambiguities"])
+    assert spec.assumptions == tuple(payload["assumptions"])
+
+
 def test_audited_latest_past_five_days_is_freshness_not_publication_window() -> None:
     payload = _intent(
-        "relative_freshness",
-        relative_quantity=5,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
+        "published_or_updated",
+        last_quantity=5,
+        last_unit="day",
     )
     materialized = materialize_smart_objective_intent(
         payload, execution_mode="autonomous_local", evaluated_at=CLOCK
@@ -94,7 +207,8 @@ def test_audited_latest_past_five_days_is_freshness_not_publication_window() -> 
     assert spec["time_window"]["end"] is None
     assert spec["freshness_requirements"][0]["max_age_days"] == 5
     assert (
-        materialized.discovery_window.start == (CLOCK - timedelta(days=5)).isoformat()
+        materialized.discovery_window.start
+        == (CLOCK - timedelta(days=5)).date().isoformat()
     )
     assert passage_temporally_qualifies(
         {
@@ -108,10 +222,9 @@ def test_audited_latest_past_five_days_is_freshness_not_publication_window() -> 
 
 def test_semantic_dimensions_materialize_into_research_spec() -> None:
     payload = _intent(
-        "relative_freshness",
-        relative_quantity=5,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
+        "published_or_updated",
+        last_quantity=5,
+        last_unit="day",
     )
     payload["research_questions"] = [
         "What changed in the last five days?",
@@ -138,9 +251,9 @@ def test_semantic_dimensions_materialize_into_research_spec() -> None:
 
 def test_explicit_publication_window_remains_publication_only() -> None:
     payload = _intent(
-        "absolute_publication_window",
-        publication_start="2026-08-18",
-        publication_end="2026-08-23",
+        "published",
+        start="2026-08-18",
+        end="2026-08-23",
     )
     materialized = materialize_smart_objective_intent(
         payload, execution_mode="autonomous_local", evaluated_at=CLOCK
@@ -158,118 +271,10 @@ def test_explicit_publication_window_remains_publication_only() -> None:
     )
 
 
-def test_conjunctive_intent_materializes_both_obligations() -> None:
-    payload = _intent(
-        "conjunctive",
-        relative_quantity=2,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
-        publication_start="2026-08-18",
-        publication_end="2026-08-23",
-    )
-    materialized = materialize_smart_objective_intent(
-        payload, execution_mode="autonomous_local", evaluated_at=CLOCK
-    )
-    spec = serialize_model(materialized.spec)
-    assert spec["time_window"]["start"] == "2026-08-18"
-    assert spec["freshness_requirements"][0]["max_age_days"] == 2
-
-
-def test_schema_rejects_host_observed_non_temporal_cross_field_mismatch() -> None:
-    validator = Draft202012Validator(SMART_OBJECTIVE_INTENT_SCHEMA)
-    payload = _intent("none")
-    payload["objective"] = (
-        "Research methodological naturalism in cosmology and apply no publication-date restriction"
-    )
-    payload["research_questions"] = [payload["objective"]]
-
-    assert validator.is_valid(payload)
-
-    payload["temporal"]["freshness_basis"] = "publication"
-    errors = list(validator.iter_errors(payload))
-    assert errors
-    assert any(error.validator == "oneOf" for error in errors)
-
-
-def test_schema_temporal_variants_preserve_required_and_forbidden_fields() -> None:
-    validator = Draft202012Validator(SMART_OBJECTIVE_INTENT_SCHEMA)
-
-    relative = _intent(
-        "relative_freshness",
-        relative_quantity=5,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
-    )
-    assert validator.is_valid(relative)
-    relative["temporal"]["publication_start"] = "2026-08-18"
-    assert not validator.is_valid(relative)
-
-    absolute = _intent(
-        "absolute_publication_window",
-        publication_start="2026-08-18",
-        publication_end="2026-08-23",
-    )
-    assert validator.is_valid(absolute)
-    absolute["temporal"]["relative_quantity"] = 5
-    assert not validator.is_valid(absolute)
-
-
-def test_temporal_oneof_variants_are_standalone_guided_output_contracts() -> None:
-    temporal_schema = SMART_OBJECTIVE_INTENT_SCHEMA["properties"]["temporal"]
-    variants = temporal_schema["oneOf"]
-    required = {
-        "kind",
-        "relative_quantity",
-        "relative_unit",
-        "freshness_basis",
-        "temporal_basis",
-        "publication_start",
-        "publication_end",
-        "event_start",
-        "event_end",
-        "as_of",
-        "uncertainty",
-        "rationale",
-    }
-
-    assert temporal_schema["type"] == "object"
-    assert temporal_schema["additionalProperties"] is False
-    assert set(temporal_schema["properties"]) == required
-    assert set(temporal_schema["required"]) == required
-    assert len(variants) == 7
-    for variant in variants:
-        assert variant["type"] == "object"
-        assert variant["additionalProperties"] is False
-        assert set(variant["properties"]) == required
-        assert set(variant["required"]) == required
-        Draft202012Validator.check_schema(variant)
-
-
-def test_schema_post_validation_rejects_changed_objective_and_ambiguity() -> None:
-    payload = _intent("none")
+def test_an_answer_about_another_objective_is_refused() -> None:
     with pytest.raises(SmartObjectiveIntentError, match="exact raw objective"):
-        validate_smart_objective_intent(payload, objective="different")
-
-    payload["ambiguities"] = ["latest has no explicit duration"]
-    payload["temporal"]["uncertainty"] = "ambiguous"
-    validate_smart_objective_intent_proposal(payload, objective=payload["objective"])
-    with pytest.raises(SmartObjectiveAmbiguityError, match="explicit human resolution"):
-        validate_smart_objective_intent(payload, objective=payload["objective"])
-
-    resolved = materialize_resolved_smart_objective_intent(
-        payload,
-        execution_mode="autonomous_local",
-        evaluated_at=CLOCK,
-    )
-    assert resolved.spec.ambiguities == ()
-    assert resolved.intent["ambiguities"] == []
-    assert resolved.intent["temporal"]["uncertainty"] == "none"
-
-    unsupported = _intent("none")
-    unsupported["temporal"]["uncertainty"] = "unsupported"
-    with pytest.raises(SmartObjectiveUnsupportedError, match="unsupported"):
-        validate_smart_objective_intent_proposal(
-            unsupported, objective=unsupported["objective"]
+        validate_smart_objective_intent(
+            _intent(), objective="different", today=CLOCK.date()
         )
 
 
@@ -279,19 +284,22 @@ def test_semantic_dimension_validation_rejects_missing_or_duplicate_questions() 
     with pytest.raises(
         SmartObjectiveIntentError, match="at least one research question"
     ):
-        validate_smart_objective_intent(payload, objective=payload["objective"])
+        validate_smart_objective_intent(
+            payload, objective=payload["objective"], today=CLOCK.date()
+        )
 
     payload["research_questions"] = ["What changed?", "  what   changed? "]
     with pytest.raises(SmartObjectiveIntentError, match="duplicate"):
-        validate_smart_objective_intent(payload, objective=payload["objective"])
+        validate_smart_objective_intent(
+            payload, objective=payload["objective"], today=CLOCK.date()
+        )
 
 
 def test_search_plan_discovery_window_is_independent_from_evidence_window() -> None:
     payload = _intent(
-        "relative_freshness",
-        relative_quantity=5,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
+        "published_or_updated",
+        last_quantity=5,
+        last_unit="day",
     )
     materialized = materialize_smart_objective_intent(
         payload, execution_mode="autonomous_local", evaluated_at=CLOCK
@@ -366,10 +374,6 @@ def test_autonomous_semantic_failure_stops_cli_before_orchestrator_execution(
 
     controller = ResearchWorkflowController.__new__(ResearchWorkflowController)
     controller.semantic_service = cast(Any, object())
-    controller.operator_actions = cast(
-        Any,
-        SimpleNamespace(semantic_resolution_for_run=lambda _status: None),
-    )
     status = SimpleNamespace(
         id=uuid4(),
         objective="Review changes during August 2026",
@@ -477,7 +481,7 @@ OBJECTIVE = (
 
 def test_exact_audited_language_materializes_freshness_and_semantic_scope() -> None:
     payload = {
-        "schema_version": "smart-objective-intent-v2",
+        "schema_version": "smart-objective-intent-v3",
         "objective": OBJECTIVE,
         "research_questions": [
             "What material developments involving Donald Trump and Iran occurred or were authoritatively updated within the past five days?",
@@ -489,19 +493,13 @@ def test_exact_audited_language_materializes_freshness_and_semantic_scope() -> N
             "Prioritize primary sources and independent corroboration.",
             "Use serious news and reporting.",
         ],
+        "exact_source_requirements": [],
         "temporal": {
-            "kind": "relative_freshness",
-            "relative_quantity": 5,
-            "relative_unit": "day",
-            "freshness_basis": "publication_or_update",
-            "temporal_basis": "publication_or_update_within",
-            "publication_start": None,
-            "publication_end": None,
-            "event_start": None,
-            "event_end": None,
-            "as_of": None,
-            "uncertainty": "none",
-            "rationale": "latest plus past five days expresses rolling freshness",
+            "kind": "published_or_updated",
+            "start": None,
+            "end": None,
+            "last_quantity": 5,
+            "last_unit": "day",
         },
         "assumptions": [],
         "ambiguities": [],
@@ -519,7 +517,8 @@ def test_exact_audited_language_materializes_freshness_and_semantic_scope() -> N
     assert spec["time_window"]["end"] is None
     assert spec["freshness_requirements"][0]["max_age_days"] == 5
     assert (
-        materialized.discovery_window.start == (CLOCK - timedelta(days=5)).isoformat()
+        materialized.discovery_window.start
+        == (CLOCK - timedelta(days=5)).date().isoformat()
     )
     assert [question["text"] for question in spec["questions"]] == payload[
         "research_questions"
@@ -544,7 +543,7 @@ def test_exact_audited_objective_uses_production_structured_interpreter(
     artifact_id = uuid4()
     observed: dict[str, Any] = {}
     payload = {
-        "schema_version": "smart-objective-intent-v2",
+        "schema_version": "smart-objective-intent-v3",
         "objective": AUDITED_OBJECTIVE,
         "research_questions": [
             "What material developments involving Donald Trump and Iran occurred or were authoritatively updated within the past five days?",
@@ -556,19 +555,13 @@ def test_exact_audited_objective_uses_production_structured_interpreter(
             "Prioritize primary sources and independent corroboration.",
             "Use serious news and reporting.",
         ],
+        "exact_source_requirements": [],
         "temporal": {
-            "kind": "relative_freshness",
-            "relative_quantity": 5,
-            "relative_unit": "day",
-            "freshness_basis": "publication_or_update",
-            "temporal_basis": "publication_or_update_within",
-            "publication_start": None,
-            "publication_end": None,
-            "event_start": None,
-            "event_end": None,
-            "as_of": None,
-            "uncertainty": "none",
-            "rationale": "latest plus past five days expresses rolling freshness",
+            "kind": "published_or_updated",
+            "start": None,
+            "end": None,
+            "last_quantity": 5,
+            "last_unit": "day",
         },
         "assumptions": [],
         "ambiguities": [],
@@ -617,7 +610,10 @@ def test_exact_audited_objective_uses_production_structured_interpreter(
     serialized = serialize_model(materialized.spec)
 
     assert observed["semantic_service"] is semantic_service
-    assert observed["user_prompt"] == {"objective": AUDITED_OBJECTIVE}
+    assert observed["user_prompt"] == {
+        "objective": AUDITED_OBJECTIVE,
+        "today": CLOCK.date().isoformat(),
+    }
     assert observed["schema"]["additionalProperties"] is False
     assert observed["semantic_context"]["stage"] == "smart_objective_intent"
     assert serialized["objective"] == AUDITED_OBJECTIVE
@@ -625,9 +621,10 @@ def test_exact_audited_objective_uses_production_structured_interpreter(
     assert serialized["time_window"]["end"] is None
     assert serialized["freshness_requirements"][0]["max_age_days"] == 5
     assert (
-        materialized.discovery_window.start == (CLOCK - timedelta(days=5)).isoformat()
+        materialized.discovery_window.start
+        == (CLOCK - timedelta(days=5)).date().isoformat()
     )
-    assert materialized.discovery_window.end == CLOCK.isoformat()
+    assert materialized.discovery_window.end == CLOCK.date().isoformat()
     assert interpreted.provenance["provider"] == "local-test"
     assert interpreted.semantic_call_id == semantic_call_id
     assert list(interpreted.artifact_ids) == [artifact_id]
@@ -750,8 +747,8 @@ def test_provider_unrepresentable_plan_degrades_to_unbounded_discovery() -> None
     )
 
 
-def test_future_start_still_fails_instead_of_becoming_past_recency() -> None:
-    with pytest.raises(TemporalPlanTransportError, match="future"):
+def test_a_future_start_never_becomes_a_filter_on_the_past() -> None:
+    assert (
         plan_query_recency_tbs(
             {
                 "freshness_requirement": {
@@ -761,6 +758,8 @@ def test_future_start_still_fails_instead_of_becoming_past_recency() -> None:
             },
             evaluated_at=CLOCK_fallback_temporal,
         )
+        is None
+    )
 
 
 def test_materialized_range_activates_publication_authority() -> None:
@@ -833,3 +832,12 @@ def test_unsupported_named_temporal_forms_fail_closed(objective: str) -> None:
     message = str(exc_info.value)
     assert "schemas/research-workflow/research-spec-v1.json" in message
     assert "or use the normal semantic smart-objective interpreter" in message
+
+
+def test_a_page_of_the_first_day_of_a_stated_period_counts() -> None:
+    spec = serialize_model(
+        _read(_intent("published_or_updated", start="2026-08-01")).spec
+    )
+    for updated, counts in (("2026-08-01", True), ("2026-07-31", False)):
+        passage = {"published_at": "2020-01-01", "updated_at": updated}
+        assert passage_temporally_qualifies(passage, spec, now=CLOCK) is counts

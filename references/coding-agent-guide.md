@@ -120,7 +120,7 @@ created -> planning -> corpus_review -> acquiring -> extracting -> indexing
 -> completed | partial | failed
 ```
 
-Cancellation is explicit from nonterminal states. All mutations use lifecycle revision and idempotency keys. Terminal runs require explicit reopen.
+Cancellation is explicit from nonterminal states. All mutations use lifecycle revision and idempotency keys. A run that has ended stays ended.
 
 Wrapper code may advance only the states its operation reaches. It must not fake completion or infer state from non-authoritative layers.
 
@@ -153,6 +153,8 @@ Exports are not runtime inputs.
 
 Retrieval combines PostgreSQL lexical candidates, compatible Qdrant dense candidates, reciprocal-rank fusion, and local reranking. On fingerprint mismatch, skip dense query embedding, remain lexical, and report unhealthy projection state.
 
+The lexical search (`search_lexical`) finds the passages that hold at least half of what a question asks about, where a rare word counts for more than a common one, and ranks them with the BM25 score in `passage_ranking.py`. New pages are ranked with the same score. Before it searches the web, a `fresearch` run looks for its answer this way in pages read during the last 7 days (`SAVED_PAGE_MAX_AGE`); older ones may be out of date and are read again. A page that turns out unchanged counts from its latest reading. PostgreSQL keeps `node.js` and `3.15.3` as one word each, so a part of such a word in a question also matches the whole. This needs neither Qdrant nor the reranker.
+
 ```bash
 rtk proxy "<skill-root>/scripts/research-db" search-assets "<query>" --limit 20
 rtk proxy "<skill-root>/scripts/research-db" inspect-asset "<candidate-id>"
@@ -161,7 +163,11 @@ rtk proxy "<skill-root>/scripts/research-db" fetch-passages "<candidate-id>" --m
 
 History and retained provider replay use `finspect`. `finspect prompts --run <fr_id>` shows what each model call was asked and answered. Candidate selection uses stable candidate UUIDs. Bounded outputs enforce record, byte, character, and tokenizer limits with scope-bound opaque cursors.
 
-Evidence packets are the exclusive report evidence input. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
+A result rests only on evidence packets. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
+
+Before a claim counts as an answer, a second model call compares it with its passages, the question and today's date. It first names what the passages do not state, then says whether what they do state answers the question. If not, the claim is recorded as `unsupported` and the question stays open: a true statement about another date, version or person is no answer.
+
+If a claim answers the question but also says things its passages do not state, a third call takes those out, and the corrected claim is checked once more. There is one correction, never a second. The claim's `uncertainty` says what was left out. If the check still finds something unstated, `uncertainty` and `limitations` say so. A claim about the present is refused when its own passages give a past date on which that state ended. When a cited source contradicts an answer that is kept, the result says so under `limitations`.
 
 ## 9. The result
 

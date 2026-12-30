@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 from read_model_test_support import candidate_record
+import pytest
+
 from firecrawl_skill.research_store.domain import IngestRequest
 from firecrawl_skill.research_store.temporal_corpus import TemporalCorpusService
 from firecrawl_skill.research_store.temporal_candidate import (
@@ -821,3 +823,85 @@ def test_provider_date_retrieval_and_first_seen_remain_non_authoritative() -> No
     assert provenance["candidate_publication_signals"] == []
     assert provenance["retrieved_at"] == "2026-09-07T09:00:00+00:00"
     assert provenance["retrieval_is_publication"] is False
+
+
+@pytest.mark.parametrize(
+    ("text", "published", "updated"),
+    [
+        ("**Release date:** Dec. 8, 2026", "2026-12-08", None),
+        ("_Published on 26 March 2026_", "2026-03-26", None),
+        ("Released Mar 12, 2025 • 4:15 PM EDT", "2025-03-12", None),
+        (
+            "Last modified December 02, 2026 at 5:32 PM PST: [a commit](x)",
+            None,
+            "2026-12-02",
+        ),
+        (
+            "This page was last modified on Jun 22, 2026 by [people](x)",
+            None,
+            "2026-06-22",
+        ),
+        ("Last Updated : 20 Nov, 2026", None, "2026-11-20"),
+        ("📅 Last updated on 20 December 2026", None, "2026-12-20"),
+        ("Date modified:\n2026-12-15", None, "2026-12-15"),
+        ("Python 3.15 was released on 9 October 2026.", None, None),
+        # Facts about a product, not about the page.
+        ("| Released | October 5, 2021 |", None, None),
+        ("| Release date | October 5, 2021 |", None, None),
+        ("Some text.\n\n" * 12 + "Release date: October 5, 2021", None, None),
+        ("Redis sensor 1.1.50 is released on 18 August 2025.", None, None),
+        ("Change Date: December 30, 2023", None, None),
+        ("Released versions 10 11 2026", None, None),
+        ("Updated Foo 12, 2026", None, None),
+        ("```\nLast updated: 2026-01-01\n```", None, None),
+        ("Released 2026-01-01\n\nReleased 2026-02-01", None, None),
+        ("Published: 2026-01-05\n\nReleased 2026-02-01", "2026-01-05", None),
+    ],
+)
+def test_a_labelled_date_on_a_page_is_read(
+    text: str, published: str | None, updated: str | None
+) -> None:
+    signals = extract_document_temporal_signals(
+        text.encode(), mime_type="text/markdown"
+    )
+    found = [
+        str(signals[name] or "")[:10] or None for name in ("published_at", "updated_at")
+    ]
+    assert found == [published, updated]
+
+
+@pytest.mark.parametrize(
+    ("html", "header", "updated"),
+    [
+        (
+            '<meta property="article:modified_time" content="2026-12-07">',
+            None,
+            "2026-12-07",
+        ),
+        ("<p>No date</p>", "Mon, 07 Dec 2026 10:00:00 GMT", "2026-12-07"),
+        ("<p>No date</p>", None, "2026-11-20"),
+    ],
+)
+def test_a_labelled_date_gives_way_to_any_other_date(
+    html: str, header: str | None, updated: str
+) -> None:
+    candidate_id = uuid4()
+    candidate = candidate_record(candidate_id=candidate_id)
+    service = TemporalCorpusService(_Delegate(), lambda: _Uow(candidate))
+    metadata: dict = {
+        "candidate_id": str(candidate_id),
+        "_temporal_provenance_sidecar": {"content": html, "mime_type": "text/html"},
+    }
+    if header:
+        metadata["direct_scrape"] = {
+            "transport": {"headers": {"Last-Modified": header}}
+        }
+    prepared = service.prepare_ingest(
+        IngestRequest(
+            "https://example.test/labelled",
+            b"Updated Nov 20, 2026 by the team\n\n# Text",
+            mime_type="text/markdown",
+            metadata=metadata,
+        )
+    )
+    assert prepared.metadata["temporal_provenance"]["updated_at"][:10] == updated

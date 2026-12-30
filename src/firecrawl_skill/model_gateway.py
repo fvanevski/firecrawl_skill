@@ -12,7 +12,7 @@ import os
 import re
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote
+from urllib.parse import quote, quote_plus, unquote
 from urllib.request import Request, urlopen
 
 from .outage import report_outage
@@ -32,6 +32,10 @@ def estimate_tokens(value) -> int:
 _OWN_SECRET = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
 
 
+def _percent(text: str) -> str:
+    return quote(text, safe="")
+
+
 def _own_secrets() -> list[str]:
     """Return the credentials this process was given, in every form text may have."""
     plain = set()
@@ -48,6 +52,10 @@ def _own_secrets() -> list[str]:
                 if _OWN_SECRET.search(key):
                     plain |= {secret, unquote(secret)}
     forms = {secret for secret in plain if len(secret) >= 8}  # Else maybe a word.
+    for encoded in {
+        encode(form) for form in forms for encode in (_percent, quote_plus)
+    }:
+        forms |= {encoded, re.sub("%..", lambda code: code[0].lower(), encoded)}
     # Page text is JSON inside the prompt, and may have been JSON before.
     for _ in range(2):
         for ascii_only in (True, False):
@@ -105,6 +113,25 @@ def schema_errors(value, schema, path="$"):
     from .research_store.semantic_service import validate_structured_payload
 
     return validate_structured_payload(value, schema, path)
+
+
+def _sent_schema(schema, names=False):
+    """Leave out ``format``, which some model servers refuse.
+
+    It only guides the answer: the code checks every ID, address and date itself.
+    ``names`` says that the keys are field names, not keywords.
+    """
+    if isinstance(schema, list):
+        return [_sent_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: value
+        if key in {"enum", "const", "default"} and not names
+        else _sent_schema(value, not names and key in {"properties", "$defs"})
+        for key, value in schema.items()
+        if names or key != "format"
+    }
 
 
 def provider_config(provider, model=None):
@@ -324,7 +351,7 @@ def call_structured(
                 "json_schema": {
                     "name": "firecrawl_result",
                     "strict": True,
-                    "schema": schema,
+                    "schema": _sent_schema(schema),
                 },
             }
             if attempt_number > 1:

@@ -251,57 +251,5 @@ class PostgresOperatorActionRepository:
             external_action_id = str(cursor.fetchone()[0])
         return self.get_action(external_action_id=external_action_id)
 
-    def record_lineage(
-        self,
-        *,
-        child_run_id: UUID,
-        parent_run_id: UUID,
-        operator_action_id: UUID,
-        parent_spec_id: UUID | None,
-        parent_spec_revision: int | None,
-        reason: str,
-        child_objective: str,
-    ) -> None:
-        with self._connection.cursor() as cursor:
-            cursor.execute(
-                """INSERT INTO research_run_lineage(
-                       child_run_id,parent_run_id,operator_action_id,parent_spec_id,
-                       parent_spec_revision,reason,child_objective)
-                     VALUES(%s,%s,%s,%s,%s,%s,%s)""",
-                (
-                    child_run_id,
-                    parent_run_id,
-                    operator_action_id,
-                    parent_spec_id,
-                    parent_spec_revision,
-                    reason,
-                    child_objective,
-                ),
-            )
-
-    def lineage_for_child(self, child_run_id: UUID) -> dict[str, Any] | None:
-        with self._connection.cursor() as cursor:
-            cursor.execute(
-                """SELECT child_run_id,parent_run_id,operator_action_id,
-                          parent_spec_id,parent_spec_revision,reason,
-                          child_objective,created_at
-                     FROM research_run_lineage WHERE child_run_id=%s""",
-                (child_run_id,),
-            )
-            row = cursor.fetchone()
-        if row is None:
-            return None
-        keys = (
-            "child_run_id",
-            "parent_run_id",
-            "operator_action_id",
-            "parent_spec_id",
-            "parent_spec_revision",
-            "reason",
-            "child_objective",
-            "created_at",
-        )
-        return dict(zip(keys, row, strict=True))
-
 
 __all__ = ["PostgresOperatorActionRepository"]

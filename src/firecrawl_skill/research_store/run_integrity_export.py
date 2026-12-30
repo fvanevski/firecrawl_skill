@@ -992,6 +992,11 @@ _SEALED_RECORDS = """
       FROM member LEFT JOIN chunks chunk ON chunk.id=member.chunk_id
      WHERE chunk.id IS NULL OR chunk.content_sha256
            <> encode(sha256(convert_to(chunk.text,'UTF8')),'hex')
+    UNION SELECT 'chunks',chunk.id::text,'differs_from_cited_text'
+      FROM evidence_packets packet,
+           jsonb_array_elements(packet.payload->'passages') cited
+      JOIN chunks chunk ON chunk.id=(cited->>'chunk_id')::uuid
+     WHERE packet.run_id=%s AND chunk.text<>cited->>'text'
     UNION SELECT 'documents',chunk.document_id::text,'missing'
       FROM member JOIN chunks chunk ON chunk.id=member.chunk_id
      WHERE NOT EXISTS (SELECT 1 FROM documents WHERE id=chunk.document_id)
@@ -1004,7 +1009,7 @@ _SEALED_RECORDS = """
 def _damaged_records(service: Any, run_id: UUID) -> list[dict[str, str]]:
     """Return the sealed passages and their pages that are gone or changed."""
     with service.uow_factory() as uow, uow.connection.cursor() as cursor:
-        cursor.execute(_SEALED_RECORDS, (run_id,))
+        cursor.execute(_SEALED_RECORDS, (run_id, run_id))
         return [
             {"source": source, "record_id": record_id, "state": state}
             for source, record_id, state in cursor.fetchall()

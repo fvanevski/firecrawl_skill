@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -23,6 +25,7 @@ from .acquisition.adapters.bounded_firecrawl import (
 from .acquisition.ports import CandidateScrapeAdapter
 from .assessment.coverage import CoverageService
 from .config import StoreConfig
+from .run_pauses import NO_PAGE_REPLY, may_pause
 from .run_service import ResearchRunService
 from .domain import IngestRequest, SearchAdapterResult, utcnow
 from .orchestrator import (
@@ -42,6 +45,9 @@ from .stages import ContextKeys, StageResult
 
 logger = logging.getLogger(__name__)
 
+# As many as the local Firecrawl opens in its browser at once. With one at a time, a
+# single slow page would hold up all the others.
+PAGES_AT_ONCE = 4
 _TERMINAL_PREFLIGHT_CLASSES = frozenset(
     {
         "unsuitable_url",
@@ -87,7 +93,6 @@ def _metadata_preflight(metadata: Mapping[str, Any]) -> CandidatePreflightResult
         ),
         content_type=_safe_str(metadata.get("preflight_content_type")),
         elapsed_seconds=_safe_float(metadata.get("preflight_elapsed_seconds")),
-        first_byte_seconds=_safe_float(metadata.get("preflight_first_byte_seconds")),
         provider_operation_seconds=_safe_float(
             metadata.get("preflight_provider_operation_seconds")
         ),
@@ -112,7 +117,6 @@ def _apply_preflight_metadata(
             "preflight_http_status": outcome.http_status,
             "preflight_content_type": outcome.content_type,
             "preflight_elapsed_seconds": outcome.elapsed_seconds,
-            "preflight_first_byte_seconds": outcome.first_byte_seconds,
             "preflight_provider_operation_seconds": (
                 outcome.provider_operation_seconds
             ),
@@ -171,8 +175,8 @@ def _safe_str(value: Any) -> str | None:
     return str(value) if value is not None else None
 
 
-MAX_STOPS_PER_PAGE = 2
-_NO_REPLY_EVENT = "page_got_no_reply"
+def _not_saved(exc: Exception) -> str:
+    return f"authoritative corpus ingestion failed: {redact_error_text(exc)}"
 
 
 @dataclass
@@ -188,6 +192,7 @@ class _ReadPage:
     raw: bytes | None = None
     failure: CandidatePreflightResult | None = None
     no_reply: str | None = None
+    read_by: str | None = None
 
 
 class BoundedExtractionStage:
@@ -248,23 +253,46 @@ class BoundedExtractionStage:
         targets = context.get("candidate_coverage_items", {})
         pages: list[_ReadPage] = []
         stored: list[ExtractedAssetRecord] = []
-        for item in requests:
-            page = self._read_page(item, adapter)
-            if page.no_reply and self._may_stop_run(run_id, page):
-                report_outage("Firecrawl", page.no_reply)
-            pages.append(page)
-            try:
-                # Everything about one page is saved together. A run killed here
-                # has either the whole page or no trace of it, and reads it again.
-                with one_transaction(self.run_service.uow_factory):
-                    asset = self._save_page(run_id, external_id, page, targets)
-            except Exception as exc:  # noqa: BLE001
-                return StageResult.failed(
-                    "extraction",
-                    f"authoritative corpus ingestion failed: {redact_error_text(exc)}",
-                )
+
+        def save(page: _ReadPage) -> None:
+            # Everything about one page is saved together. A run killed here has
+            # either the whole page or no trace of it, and reads it again.
+            with one_transaction(self.run_service.uow_factory):
+                asset = self._save_page(run_id, external_id, page, targets)
             if asset is not None:
                 stored.append(replace(asset, ordinal=len(stored)))
+
+        # Each page is saved as soon as it has been read, so a run that is killed
+        # loses only the pages it was working on.
+        with ThreadPoolExecutor(PAGES_AT_ONCE) as pool:
+            reads = [
+                pool.submit(copy_context().run, self._read_page, item, adapter)
+                for item in requests
+            ]
+            try:
+                for read in as_completed(reads):
+                    page = read.result()
+                    pages.append(page)
+                    if page.no_reply:
+                        continue
+                    try:
+                        save(page)
+                    except Exception as exc:  # noqa: BLE001
+                        return StageResult.failed("extraction", _not_saved(exc))
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+        # One page without a reply may be a slow site. If no page of the round got
+        # one, Firecrawl is the likely cause, and the pages are worth another try.
+        silent = [page for page in pages if page.no_reply]
+        if silent and len(silent) == len(pages) and not already_stored:
+            reason = f"none of {len(pages)} pages got a reply: {silent[-1].no_reply}"
+            if may_pause(self.run_service.uow_factory, run_id, NO_PAGE_REPLY, reason):
+                report_outage("Firecrawl", reason)
+        for page in silent:
+            try:
+                save(page)
+            except Exception as exc:  # noqa: BLE001
+                return StageResult.failed("extraction", _not_saved(exc))
 
         cancelled = sum(bool(page.failure and page.failure.cancelled) for page in pages)
         terminal = sum(page.failure is not None for page in pages)
@@ -307,26 +335,6 @@ class BoundedExtractionStage:
             },
         )
 
-    def _may_stop_run(self, run_id: UUID, page: _ReadPage) -> bool:
-        """Count this stop; after the last one the page is at fault, not Firecrawl."""
-        candidate = str(page.candidate_id)
-        with self.run_service.uow_factory() as uow:
-            events = uow.runs.list_events(
-                run_id, event_type=_NO_REPLY_EVENT, limit=1000, offset=0
-            )
-            stops = sum(e["payload"]["candidate_id"] == candidate for e in events)
-            if stops >= MAX_STOPS_PER_PAGE:
-                return False
-            uow.runs.append_event(
-                run_id,
-                _NO_REPLY_EVENT,
-                "system",
-                f"{_NO_REPLY_EVENT}:{candidate}:{stops + 1}",
-                actor_identifier="BoundedExtractionStage",
-                payload={"candidate_id": candidate, "error": page.no_reply},
-            )
-        return True
-
     def _read_page(
         self, original: Mapping[str, Any], adapter: CandidateScrapeAdapter | None
     ) -> _ReadPage:
@@ -357,10 +365,13 @@ class BoundedExtractionStage:
             result = adapter.scrape_url(requested_url, include_temporal_sidecar=True)
             if firecrawl_is_unreachable(result.transport_error):
                 report_outage("Firecrawl", result.transport_error)
-            if firecrawl_gave_no_reply(result.transport_error):
+            if firecrawl_gave_no_reply(result.transport_error) or (
+                result.transport_metadata.get("timeout_reason")
+            ):
                 page.no_reply = redact_error_text(result.transport_error)
             page.ended_at = result.responded_at
             page.raw = result.raw_payload
+            page.read_by = result.transport_metadata.get("read_by")
             raw_preflight = result.transport_metadata.get("preflight")
             outcome = (
                 CandidatePreflightResult.from_metadata(raw_preflight)
@@ -406,6 +417,7 @@ class BoundedExtractionStage:
                         crawl_options={
                             "operation": "bounded candidate scrape",
                             "formats": ["markdown", "rawHtml"],
+                            **({"read_by": page.read_by} if page.read_by else {}),
                         },
                         metadata=metadata,
                     )
@@ -442,8 +454,8 @@ class BoundedExtractionStage:
         attempt_id = attempts.create_attempt(
             candidate_id=page.candidate_id,
             run_id=run_id,
-            method="firecrawl_main_content",
-            method_version="cli-1.19.27",
+            method="browser_capable" if page.read_by else "firecrawl_main_content",
+            method_version=page.read_by or "cli-1.19.27",
             requested_format=page.requested_format,
             start_time=page.started_at,
         )

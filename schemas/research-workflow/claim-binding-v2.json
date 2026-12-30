@@ -1,18 +1,31 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "claim-binding-v1",
+  "$id": "claim-binding-v2",
   "title": "Claim Binding Output",
   "type": "object",
   "properties": {
     "evaluations": {
-      "type": "array",
-      "items": {
+      "type": "object",
+      "description": "One evaluation for each claim, by claim ID.",
+      "additionalProperties": {
         "type": "object",
         "properties": {
-          "claim_id": {
+          "unstated": {
             "type": "string",
-            "format": "uuid",
-            "description": "The exact claim_id from the input EvidencePacket."
+            "maxLength": 200,
+            "description": "What the claim says that the passages neither state nor make certain. Empty if nothing."
+          },
+          "all_stated": {
+            "type": "boolean",
+            "description": "Whether nothing in unstated matters."
+          },
+          "outdated": {
+            "type": "boolean",
+            "description": "Whether the question is about the present and the passages say that the state in the claim has ended by today."
+          },
+          "answers_question": {
+            "type": "boolean",
+            "description": "Whether what the passages do state answers the question about exactly what it names."
           },
           "semantic_status": {
             "type": "string",
@@ -21,25 +34,16 @@
               "contradicted",
               "qualified",
               "unsupported",
-              "uncertain",
-              "unassessed"
+              "uncertain"
             ],
             "description": "The determined semantic status for this claim based on the passages."
           },
           "bindings": {
-            "type": "array",
-            "items": {
+            "type": "object",
+            "description": "One judgement for each cited passage, by passage ID.",
+            "additionalProperties": {
               "type": "object",
               "properties": {
-                "passage_ids": {
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "format": "uuid"
-                  },
-                  "minItems": 1,
-                  "description": "The exact passage IDs that form this binding."
-                },
                 "relationship": {
                   "type": "string",
                   "enum": [
@@ -58,11 +62,11 @@
                 },
                 "uncertainty": {
                   "type": "string",
-                  "description": "Explanation of any uncertainty or missing corroboration."
+                  "description": "Explanation of any uncertainty or missing corroboration.",
+                  "maxLength": 240
                 }
               },
               "required": [
-                "passage_ids",
                 "relationship",
                 "confidence",
                 "uncertainty"
@@ -72,7 +76,10 @@
           }
         },
         "required": [
-          "claim_id",
+          "unstated",
+          "all_stated",
+          "outdated",
+          "answers_question",
           "semantic_status",
           "bindings"
         ],

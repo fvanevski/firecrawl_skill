@@ -1,12 +1,11 @@
 """Bounded Firecrawl provider adapter for extraction suitability (issue #216).
 
 Search is discovery-only. Candidate extraction is a separate bounded child
-operation with first-byte, provider-operation, and overall-candidate deadlines.
+operation with one time limit.
 """
 
 from __future__ import annotations
 
-import inspect
 import json
 import re
 import time
@@ -15,7 +14,6 @@ from dataclasses import replace
 from typing import Any
 
 from ...domain import utcnow
-from ...first_byte_retry import FirstByteTimeoutRetryPolicy
 from ...provider_preflight import (
     BoundedSubprocessRunner,
     CandidatePreflightChecker,
@@ -31,6 +29,7 @@ from ...provider_preflight import (
     validate_candidate_url,
 )
 from ..models import SearchAdapterResult
+from .page_fallback import READ_BY, NoPage, PageFallback, refused_firecrawl
 
 _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
 
@@ -58,7 +57,7 @@ def search_got_no_reply(error: str) -> bool:
     return (
         firecrawl_is_unreachable(error)
         or firecrawl_gave_no_reply(error)
-        or "deadline exceeded" in error
+        or "ETIMEDOUT: no result within" in error
     )
 
 
@@ -73,16 +72,12 @@ class BoundedFirecrawlSearchAdapter:
         *,
         deadline_policy: ExtractionDeadlinePolicy | None = None,
         preflight_checker: CandidatePreflightChecker | None = None,
-        first_byte_retry_policy: FirstByteTimeoutRetryPolicy | None = None,
+        page_fallback: PageFallback | None = None,
     ) -> None:
         self.runner = runner or BoundedSubprocessRunner()
         self.deadline_policy = deadline_policy or ExtractionDeadlinePolicy.from_env()
-        self.preflight_checker = preflight_checker or CandidatePreflightChecker(
-            max_elapsed_seconds=self.deadline_policy.overall_candidate_timeout_seconds
-        )
-        self.first_byte_retry_policy = (
-            first_byte_retry_policy or FirstByteTimeoutRetryPolicy.from_env()
-        )
+        self.preflight_checker = preflight_checker or CandidatePreflightChecker()
+        self.page_fallback = page_fallback or PageFallback.from_env()
 
     def search(
         self,
@@ -115,14 +110,12 @@ class BoundedFirecrawlSearchAdapter:
             cmd.extend(["--tbs", tbs])
 
         requested_at = utcnow()
+        started = time.monotonic()
         max_retries = min(max(0, retries), self.deadline_policy.transient_retries)
         command_result: ProviderCommandResult | None = None
+        attempt = 0
         for attempt in range(max_retries + 1):
-            command_result = self._run_command(
-                cmd,
-                first_byte_timeout_seconds=self.deadline_policy.first_byte_timeout_seconds,
-                operation_timeout_seconds=self.deadline_policy.provider_operation_timeout_seconds,
-            )
+            command_result = self._run_command(cmd, self._time_left(started))
             if command_result.returncode == 0 and command_result.stdout:
                 responded_at = utcnow()
                 return SearchAdapterResult(
@@ -135,7 +128,6 @@ class BoundedFirecrawlSearchAdapter:
                         "attempts": attempt + 1,
                         "operation": "search_discovery",
                         "exit_code": command_result.returncode,
-                        "first_byte_seconds": command_result.first_byte_seconds,
                         "provider_operation_seconds": command_result.elapsed_seconds,
                         "elapsed_seconds": (
                             responded_at - requested_at
@@ -147,7 +139,9 @@ class BoundedFirecrawlSearchAdapter:
                     requested_at=requested_at,
                     responded_at=responded_at,
                 )
-            if not self._is_transient_command_failure(command_result):
+            if not self._is_transient_command_failure(
+                command_result
+            ) or not self._time_left(started):
                 break
 
         assert command_result is not None
@@ -159,11 +153,10 @@ class BoundedFirecrawlSearchAdapter:
             provider_request_id=None,
             transport_error=error,
             transport_metadata={
-                "attempts": max_retries + 1,
+                "attempts": attempt + 1,
                 "operation": "search_discovery",
                 "exit_code": command_result.returncode,
                 "stderr": redact_error_text(command_result.stderr, max_chars=500),
-                "first_byte_seconds": command_result.first_byte_seconds,
                 "provider_operation_seconds": command_result.elapsed_seconds,
                 "elapsed_seconds": (responded_at - requested_at).total_seconds(),
                 "timeout_reason": command_result.timeout_reason,
@@ -180,6 +173,79 @@ class BoundedFirecrawlSearchAdapter:
         *,
         transient_retries: int | None = None,
         include_temporal_sidecar: bool = False,
+    ) -> SearchAdapterResult:
+        """Read a page. If the site refuses Firecrawl, try the other service once."""
+        result = self._firecrawl_page(
+            url,
+            transient_retries=transient_retries,
+            include_temporal_sidecar=include_temporal_sidecar,
+        )
+        outcome = CandidatePreflightResult.from_metadata(
+            result.transport_metadata["preflight"]
+        )
+        fallback = self.page_fallback
+        if fallback is None or not refused_firecrawl(outcome):
+            return result
+        if not fallback.allows(url):
+            return result
+        try:
+            return self._other_page(url, fallback, result)
+        except Exception as exc:  # noqa: BLE001
+            # What a page or the service sends must never stop the run.
+            why = exc if isinstance(exc, NoPage) else type(exc).__name__
+            noted = replace(
+                outcome, reason=f"{outcome.reason}; the other service failed too: {why}"
+            )
+            return replace(
+                result,
+                responded_at=utcnow(),
+                transport_metadata={
+                    **result.transport_metadata,
+                    "preflight": noted.to_metadata(),
+                },
+            )
+
+    def _other_page(
+        self, url: str, fallback: PageFallback, refused: SearchAdapterResult
+    ) -> SearchAdapterResult:
+        """Return the page from the other service, judged like any other page."""
+        started = time.monotonic()
+        page = fallback.read(page_fetch_url(url), self._run_command)
+        metadata = extract_response_metadata(page)
+        if page_fetch_url(url) != url:
+            metadata = {**metadata, "url": url, "sourceURL": url}
+        result = SearchAdapterResult(
+            raw_payload=self._wrapped_scrape_payload(url, page, metadata),
+            http_status=self._status_code(metadata),
+            provider_request_id=self._request_id(metadata),
+            transport_error=None,
+            transport_metadata={
+                "operation": "candidate_scrape",
+                "read_by": READ_BY,
+                "firecrawl_refusal": refused.transport_metadata["preflight"],
+                "elapsed_seconds": time.monotonic() - started,
+                "content_type": self._content_type(metadata),
+            },
+            requested_at=refused.requested_at,
+            responded_at=utcnow(),
+        )
+        outcome = self.preflight_checker.check(result)
+        if outcome.classification != "suitable":
+            raise NoPage(outcome.reason)
+        return replace(
+            result,
+            transport_metadata={
+                **result.transport_metadata,
+                "preflight": outcome.to_metadata(),
+            },
+        )
+
+    def _firecrawl_page(
+        self,
+        url: str,
+        *,
+        transient_retries: int | None,
+        include_temporal_sidecar: bool,
     ) -> SearchAdapterResult:
         requested_at = utcnow()
         started = time.monotonic()
@@ -216,53 +282,13 @@ class BoundedFirecrawlSearchAdapter:
             else min(max(0, transient_retries), self.deadline_policy.transient_retries)
         )
         transient_failures = 0
-        first_byte_failures = 0
         empty_failures = 0
         attempt = 0
         provider_sub_attempts: list[dict[str, Any]] = []
 
         while True:
-            elapsed_before = time.monotonic() - started
-            remaining = (
-                self.deadline_policy.overall_candidate_timeout_seconds - elapsed_before
-            )
-            if remaining <= 0:
-                outcome = CandidatePreflightResult(
-                    classification="timeout",
-                    reason_code="overall_candidate_timeout",
-                    reason=(
-                        "overall candidate deadline expired before another provider "
-                        "operation could begin"
-                    ),
-                    failure_stage="overall_candidate",
-                    elapsed_seconds=elapsed_before,
-                    cancelled=True,
-                    terminal=True,
-                )
-                return self._terminal_result(
-                    url=url,
-                    requested_at=requested_at,
-                    started=started,
-                    outcome=outcome,
-                    raw_payload=b"{}",
-                    http_status=None,
-                    provider_request_id=None,
-                    command_result=None,
-                    metadata={},
-                    attempts=attempt,
-                    provider_sub_attempts=provider_sub_attempts,
-                )
-
             attempt += 1
-            command_result = self._run_command(
-                cmd,
-                first_byte_timeout_seconds=min(
-                    self.deadline_policy.first_byte_timeout_seconds, remaining
-                ),
-                operation_timeout_seconds=min(
-                    self.deadline_policy.provider_operation_timeout_seconds, remaining
-                ),
-            )
+            command_result = self._run_command(cmd, self._time_left(started))
             responded_at = utcnow()
             total_elapsed = time.monotonic() - started
 
@@ -276,7 +302,6 @@ class BoundedFirecrawlSearchAdapter:
                         reason=f"invalid Firecrawl scrape JSON: {type(exc).__name__}",
                         failure_stage="provider_response",
                         elapsed_seconds=total_elapsed,
-                        first_byte_seconds=command_result.first_byte_seconds,
                         provider_operation_seconds=command_result.elapsed_seconds,
                         cancelled=False,
                         terminal=True,
@@ -320,7 +345,6 @@ class BoundedFirecrawlSearchAdapter:
                         "attempts": attempt,
                         "operation": "candidate_scrape",
                         "exit_code": command_result.returncode,
-                        "first_byte_seconds": command_result.first_byte_seconds,
                         "provider_operation_seconds": command_result.elapsed_seconds,
                         "elapsed_seconds": total_elapsed,
                         "timeout_reason": command_result.timeout_reason,
@@ -347,7 +371,6 @@ class BoundedFirecrawlSearchAdapter:
                         "stderr": redact_error_text(
                             command_result.stderr, max_chars=500
                         ),
-                        "first_byte_seconds": command_result.first_byte_seconds,
                         "provider_operation_seconds": command_result.elapsed_seconds,
                         "elapsed_seconds": total_elapsed,
                         "timeout_reason": command_result.timeout_reason,
@@ -368,24 +391,10 @@ class BoundedFirecrawlSearchAdapter:
                     **candidate_result.transport_metadata,
                     "attempts": attempt,
                     "provider_sub_attempts": list(provider_sub_attempts),
-                    "first_byte_retry_policy": self.first_byte_retry_policy.to_dict(),
                 },
             )
 
             if outcome.classification == "suitable":
-                return replace(
-                    candidate_result,
-                    transport_metadata={
-                        **candidate_result.transport_metadata,
-                        "preflight": outcome.to_metadata(),
-                    },
-                )
-
-            if outcome.reason_code == "first_byte_timeout":
-                if first_byte_failures < self.first_byte_retry_policy.retries:
-                    first_byte_failures += 1
-                    continue
-                outcome = self._first_byte_exhausted(outcome, attempt)
                 return replace(
                     candidate_result,
                     transport_metadata={
@@ -407,7 +416,9 @@ class BoundedFirecrawlSearchAdapter:
                 )
 
             if outcome.retryable:
-                if transient_failures < max_transient_retries:
+                if transient_failures < max_transient_retries and self._time_left(
+                    started
+                ):
                     transient_failures += 1
                     continue
                 outcome = outcome.with_retry_exhausted()
@@ -432,25 +443,9 @@ class BoundedFirecrawlSearchAdapter:
             "reason_code": outcome.reason_code,
             "exit_code": command_result.returncode,
             "elapsed_seconds": command_result.elapsed_seconds,
-            "first_byte_seconds": command_result.first_byte_seconds,
             "timeout_reason": command_result.timeout_reason,
             "cancelled": command_result.cancelled,
         }
-
-    @staticmethod
-    def _first_byte_exhausted(
-        outcome: CandidatePreflightResult, attempts: int
-    ) -> CandidatePreflightResult:
-        return replace(
-            outcome,
-            reason_code="first_byte_timeout",
-            reason=(
-                "first-byte timeout retry budget exhausted; "
-                f"bounded_attempts={attempts}; last_reason={outcome.reason}"
-            ),
-            retryable=False,
-            terminal=True,
-        )
 
     def _terminal_result(
         self,
@@ -481,7 +476,6 @@ class BoundedFirecrawlSearchAdapter:
             "attempts": attempts,
             "operation": "candidate_scrape",
             "deadline_policy": self.deadline_policy.to_dict(),
-            "first_byte_retry_policy": self.first_byte_retry_policy.to_dict(),
             "provider_sub_attempts": list(provider_sub_attempts or ()),
             "content_type": self._content_type(metadata),
             "elapsed_seconds": total_elapsed,
@@ -491,7 +485,6 @@ class BoundedFirecrawlSearchAdapter:
             transport.update(
                 {
                     "exit_code": command_result.returncode,
-                    "first_byte_seconds": command_result.first_byte_seconds,
                     "provider_operation_seconds": command_result.elapsed_seconds,
                     "timeout_reason": command_result.timeout_reason,
                     "cancelled": command_result.cancelled,
@@ -508,62 +501,26 @@ class BoundedFirecrawlSearchAdapter:
             responded_at=responded_at,
         )
 
-    def _run_command(
-        self,
-        cmd: list[str],
-        *,
-        first_byte_timeout_seconds: float,
-        operation_timeout_seconds: float,
-    ) -> ProviderCommandResult:
-        if isinstance(self.runner, BoundedSubprocessRunner):
-            return self.runner.run(
-                cmd,
-                first_byte_timeout_seconds=first_byte_timeout_seconds,
-                operation_timeout_seconds=operation_timeout_seconds,
-            )
-        run_method = getattr(self.runner, "run", None)
-        if callable(run_method):
-            result = run_method(
-                cmd,
-                first_byte_timeout_seconds=first_byte_timeout_seconds,
-                operation_timeout_seconds=operation_timeout_seconds,
-            )
-            if isinstance(result, ProviderCommandResult):
-                return result
+    def _time_left(self, started: float) -> float:
+        limit = self.deadline_policy.page_timeout_seconds
+        return max(0.0, limit - (time.monotonic() - started))
 
+    def _run_command(
+        self, cmd: list[str], timeout_seconds: float
+    ) -> ProviderCommandResult:
+        run = getattr(self.runner, "run", None)
+        if callable(run):
+            return run(cmd, timeout_seconds=timeout_seconds)
         started = time.monotonic()
-        kwargs: dict[str, Any] = {}
-        try:
-            signature = inspect.signature(self.runner)
-            if "timeout" in signature.parameters or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD
-                for p in signature.parameters.values()
-            ):
-                kwargs["timeout"] = operation_timeout_seconds
-        except (TypeError, ValueError):
-            pass
-        raw_result = self.runner(cmd, **kwargs)  # type: ignore[misc,operator]
-        elapsed = time.monotonic() - started
+        raw_result = self.runner(cmd, timeout=timeout_seconds)  # type: ignore[misc,operator]
         if isinstance(raw_result, ProviderCommandResult):
             return raw_result
         code, stdout, stderr = raw_result
-        first_byte = elapsed if stdout or stderr else None
-        timeout_reason = None
-        cancelled = False
-        if first_byte is None and elapsed > first_byte_timeout_seconds:
-            timeout_reason = "first_byte_timeout"
-            cancelled = True
-        elif elapsed > operation_timeout_seconds:
-            timeout_reason = "provider_operation_timeout"
-            cancelled = True
         return ProviderCommandResult(
             returncode=int(code),
             stdout=bytes(stdout),
             stderr=str(stderr),
-            elapsed_seconds=elapsed,
-            first_byte_seconds=first_byte,
-            timeout_reason=timeout_reason,
-            cancelled=cancelled,
+            elapsed_seconds=time.monotonic() - started,
         )
 
     @staticmethod

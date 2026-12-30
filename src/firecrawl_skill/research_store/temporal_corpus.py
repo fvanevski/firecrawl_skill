@@ -22,12 +22,9 @@ from .read_models import CandidateRecord
 from .temporal_candidate import (
     canonical_temporal_signal_precision,
     extract_document_temporal_signals,
+    only_page_labels,
     parse_provider_datetime,
     resolve_consistent_temporal_values,
-)
-from .temporal_resolution import (
-    MAX_TEMPORAL_PROVENANCE_PROBES_PER_RUN,
-    resolve_document_temporal_provenance,
 )
 
 _BLOCKING_SIGNAL_STATUSES = {
@@ -62,80 +59,15 @@ class TemporalCorpusService:
         with self.uow_factory() as uow:
             return uow.candidates.get_candidate(candidate_id)
 
-    def _resolve_document_provenance(
-        self,
-        *,
-        candidate: CandidateRecord,
-        request: IngestRequest,
-        document: dict[str, Any],
-        resolution_input_sha256: str,
-    ) -> dict[str, Any]:
-        """Run or replay one persisted bounded provenance-resolution pass."""
-
-        run_value = candidate.run_id
-        if run_value in (None, ""):
-            # Compatibility/test-double path: without durable run identity there
-            # is no authority for the persisted run-scoped resolver. Canonical
-            # document extraction still proceeds below without fabricating it.
-            return {}
-        run_id = UUID(str(run_value))
-        content_sha256 = hashlib.sha256(request.content).hexdigest()
-        candidate_id = str(candidate.candidate_id)
-        with self.uow_factory() as uow:
-            events = uow.runs.list_events(
-                run_id,
-                event_type="temporal.provenance_resolution",
-                limit=MAX_TEMPORAL_PROVENANCE_PROBES_PER_RUN,
-                offset=0,
-                for_update=True,
-            )
-            for event in events:
-                payload = event.get("payload") or {}
-                if not isinstance(payload, dict):
-                    continue
-                persisted_input_sha256 = payload.get("resolution_input_sha256")
-                if persisted_input_sha256 in (None, ""):
-                    persisted_input_sha256 = payload.get("content_sha256")
-                if (
-                    str(payload.get("candidate_id") or "") == candidate_id
-                    and persisted_input_sha256 == resolution_input_sha256
-                    and isinstance(payload.get("resolution"), dict)
-                ):
-                    return dict(payload["resolution"])
-
-            ordinal = len(events) + 1
-            resolution = resolve_document_temporal_provenance(
-                document,
-                retrieved_at=request.retrieved_at,
-                run_probe_ordinal=ordinal,
-            )
-            if resolution.get("attempted") is True:
-                payload = {
-                    "candidate_id": candidate_id,
-                    "content_sha256": content_sha256,
-                    "resolution_input_sha256": resolution_input_sha256,
-                    "resolution": resolution,
-                }
-                uow.runs.append_event(
-                    run_id,
-                    "temporal.provenance_resolution",
-                    "system",
-                    (
-                        "temporal-provenance-resolution:"
-                        f"{candidate_id}:{resolution_input_sha256}"
-                    ),
-                    actor_identifier="TemporalCorpusService",
-                    payload=payload,
-                )
-                uow.commit()
-            return resolution
-
     @staticmethod
     def _resolve_authority(
         observations: list[tuple[str, Any, str, str | None]],
     ) -> tuple[datetime | None, str, str]:
         """Resolve explicit observations without precedence-based guessing."""
 
+        others = [item for item in observations if item[0] != "page_label"]
+        if any(v or status in _BLOCKING_SIGNAL_STATUSES for _, v, status, _ in others):
+            observations = others
         parsed: list[tuple[str, Any, str | None]] = []
         invalid = False
         conflict = False
@@ -165,7 +97,7 @@ class TemporalCorpusService:
         sources = {source for source, _, _ in parsed}
         if sources == {"candidate"}:
             authority = "explicit_provider_only"
-        elif sources == {"document"}:
+        elif sources in ({"document"}, {"page_label"}):
             authority = "explicit_signal_only"
         elif sources == {"request"}:
             authority = "explicit_request_only"
@@ -222,36 +154,6 @@ class TemporalCorpusService:
                     "byte_length": len(sidecar_bytes),
                 }
 
-        combined_document = {
-            **document,
-            "publication_signals": [
-                *(document.get("publication_signals") or []),
-                *(sidecar_document.get("publication_signals") or []),
-            ],
-            "update_signals": [
-                *(document.get("update_signals") or []),
-                *(sidecar_document.get("update_signals") or []),
-            ],
-            "structured_temporal_segments": [
-                *(document.get("structured_temporal_segments") or []),
-                *(sidecar_document.get("structured_temporal_segments") or []),
-            ],
-        }
-        resolution_hasher = hashlib.sha256()
-        resolution_hasher.update(request.content)
-        if sidecar_bytes:
-            resolution_hasher.update(b"\0temporal-provenance-sidecar\0")
-            resolution_hasher.update(sidecar_mime_type.encode("utf-8"))
-            resolution_hasher.update(b"\0")
-            resolution_hasher.update(sidecar_bytes)
-        resolution_input_sha256 = resolution_hasher.hexdigest()
-        resolution = self._resolve_document_provenance(
-            candidate=candidate,
-            request=request,
-            document=combined_document,
-            resolution_input_sha256=resolution_input_sha256,
-        )
-
         candidate_publication = candidate.published_at
         candidate_publication_status = str(
             signals.get("publication_status")
@@ -276,7 +178,9 @@ class TemporalCorpusService:
                         candidate_publication_precision,
                     ),
                     (
-                        "document",
+                        "page_label"
+                        if only_page_labels(document.get("publication_signals") or [])
+                        else "document",
                         document_publication,
                         str(document.get("publication_status") or "unknown"),
                         canonical_temporal_signal_precision(
@@ -318,7 +222,9 @@ class TemporalCorpusService:
                     candidate_update_precision,
                 ),
                 (
-                    "document",
+                    "page_label"
+                    if only_page_labels(document.get("update_signals") or [])
+                    else "document",
                     document_update,
                     str(document.get("update_status") or "unknown"),
                     canonical_temporal_signal_precision(
@@ -363,18 +269,12 @@ class TemporalCorpusService:
             ),
             "sidecar_update_signals": sidecar_document.get("update_signals", []),
             "temporal_sidecar": sidecar_descriptor,
-            "structured_temporal_segments": combined_document.get(
-                "structured_temporal_segments", []
-            ),
+            "structured_temporal_segments": [
+                *(document.get("structured_temporal_segments") or []),
+                *(sidecar_document.get("structured_temporal_segments") or []),
+            ],
             "publication_authority": publication_authority,
             "update_authority": update_authority,
-            "source_semantics": document.get("source_semantics") or {},
-            "event_at": resolution.get("event_at"),
-            "event_status": resolution.get("event_status") or "unknown",
-            "event_authority": resolution.get("event_authority") or "none",
-            "state_observed_at": resolution.get("state_observed_at"),
-            "state_authority": resolution.get("state_authority") or "none",
-            "resolution": resolution,
             "retrieval_is_publication": False,
             "retrieval_is_update": False,
         }

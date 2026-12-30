@@ -47,16 +47,14 @@ A completed lifecycle whose exact canonical handoff cannot be verified is not re
 
 ## Human-decision boundary
 
-Only genuine human decisions cross the controller boundary:
+Only a run started with `--curated` waits for a person:
 
 ```bash
 scripts/fresearch action 'oa_<uuid>'
-scripts/fresearch approve 'oa_<uuid>' --reason '<reason>' --authorized-by '<human>'
 scripts/fresearch curate 'oa_<uuid>' --retain '<subject-uuid>' --reject-rest --reason '<reason>' --authorized-by '<human>'
-scripts/fresearch fork 'oa_<uuid>' '<revised objective>' --reason '<reason>' --authorized-by '<human>'
 ```
 
-Soft candidate-budget exceptions require explicit durable authorization; hard violations are not approvable. Curated mode requires one bounded authoritative selection. A material scope change creates a child run with explicit lineage rather than mutating the parent run's legal evidence meaning.
+The limits on pages considered and pages read have no exceptions. To change an objective, start a new run.
 
 ## State machine
 
@@ -159,6 +157,6 @@ scripts/research-db verify-blobs
 scripts/research-db doctor
 ```
 
-Never edit ledgers, synthesize state from exports, or let Qdrant/Valkey/local files become workflow authority. Explicit low-level reopen remains a specialist operation for intentional same-lifecycle work; it is not the normal response to a completed controller run. Material scope change uses the durable controller fork/child-run boundary.
+Never edit ledgers, synthesize state from exports, or let Qdrant/Valkey/local files become workflow authority. A run that has ended stays ended; new work is a new run. So is a question whose scope changes.
 
 The clean schema head is `0038_postgres_authority`. See `migration-guide.md` for the exact legacy-tree import boundary.

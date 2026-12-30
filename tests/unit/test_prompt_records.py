@@ -185,3 +185,33 @@ def test_the_correction_of_a_retry_is_stored_as_sent() -> None:
     )
     metadata = uow.semantic_calls.finalize_semantic_call.call_args.args[3]
     assert metadata["attempts"][1]["prompt_addition"] == sent
+
+
+def test_our_credentials_are_removed_in_the_form_an_address_gives_them(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("SOME_API_KEY", "ab+cd/ef 12==")
+    for form in (
+        "ab%2Bcd%2Fef%2012%3D%3D",
+        "ab%2bcd%2fef%2012%3d%3d",
+        "ab%2Bcd%2Fef+12%3D%3D",
+    ):
+        assert model_gateway._redact(f"q={form}.") == "q=[REDACTED]."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "default password: none",
+        "the password = required",
+        '"api_key": null',
+        "client_secret: optional",
+    ],
+)
+def test_a_statement_about_a_password_is_no_password(text: str) -> None:
+    assert redact_sensitive(text) == text
+
+
+@pytest.mark.parametrize("value", ["none-such-9", "nonesuch", "true-blue1"])
+def test_a_password_that_begins_like_such_a_word_is_removed(value: str) -> None:
+    assert value not in redact_sensitive(f"password: {value}")

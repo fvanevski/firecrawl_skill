@@ -16,14 +16,18 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
 
 from firecrawl_skill.research_store.postgres import connect, migrate
+from firecrawl_skill.research_store.store_admin import blob_health
 
 REPO = Path(__file__).resolve().parents[2]
 TEST_DSN = os.environ.get("RESEARCH_STORE_TEST_DATABASE_URL") or ""
@@ -76,9 +80,27 @@ class World:
         self.nonsense: set[str] = set()
         self.refusals: list[tuple[int, str]] = []
         self.hanging: set[str] = set()
+        self.slow: set[str] = set()
+        self.at_once = self.most_at_once = 0
+        self.reads: Counter[str] = Counter()
         self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
         self.failing_search = ""
         self.unreadable: set[str] = set()
+        self.refusing: set[str] = set()
+        self.challenged: set[str] = set()
+        self.verdict = ("supported", "supports")
+        self.extra_citations: list[str] = []
+        self.beside_the_question = False
+        self.last_disagrees = False
+        self.outdated = False
+        self.invented = ""
+        self.no_answers: set[str] = set()
+        self.corrected: Any = lambda answer: answer
+        self.other_browser_says: Any = None
+        self.unchecked_citations = 0
+        self.temporal: dict[str, Any] = {}
+        self.ambiguities: list[str] = []
+        self.named_pages: list[str] = []
         self._lock = threading.Lock()
         self._stop_at: tuple[str, int] | None = None
         self._reached = threading.Event()
@@ -123,8 +145,13 @@ class World:
             raise RuntimeError("simulated outage")
 
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
-        if argv[0] in self.hanging:
+        if argv[0] in self.hanging or argv[1] in self.slow:
+            with self._lock:
+                self.at_once += 1
+                self.most_at_once = max(self.most_at_once, self.at_once)
             time.sleep(3)
+            with self._lock:
+                self.at_once -= 1
         if argv[0] in self.down:
             self.events[f"refused {argv[0]}"] += 1
             return {"error": f"Error: {self.outage}"}
@@ -141,13 +168,19 @@ class World:
                 if self.only_for.get(url, "") in query
             ]
             return {"success": True, "data": {"web": web}}
+        if argv[0] == "parse":
+            html = Path(argv[1]).read_text()
+            return {"markdown": html, "metadata": {"url": "https://parser.test/x"}}
         url = argv[1]
         self.seen("scrape")
         self.events[f"scrape {url}"] += 1
+        self.reads[url] += 1
         if url in self.no_reply:
             return {"error": "Error: Request failed with status code 502"}
         if url in self.unreadable:
             return {"error": "Error: the page could not be read"}
+        if url in self.refusing:
+            return {"markdown": "Forbidden", "metadata": {"statusCode": 403}}
         return {
             "markdown": f"# Reference manual\n\n{self.pages[url]}\n\n" + FILLER,
             "metadata": {
@@ -158,16 +191,31 @@ class World:
             },
         }
 
+    def other_browser(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The service that reads pages which refuse Firecrawl."""
+        url = body["url"]
+        self.events[f"other browser {url}"] += 1
+        self.seen("other browser")
+        text = f"# Reference manual\n\n{self.pages[url]}\n\n{FILLER}\n\n{FILLER}"
+        if url in self.challenged:
+            text = "Checking your browser before you can continue"
+        solution = {"status": 200, "url": url, "response": text}
+        return {"status": "ok", "solution": solution | (self.other_browser_says or {})}
+
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
+        # Some model servers refuse a request with this keyword.
+        assert '"format":' not in json.dumps(schema)
         prompt = body["messages"][-1]["content"]
         self.prompts.append((body["messages"][0]["content"], prompt))
         for field, step in (
             ("research_questions", self._intent),
             ("queries", self._plan),
             ("labels", self._labels),
+            ("selections", self._selections),
             ("claims", self._claims),
             ("evaluations", self._bindings),
+            ("corrections", self._corrections),
         ):
             if field in schema:
                 self.seen(step.__name__.strip("_"))
@@ -177,35 +225,26 @@ class World:
         raise AssertionError(f"unexpected model step: {sorted(schema)}")
 
     def _intent(self, _prompt: str) -> dict[str, Any]:
-        temporal = dict.fromkeys(
-            (
-                "relative_quantity",
-                "relative_unit",
-                "freshness_basis",
-                "publication_start",
-                "publication_end",
-                "event_start",
-                "event_end",
-                "as_of",
-            )
-        )
         return {
-            "schema_version": "smart-objective-intent-v2",
+            "schema_version": "smart-objective-intent-v3",
             "objective": "__BOUND_BY_CONTROLLER__",
             "research_questions": list(self.answers),
             "entities": [],
             "jurisdictions": [],
             "user_constraints": [],
-            "exact_source_requirements": [],
+            "exact_source_requirements": [
+                {"canonical_url": url} for url in self.named_pages
+            ],
             "temporal": {
-                **temporal,
                 "kind": "none",
-                "temporal_basis": "none",
-                "uncertainty": "none",
-                "rationale": "no dates",
+                "start": None,
+                "end": None,
+                "last_quantity": None,
+                "last_unit": None,
+                **self.temporal,
             },
             "assumptions": [],
-            "ambiguities": [],
+            "ambiguities": self.ambiguities,
         }
 
     def _plan(self, prompt: str) -> dict[str, Any]:
@@ -251,6 +290,29 @@ class World:
             ],
         }
 
+    def _selections(self, prompt: str) -> dict[str, Any]:
+        """Choose the passage of each named page that answers each question."""
+        payload = _json_after(prompt)
+        chosen = []
+        for item in payload["coverage_items"]:
+            answer = self.answers.get(item["text"], "")
+            for need in payload["exact_source_requirements"]:
+                usable = [
+                    value["passage_id"]
+                    for value in need["passages"]
+                    if answer and answer in value["text"]
+                ]
+                chosen.append(
+                    {
+                        "coverage_item_id": item["coverage_item_id"],
+                        "requirement_id": need["requirement_id"],
+                        "source_passage_id": usable[0] if usable else None,
+                        "evidence_usable": bool(usable),
+                        "rationale": "It states the answer." if usable else "None.",
+                    }
+                )
+        return {"selections": chosen}
+
     def _claims(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
         classes = [need["source_class"] for need in payload["required_source_classes"]]
@@ -259,46 +321,69 @@ class World:
         claims = []
         for item in payload["coverage_items"]:
             answer = self.answers.get(item.get("text", ""), "")
-            passage = next(
-                (
-                    value["passage_id"]
-                    for value in payload["passages"]
-                    if answer and answer in value["text"]
-                ),
-                None,
-            )
+            cited = [
+                value["passage_id"]
+                for value in payload["passages"]
+                if answer and answer in value["text"]
+            ][:4]
             claims.append(
                 {
                     "coverage_item_id": item["coverage_item_id"],
-                    "answered": passage is not None,
-                    "source_passage_id": passage,
-                    "gap": "" if passage else "no page states it",
-                    "statement": answer if passage else "",
+                    "answered": bool(cited),
+                    "source_passage_ids": cited + self.extra_citations * bool(cited),
+                    "gap": "" if cited else "no page states it",
+                    "statement": f"{answer}{self.invented}" if cited else "",
                     "authority_class": (classes or ["unclassified"])[0],
                     "freshness_status": "not_applicable",
                 }
             )
         return {"claims": claims}
 
-    def _bindings(self, prompt: str) -> dict[str, Any]:
-        payload = _json_after(prompt)
+    def _corrections(self, prompt: str) -> dict[str, Any]:
         return {
-            "evaluations": [
+            "corrections": [
                 {
                     "claim_id": claim["claim_id"],
-                    "semantic_status": "supported",
-                    "bindings": [
-                        {
-                            "passage_ids": [passage],
-                            "relationship": "supports",
+                    "answer": self.corrected(claim["answer"]),
+                }
+                for claim in _json_after(prompt)["claims"]
+            ]
+        }
+
+    def _bindings(self, prompt: str) -> dict[str, Any]:
+        payload = _json_after(prompt)
+        skipped = self.unchecked_citations
+        self.unchecked_citations = 0
+        return {
+            "evaluations": {
+                claim["claim_id"]: {
+                    "unstated": (
+                        unstated := "the date"
+                        if self.beside_the_question
+                        else self.invented * (self.invented in claim["statement"])
+                    ),
+                    "all_stated": not unstated,
+                    "outdated": self.outdated,
+                    "answers_question": not self.beside_the_question
+                    and claim["statement"] not in self.no_answers,
+                    "semantic_status": self.verdict[0],
+                    "bindings": {
+                        passage: {
+                            "relationship": (
+                                "contradicts"
+                                if self.last_disagrees and number
+                                else self.verdict[1]
+                            ),
                             "confidence": 0.9,
                             "uncertainty": "",
                         }
-                        for passage in claim["required_passage_ids"]
-                    ],
+                        for number, passage in enumerate(
+                            claim["required_passage_ids"][skipped:]
+                        )
+                    },
                 }
                 for claim in payload["claims"]
-            ]
+            }
         }
 
 
@@ -327,6 +412,8 @@ def _serve(world: World) -> ThreadingHTTPServer:
             try:
                 if self.path == "/firecrawl":
                     self._reply(world.firecrawl(body))
+                elif self.path == "/browser":
+                    self._reply(world.other_browser(body))
                 elif self.path.endswith("/embeddings"):
                     world.seen("embedding")
                     texts = body["input"]
@@ -367,6 +454,7 @@ class Lab:
         self.world = world
         self.server = _serve(world)
         url = f"http://127.0.0.1:{self.server.server_port}"
+        self.other_browser = {"PAGE_FALLBACK_URL": f"{url}/browser"}
         name = f"whole_{uuid4().hex[:12]}"
         base = TEST_DSN.rsplit("/", 1)[0]
         with connect(TEST_DSN) as connection:
@@ -502,6 +590,11 @@ def template() -> str:
     return name
 
 
+def _stored_files(run: Lab) -> dict[str, Any]:
+    config = SimpleNamespace(blob_root=Path(run.env["BLOB_ROOT"]))
+    return blob_health(config, database_fn=lambda _config: connect(run.dsn))
+
+
 @pytest.fixture
 def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
     made: list[Lab] = []
@@ -519,6 +612,8 @@ def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
             "ON r.id = c.run_id WHERE c.status = 'running' "
             "AND r.state IN ('completed', 'partial', 'failed', 'cancelled')"
         ), "a finished run still has a model call open"
+        unreferenced = _stored_files(item)["unreferenced_inventory"]
+        assert unreferenced == [], "a stored file belongs to nothing"
 
 
 QUESTION = "What is the default port of Zeddb?"
@@ -591,8 +686,8 @@ def test_a_killed_run_can_be_continued(lab: Any, event: str, count: int) -> None
     world.stop_at(event, count)
     run_id = run.kill(run.start("run", BOTH))
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
-    # Only a page that was being read when the run died may be read again.
-    assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
+    # Only pages that were being read when the run died may be read again.
+    assert max(world.reads.values()) <= 1 + (event == "scrape")
     assert world.events["search"] <= 2 + (event == "search"), world.events
 
 
@@ -628,9 +723,11 @@ def test_a_run_killed_while_saving_can_be_continued(lab: Any, table: str) -> Non
     run = lab(world)
     run_id = run.kill_before_write(["run", BOTH], table)
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
-    # Killed at "documents", the run was still saving the page it had just read.
-    # That page was not stored, so it alone is read again.
-    assert world.events["scrape"] == len(world.pages) + (table == "documents")
+    # Killed at "documents", the run was still saving the first page it had read.
+    # Neither that page nor the others being read were stored.
+    again = {url for url, times in world.reads.items() if times > 1}
+    assert bool(again) == (table == "documents")
+    assert max(world.reads.values()) <= 2
 
 
 @pytest.mark.parametrize(
@@ -644,8 +741,11 @@ def test_a_run_killed_in_its_second_round_can_be_continued(
     run = lab(world)
     world.stop_at(event, count)
     run_id = run.kill(run.start("run", QUESTION))
+    kept = {url for (url,) in run.sql("SELECT canonical_url FROM sources")}
     _assert_completed(run.run("continue", run_id), world, ANSWER)
-    assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
+    assert all(world.reads[url] == 1 for url in kept), (kept, world.reads)
+    if event == "scrape":
+        assert set(first) <= kept
 
 
 def _frun(run: Lab, command: str, *args: str, **env: str) -> tuple[int, str]:
@@ -1168,7 +1268,7 @@ def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
 def test_a_search_left_hanging_is_run_again(lab: Any, planned: int) -> None:
     rounds = [_pages("other", OTHER), _pages("docs", ANSWER)][-planned:]
     run = lab(World({QUESTION: ANSWER}, rounds))
-    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
     run.world.stop_at("plan", planned)
     process = run.start("run", QUESTION, **env)
     assert run.world.wait_until_stopped()
@@ -1189,7 +1289,8 @@ def test_a_result_says_when_no_page_could_be_read(lab: Any) -> None:
     result = lab(world).run("run", QUESTION)
     assert result["disposition"] == "terminal_partial"
     assert any(
-        "none of the 2 pages" in text and "page could not be read" in text
+        "2 of the 2 pages chosen could not be read" in text
+        and "page could not be read" in text
         for text in result["handoff"]["limitations"]
     )
 
@@ -1222,15 +1323,11 @@ def test_frun_names_a_postgresql_outage(lab: Any, command: tuple[str, ...]) -> N
     assert "ERROR: PostgreSQL could not be used" in err and "Traceback" not in err
 
 
-def test_a_page_that_never_gets_a_reply_does_not_stop_a_run_for_ever(lab: Any) -> None:
+def test_one_page_without_a_reply_does_not_stop_a_run(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
     run.world.no_reply = {url for url, text in run.world.pages.items() if text == OTHER}
     assert len(run.world.no_reply) == 1
-    result = run.run("run", QUESTION)
-    for _ in range(2):
-        _assert_paused(result, "Firecrawl")
-        result = run.run("continue", result["run_id"])
-    _assert_completed(result, run.world, ANSWER)
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
 
 
 @pytest.mark.parametrize("step", ["search", "scrape", "claims"])
@@ -1387,6 +1484,13 @@ _NEW_PACKET_CLAIM = (
         ),
         (["DELETE FROM research_specs"], "completion"),
         (["UPDATE chunks SET text='Port 1 is used.'"], "stored_pages"),
+        (
+            [
+                "UPDATE chunks SET text='Port 1 is used.',content_sha256="
+                "encode(sha256(convert_to('Port 1 is used.','UTF8')),'hex')"
+            ],
+            "stored_pages",
+        ),
         (["DELETE FROM chunks"], "stored_pages"),
         (["DELETE FROM documents"], "stored_pages"),
         (["DELETE FROM asset_snapshots"], "stored_pages"),
@@ -1402,6 +1506,7 @@ _NEW_PACKET_CLAIM = (
         "question",
         "no question",
         "page text",
+        "page text and its hash",
         "no page text",
         "no document",
         "no snapshot",
@@ -1497,8 +1602,8 @@ def test_an_unusable_model_answer_does_not_end_a_curated_run(
 ) -> None:
     run, run_id = _curated(lab, _half_answered())
     run.world.nonsense = {step}
-    for _ in range(4):
-        code, said = _frun(run, "finish", run_id, "--outcome", "partial")
+    for outcome in ("satisfied", "partial"):
+        code, said = _frun(run, "finish", run_id, "--outcome", outcome)
         assert code == 1 and "same command" in said, said
         assert "Traceback" not in said
     assert run.sql("SELECT state::text FROM research_runs") == [("coverage_review",)]
@@ -1603,3 +1708,829 @@ def test_every_prompt_of_a_run_can_be_shown_as_it_was_sent(lab: Any) -> None:
         "prompts", "--run", run_id, "--stage", "claim_extraction", script="finspect"
     )["items"]
     assert ANSWER in json.dumps(claims["answers"])
+
+
+def test_a_page_that_could_not_be_read_is_named_next_to_the_gap(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.unreadable = {url for url, text in world.pages.items() if text == ANSWER}
+    result = lab(world).run("run", QUESTION)
+    assert _open_questions(result) == {QUESTION: "no page states it"}
+    (url,) = world.unreadable
+    said = " ".join(result["handoff"]["limitations"])
+    assert f"1 of the 2 pages chosen could not be read: {url}" in said, said
+    assert "page could not be read" in said
+
+
+def _refused(world: World) -> str:
+    (url,) = world.refusing = {u for u, text in world.pages.items() if text == ANSWER}
+    return url
+
+
+def test_a_page_that_refuses_firecrawl_is_read_another_way(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    url = _refused(world)
+    run = lab(world)
+    result = run.run("run", QUESTION, **run.other_browser)
+    _assert_completed(result, world, ANSWER)
+    assert world.events[f"other browser {url}"] == 1
+    assert world.events["other browser"] == 1, "a readable page was sent there"
+    methods = run.sql(
+        "SELECT c.canonical_url, a.method::text, a.exit_status::text "
+        "FROM extraction_attempts a JOIN search_candidates c ON c.id = a.candidate_id"
+    )
+    assert {method for page, method, _ in methods if page == url} == {"browser_capable"}
+    assert {method for page, method, _ in methods if page != url} == {
+        "firecrawl_main_content"
+    }
+    stored = run.sql("SELECT canonical_url FROM sources")
+    assert (url,) in stored
+    code = run.start("integrity", result["run_id"], script="research-db")
+    assert code.wait(timeout=RUN_SECONDS) == 0
+
+
+@pytest.mark.parametrize("problem", ["off", "down", "challenge", "excluded"])
+def test_a_page_nobody_can_read_stays_unread(lab: Any, problem: str) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    url = _refused(world)
+    run = lab(world)
+    env = {} if problem == "off" else dict(run.other_browser)
+    if problem == "down":
+        world.down = {"other browser"}
+    if problem == "challenge":
+        world.challenged = {url}
+    if problem == "excluded":
+        env["PAGE_FALLBACK_EXCLUDE"] = f"other.test, {urlsplit(url).hostname}"
+    result = run.run("run", QUESTION, **env)
+    assert result["lifecycle_state"] == "partial", result
+    assert _open_questions(result) == {QUESTION: "no page states it"}
+    assert f"could not be read: {url} (HTTP status 403" in json.dumps(
+        result["handoff"]["limitations"]
+    )
+    asked = 1 if problem in ("down", "challenge") else 0
+    assert world.events[f"other browser {url}"] == asked
+    assert (url,) not in run.sql(
+        "SELECT s.canonical_url FROM asset_snapshots a JOIN sources s "
+        "ON s.id = a.source_id"
+    )
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"response": f"<base href='http://[bad'>{ANSWER} {FILLER} {FILLER}"},
+        {"url": "http://[bad"},
+        {"response": f"\ud800 {ANSWER} {FILLER} {FILLER}"},
+    ],
+    ids=["base", "address", "half a character"],
+)
+def test_an_odd_page_from_the_other_browser_does_not_stop_a_run(
+    lab: Any, odd: dict[str, Any]
+) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    _refused(world)
+    world.other_browser_says = odd
+    run = lab(world)
+    result = run.run("run", QUESTION, **run.other_browser)
+    assert result["exit"] == 0, result
+    assert result["lifecycle_state"] in {"completed", "partial"}
+
+
+def test_a_run_killed_while_a_page_is_read_another_way_goes_on(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    _refused(world)
+    run = lab(world)
+    run.env |= run.other_browser
+    world.stop_at("other browser")
+    run_id = run.kill(run.start("run", QUESTION))
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
+
+
+def test_unread_pages_are_not_listed_when_nothing_is_missing(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.unreadable = {url for url, text in world.pages.items() if text == OTHER}
+    result = lab(world).run("run", QUESTION)
+    _assert_completed(result, world, ANSWER)
+    assert result["handoff"]["limitations"] == []
+
+
+def test_a_true_statement_beside_the_question_is_no_answer(lab: Any) -> None:
+    """Who leads a company now does not say who led it on another date."""
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.beside_the_question = True
+    run = lab(world)
+    result = run.run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    (gap,) = _open_questions(result).values()
+    assert "the date" in gap
+    asked = [prompt for _system, prompt in world.prompts if '"statement"' in prompt]
+    assert asked and all(QUESTION in prompt for prompt in asked), asked[0][:700]
+    code = run.start("integrity", result["run_id"], script="research-db")
+    assert code.wait(timeout=RUN_SECONDS) == 0
+
+
+INVENTED = " It was chosen by Ada on 19 December 2023."
+
+
+def _without_invention(answer: str) -> str:
+    return answer.replace(INVENTED, "")
+
+
+def _answer_with_invention(lab: Any, corrected: Any) -> tuple[Any, dict[str, Any]]:
+    """Ask two questions; the answer to each says more than its page."""
+    second = "Who wrote Zeddb?"
+    answers = {QUESTION: ANSWER, second: "Zeddb was written by Mo."}
+    world = World(answers, [_pages("docs", *answers.values())])
+    world.invented = INVENTED
+    world.corrected = corrected
+    run = lab(world)
+    result = run.run("run", f"{QUESTION} {second}")
+    code = run.start("integrity", result["run_id"], script="research-db")
+    assert code.wait(timeout=RUN_SECONDS) == 0
+    return world, result
+
+
+def test_what_no_source_states_is_taken_out_of_an_answer(lab: Any) -> None:
+    world, result = _answer_with_invention(lab, _without_invention)
+    _assert_completed(result, world, *world.answers.values())
+    claims = result["handoff"]["citation_ready"]["claims"]
+    assert {claim["statement"] for claim in claims} == set(world.answers.values())
+    assert all("left out" in claim["uncertainty"] for claim in claims)
+    assert world.events["corrections"] == 1
+    assert world.events["bindings"] == 2
+
+
+def test_an_answer_that_is_itself_unstated_is_refused(lab: Any) -> None:
+    _world, result = _answer_with_invention(
+        lab, lambda text: _without_invention(text) if ANSWER in text else ""
+    )
+    assert result["lifecycle_state"] == "partial", result
+    (gap,) = _open_questions(result).values()
+    assert "Ada" in gap
+    (claim,) = [
+        claim
+        for claim in result["handoff"]["citation_ready"]["claims"]
+        if claim["semantic_status"] == "supported"
+    ]
+    assert claim["statement"] == ANSWER
+
+
+def test_a_corrected_answer_is_checked_again(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.invented = INVENTED
+    world.corrected = lambda _text: "Zeddb has a port."
+    world.no_answers = {"Zeddb has a port."}
+    result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    assert set(_open_questions(result)) == {QUESTION}
+
+
+def test_a_remark_that_changes_nothing_stays_with_the_answer(lab: Any) -> None:
+    world, result = _answer_with_invention(lab, lambda text: text)
+    assert result["lifecycle_state"] == "completed", result
+    claims = result["handoff"]["citation_ready"]["claims"]
+    assert all("Ada" in claim["uncertainty"] for claim in claims)
+    said = result["handoff"]["limitations"]
+    assert len(said) == 2 and all("do not state all" in text for text in said)
+    assert world.events["bindings"] == 1
+
+
+def test_a_state_that_has_ended_does_not_answer_a_question_about_now(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.outdated = True
+    world.invented = INVENTED
+    result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    (gap,) = _open_questions(result).values()
+    assert "has changed by today" in gap
+    assert world.events["corrections"] == 0
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        ("Is Node.js 26 LTS?", "Node.js 26 is LTS."),
+        ("Zeddb 3.15 came out in?", "Zeddb 3.15.3 came out in May."),
+        ("Does Zeddb speak TCP/IP?", "Zeddb speaks tcp/ip only."),
+    ],
+)
+def test_a_saved_page_is_found_by_part_of_a_joined_word(
+    lab: Any, question: str, answer: str
+) -> None:
+    run = lab(World({question: answer}, [_pages("docs", answer, OTHER)]))
+    _assert_completed(run.run("run", question), run.world, answer)
+    run.world.down.add("search")
+    _assert_completed(run.run("run", question), run.world, answer)
+
+
+def test_a_run_goes_on_after_trouble_with_a_correction(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.invented = INVENTED
+    world.corrected = _without_invention
+    world.nonsense = {"corrections"}
+    run = lab(world)
+    result = run.run("run", QUESTION)
+    assert result["disposition"] == "blocked", result
+    world.nonsense = set()
+    world.stop_at("corrections")
+    run_id = run.kill(run.start("continue", result["run_id"]))
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
+
+
+def test_a_source_that_disagrees_with_the_answer_is_mentioned(lab: Any) -> None:
+    pages = {**_pages("docs", ANSWER), **_pages("notes", f"{ANSWER} Or so.")}
+    world = World({QUESTION: ANSWER}, [pages])
+    world.last_disagrees = True
+    result = lab(world).run("run", QUESTION)
+    _assert_completed(result, world, ANSWER)
+    (said,) = result["handoff"]["limitations"]
+    assert "contradicts" in said and ANSWER in said
+
+
+@pytest.mark.parametrize("curated", [False, True])
+def test_a_contradicted_claim_answers_nothing(lab: Any, curated: bool) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.verdict = ("contradicted", "contradicts")
+    if curated:
+        run, run_id = _curated(lab, world)
+        code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
+        assert code != 0 and "--outcome partial" in said, said
+        assert _frun(run, "finish", run_id, "--outcome", "partial")[0] == 0
+        result = run.run("result", run_id)
+    else:
+        result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
+    assert "contradicted" in _open_questions(result)[QUESTION]
+
+
+@pytest.mark.parametrize("pages", [1, 3])
+def test_a_firecrawl_that_hangs_on_every_page_pauses_the_run(
+    lab: Any, pages: int
+) -> None:
+    texts = [OTHER, "The console log is kept for a week.", ANSWER][-pages:]
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", *texts)]))
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
+    run.world.hanging = {"scrape"}
+    result = run.run("run", QUESTION, **env)
+    _assert_paused(result, "Firecrawl")
+    run.world.hanging = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("how", ["hang", "gateway error"])
+def test_pages_that_never_get_a_reply_do_not_pause_a_run_for_ever(
+    lab: Any, how: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
+    if how == "hang":
+        run.world.hanging = {"scrape"}
+    else:
+        env, run.world.no_reply = {}, set(run.world.pages)
+    result = run.run("run", QUESTION, **env)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"], **env)
+    assert result["lifecycle_state"] == "partial", result
+    said = " ".join(result["handoff"]["limitations"])
+    assert "2 of the 2 pages chosen could not be read" in said, said
+    assert ("no result within 1 s)" if how == "hang" else "502") in said, said
+    assert "preflight" not in said
+
+
+def test_one_slow_page_does_not_pause_a_run(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
+    run.world.slow = {url for url, text in run.world.pages.items() if text == OTHER}
+    _assert_completed(run.run("run", QUESTION, **env), run.world, ANSWER)
+
+
+def test_searches_that_are_always_rejected_do_not_pause_a_run_for_ever(
+    lab: Any,
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.failing_search = "round"
+    result = run.run("run", QUESTION)
+    for _ in range(2):
+        _assert_paused(result, "Firecrawl")
+        result = run.run("continue", result["run_id"])
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert "500" in " ".join(result["limitations"]), result
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_unusable_answers_do_not_block_a_run_for_ever(lab: Any, step: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.nonsense = {step}
+    result = run.run("run", QUESTION)
+    for _ in range(2):
+        assert result["disposition"] == "blocked", result
+        assert "unusable" in " ".join(result["diagnostics"]), result
+        result = run.run("continue", result["run_id"])
+    assert result["lifecycle_state"] == "partial" and result["exit"] == 0, result
+    assert _statements(result) == []
+    assert "unusable" in " ".join(result["handoff"]["limitations"]), result
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_a_run_goes_on_after_an_unusable_answer(lab: Any, step: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.nonsense = {step}
+    result = run.run("run", QUESTION)
+    assert result["disposition"] == "blocked", result
+    run.world.nonsense = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_frun_cancel_explains_that_a_run_has_ended(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.run("run", QUESTION)["run_id"]
+    code, said = _frun(run, "cancel", run_id)
+    assert code == 1 and "ERROR" in said and "completed" in said, said
+    assert "Traceback" not in said
+    assert run.run("result", run_id)["lifecycle_state"] == "completed"
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_a_curated_run_can_end_as_partial_when_no_answer_is_ever_usable(
+    lab: Any, step: str
+) -> None:
+    run, run_id = _curated(lab, _half_answered())
+    run.world.nonsense = {step}
+    finish = ("finish", run_id, "--outcome", "partial")
+    assert [_frun(run, *finish)[0] for _ in range(3)] == [1, 1, 0]
+    result = run.run("result", run_id)
+    assert _statements(result) == []
+    assert "unusable" in " ".join(result["handoff"]["limitations"]), result
+
+
+@pytest.mark.parametrize("step", ["claims", "bindings"])
+def test_an_unusable_answer_in_a_later_round_keeps_the_earlier_answers(
+    lab: Any, step: str
+) -> None:
+    rounds = [_pages("port", ANSWER), _pages("other", OTHER)]
+    run = lab(World({QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER}, rounds))
+    run.world.stop_at("plan", 2)
+    process = run.start("run", BOTH)
+    assert run.world.wait_until_stopped()
+    run.world.nonsense = {step}
+    run.world.release()
+    result = run.finish(process)
+    for _ in range(2):
+        assert result["disposition"] == "blocked", result
+        result = run.run("continue", result["run_id"])
+    assert result["lifecycle_state"] == "partial", result
+    assert _statements(result) == [ANSWER]
+    assert set(_open_questions(result)) == {SECOND_QUESTION}
+    code, verdict = _integrity(run, result["run_id"])
+    assert (code, verdict["overall_status"]) == (0, "pass"), verdict
+
+
+def test_a_silent_page_is_read_again_if_firecrawl_then_goes_down(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
+    # One page runs out of time while the other finds Firecrawl gone.
+    run.world.slow = {url for url, text in run.world.pages.items() if text == ANSWER}
+    run.world.down = {"scrape"}
+    result = run.run("run", QUESTION, **env)
+    _assert_paused(result, "Firecrawl")
+    assert run.sql("SELECT count(*) FROM extraction_attempts") == [(0,)]
+    run.world.down = run.world.slow = set()
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_slow_round_reads_four_pages_at_a_time(lab: Any) -> None:
+    texts = [f"Page {number} says nothing useful." for number in range(7)]
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, *texts)]))
+    run.world.slow = set(run.world.pages)
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["scrape"] > 4
+    assert run.world.most_at_once == 4
+
+
+def test_finished_pages_are_kept_if_a_run_is_killed_during_a_slow_one(
+    lab: Any,
+) -> None:
+    texts = [f"Page {number} says nothing useful." for number in range(6)]
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, *texts)])
+    run = lab(world)
+    world.stop_at("scrape", 1)
+    process = run.start("run", QUESTION)
+    assert world.wait_until_stopped()
+    others = len(texts)
+    for _ in range(100):
+        if run.sql("SELECT count(*) FROM extraction_attempts") == [(others,)]:
+            break
+        time.sleep(0.1)
+    run_id = run.kill(process)
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
+    assert sorted(world.reads.values()) == [1] * others + [2], world.reads
+
+
+def test_a_repeated_question_is_answered_from_the_store_without_a_search(
+    lab: Any,
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.world.down.add("search")
+    before = run.world.events["scrape"]
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["scrape"] == before
+
+
+def test_a_very_large_page_does_not_stop_this_or_a_later_run(lab: Any) -> None:
+    changelog = "\n\n".join(f"Entry {n}: " + "x" * 5000 for n in range(1100))
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", f"{ANSWER}\n\n{changelog}")]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.world.down.add("search")
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+
+
+def test_many_saved_pages_that_do_not_answer_leave_room_for_new_ones(lab: Any) -> None:
+    other = "Which default port of Zeddb is what?"
+    saved = [
+        f"What is the default port of Zeddb? Note {n} is silent." for n in range(45)
+    ]
+    world = World({other: "Nobody says."}, [])
+    run = lab(world)
+    for number in range(5):
+        pages = _pages(f"old{number}", *saved[number * 9 : number * 9 + 9])
+        world.pages |= pages
+        world.rounds = [pages]
+        run.run("run", f"{other} {number}")
+    world.answers = {QUESTION: ANSWER}
+    new = _pages("new", ANSWER, *[f"Port page {n}." for n in range(8)])
+    world.pages |= new
+    world.rounds = [new]
+    _assert_completed(run.run("run", QUESTION), world, ANSWER)
+    ((kept,),) = run.sql(
+        "SELECT max(candidate_count) FROM corpus_budget_checks "
+        "WHERE phase='completion_admission'"
+    )
+    assert kept > 40
+
+
+def test_a_page_read_too_long_ago_does_not_answer_without_a_search(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.sql(
+        "UPDATE asset_snapshots SET retrieved_at = retrieved_at - interval '8 days' "
+        "RETURNING id"
+    )
+    run.sql(
+        "UPDATE research_run_assets SET metadata = jsonb_set(metadata, "
+        "'{temporal_provenance,retrieved_at}', to_jsonb((now() - interval '8 days')"
+        "::text)) WHERE metadata ? 'temporal_provenance' RETURNING run_id"
+    )
+    before = run.world.events["search"]
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["search"] > before
+    # It was read again and had not changed, so it counts as fresh.
+    run.world.down.add("search")
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+
+
+def test_an_answer_cites_every_page_that_states_it(lab: Any) -> None:
+    pages = {**_pages("maker", ANSWER), **_pages("reviewer", ANSWER)}
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    result = run.run("run", QUESTION)
+    _assert_completed(result, run.world, ANSWER)
+    ready = result["handoff"]["citation_ready"]
+    url_of = {item["passage_ref"]: item["source_url"] for item in ready["passages"]}
+    cited = [url_of[ref] for item in ready["bindings"] for ref in item["passage_refs"]]
+    assert sorted(cited) == sorted(pages)
+
+
+def test_an_answer_can_cite_two_passages_of_one_page(lab: Any) -> None:
+    text = f"{ANSWER}\n\n{FILLER * 20}\n\n## Summary\n\n{ANSWER}"
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", text)]))
+    result = run.run("run", QUESTION)
+    _assert_completed(result, run.world, ANSWER)
+    assert len(result["handoff"]["citation_ready"]["bindings"]) == 2
+
+
+def test_an_answer_citing_an_unknown_passage_is_refused(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.extra_citations = ["00000000-0000-4000-8000-000000000001"]
+    result = run.run("run", QUESTION)
+    assert result.get("lifecycle_state") != "completed"
+    assert _statements(result) == []
+
+
+def test_a_check_that_skips_a_cited_passage_is_asked_again(lab: Any) -> None:
+    pages = {**_pages("maker", ANSWER), **_pages("reviewer", ANSWER)}
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    run.world.unchecked_citations = 1
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["bindings"] == 2
+    ((judged,),) = run.sql(
+        "SELECT jsonb_array_length(payload->'claim_evidence_bindings') "
+        "FROM evidence_packets ORDER BY packet_revision DESC LIMIT 1"
+    )
+    assert judged == 2
+
+
+def _plan_dates(run: Lab) -> tuple[Any, ...]:
+    return run.sql(
+        "SELECT payload->>'temporal_basis', payload->'time_window'->>'start', "
+        "payload->'time_window'->>'end' FROM research_specs"
+    )[0]
+
+
+def _today(days_ago: int = 0) -> Any:
+    return datetime.now(UTC).date() - timedelta(days=days_ago)
+
+
+def test_a_question_about_now_uses_the_date_of_the_run(lab: Any) -> None:
+    question = "Who is the current keeper of Zeddb?"
+    answer = "The keeper of Zeddb is Ada."
+    run = lab(World({question: answer}, [_pages("docs", answer)]))
+    run.world.temporal = {"kind": "as_of"}
+    before = str(_today())
+    _assert_completed(run.run("run", question), run.world, answer)
+    basis, start, end = _plan_dates(run)
+    assert basis == "current_as_of"
+    assert start == end
+    assert before <= start <= str(_today())
+    (sent,) = [p for _, p in run.world.prompts if '"coverage_items"' in p]
+    assert before <= _json_after(sent)["today"] <= str(_today())
+
+
+def test_a_date_named_in_the_question_is_kept(lab: Any) -> None:
+    question = "Who was the keeper of Zeddb as of 1 March 2021?"
+    answer = "Ada kept Zeddb from 2019 to 2023."
+    run = lab(World({question: answer}, [_pages("docs", answer)]))
+    run.world.temporal = {"kind": "as_of", "end": "2021-03-01"}
+    _assert_completed(run.run("run", question), run.world, answer)
+    assert _plan_dates(run) == ("current_as_of", "2021-03-01", "2021-03-01")
+
+
+def test_a_question_about_an_event_can_be_answered_by_any_page(lab: Any) -> None:
+    question = "Who won the 2022 Zeddb cup?"
+    answer = "Ada won the 2022 Zeddb cup."
+    run = lab(World({question: answer}, [_pages("docs", answer)]))
+    run.world.temporal = {"kind": "event", "start": "2022-01-01", "end": "2022-12-31"}
+    _assert_completed(run.run("run", question), run.world, answer)
+    assert _plan_dates(run) == ("event_within", "2022-01-01", "2022-12-31")
+
+
+@pytest.mark.parametrize("days_ago", [20, 200, None])
+@pytest.mark.parametrize(
+    "period",
+    [
+        {"kind": "published_or_updated", "last_quantity": 3, "last_unit": "month"},
+        {"kind": "published", "last_quantity": 3, "last_unit": "month"},
+        {"kind": "published", "start": str(_today(90)), "end": None},
+    ],
+    ids=["updated", "published", "since"],
+)
+def test_a_period_in_the_question_has_to_be_met(
+    lab: Any, days_ago: int | None, period: dict[str, Any]
+) -> None:
+    stated = f"**Release date:** {_today(days_ago):%b. %d, %Y}\n\n" if days_ago else ""
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", f"{stated}{ANSWER}")]))
+    run.world.temporal = period
+    result = run.run("run", QUESTION)
+    if days_ago == 20:
+        _assert_completed(result, run.world, ANSWER)
+        return
+    _assert_ended_without(result, "the period the question sets")
+
+
+def test_a_period_that_has_not_begun_ends_with_that_reason(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.temporal = {"kind": "published", "start": f"{_today(-40)}"}
+    result = run.run("run", QUESTION)
+    _assert_ended_without(result, "the period the question sets")
+
+
+def _assert_ended_without(result: dict[str, Any], reason: str) -> None:
+    """The run ended by itself, says what was missing, and claims nothing."""
+    assert (result["lifecycle_state"], result["exit"]) == ("partial", 0), result
+    assert result["action_id"] is None
+    assert result["objective_satisfied"] is False
+    limitations = json.dumps(result["handoff"]["limitations"])
+    assert reason in limitations
+    assert "before any evidence was checked" not in limitations
+
+
+def test_a_named_page_that_cannot_be_read_ends_the_run(lab: Any) -> None:
+    pages = _pages("docs", ANSWER, OTHER)
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    run.world.named_pages = ["https://docs2.example.org/manual/settings"]
+    run.world.unreadable = set(run.world.named_pages)
+    _assert_ended_without(run.run("run", QUESTION), "the exact page the question names")
+
+
+def test_a_named_page_is_fetched_when_only_other_pages_are_saved(lab: Any) -> None:
+    named = "https://zeddb.example.org/manual/ports"
+    first, second = _pages("docs", ANSWER, OTHER), {named: f"{ANSWER} Always."}
+    run = lab(World({QUESTION: ANSWER}, [first]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.world.pages |= second
+    run.world.rounds = [second]
+    run.world.named_pages = [named]
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.reads[named] == 1
+
+
+OLD_PAGE = f"**Release date:** Jan. 5, 2020\n\n{ANSWER}"
+RECENTLY = {"kind": "published", "last_quantity": 3, "last_unit": "month"}
+
+
+@pytest.mark.parametrize(
+    ("table", "when", "write"),
+    [
+        (
+            "research_events",
+            "NEW.event_type = 'evidence.temporal_coverage_gap'",
+            "INSERT",
+        ),
+        ("research_runs", "NEW.state = 'partial'", "UPDATE"),
+    ],
+    ids=["noting the gap", "ending"],
+)
+def test_a_run_killed_while_it_ends_without_a_dated_page_ends_the_same(
+    lab: Any, table: str, when: str, write: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", OLD_PAGE)]))
+    run.world.temporal = RECENTLY
+    run_id = run.kill_before_write(["run", QUESTION], table, when, write)
+    both = [run.start("continue", run_id) for _ in range(2)]
+    results = [run.finish(process) for process in both]
+    if not any(item["lifecycle_state"] == "partial" for item in results):
+        results = [run.run("continue", run_id)]
+    ended = [item for item in results if item["lifecycle_state"] == "partial"]
+    for result in [*ended, run.run("continue", run_id)]:
+        _assert_ended_without(result, "the period the question sets")
+    assert run.world.events["scrape"] == 1
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "candidate_budget_authorization",
+        "material_scope_change_required",
+        "semantic_resolution_required",
+    ],
+)
+def test_a_run_an_older_version_left_waiting_goes_on(lab: Any, kind: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.stop_at("scrape")
+    run_id = run.kill(run.start("run", QUESTION))
+    with connect(run.dsn) as connection:
+        connection.execute(
+            """INSERT INTO operator_actions(
+                   id,external_action_id,run_id,lifecycle_revision,action_kind,status,
+                   policy_version,authority_fingerprint,creation_payload,creation_sha256)
+               SELECT gen_random_uuid(),'oa_'||repeat('a',32),id,lifecycle_revision,%s,
+                      'pending','operator-action-policy-v1',repeat('a',64),
+                      '{"internal": {}, "public": {}}',repeat('b',64)
+                 FROM research_runs""",
+            (kind,),
+        )
+    _assert_completed(run.run("continue", run_id), run.world, ANSWER)
+    assert run.sql("SELECT status FROM operator_actions") == [("superseded",)]
+
+
+def test_a_page_selection_an_older_version_left_waiting_is_read(lab: Any) -> None:
+    """Older versions kept too many generic pages back until a person agreed."""
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.stop_at("scrape")
+    run_id = run.kill(run.start("run", QUESTION))
+    # The older version recorded other details, so its check has another digest.
+    trigger = "ALTER TABLE corpus_budget_checks {} TRIGGER USER"
+    with connect(run.dsn) as connection:
+        connection.execute(trigger.format("DISABLE"))
+        connection.execute(
+            """UPDATE corpus_budget_checks SET content_sha256=repeat('a',64),
+           accepted_without_override=false, soft_violations=
+           '[{"limit_name": "max_generic_page_share", "message": "too many"}]'"""
+        )
+        connection.execute(trigger.format("ENABLE"))
+        # The older version waited before it began to read the pages.
+        connection.execute("ALTER TABLE research_run_transitions DISABLE TRIGGER USER")
+        connection.execute(
+            "DELETE FROM research_run_transitions WHERE next_state='extracting'"
+        )
+        connection.execute("ALTER TABLE research_run_transitions ENABLE TRIGGER USER")
+        connection.execute(
+            "UPDATE research_runs SET state='acquiring', "
+            "lifecycle_revision=lifecycle_revision-1"
+        )
+    _assert_completed(run.run("continue", run_id), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("relationship", ["supports", "qualifies"])
+@pytest.mark.parametrize("status", ["supported", "qualified"])
+def test_an_answer_counts_whichever_way_the_check_words_it(
+    lab: Any, status: str, relationship: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.verdict = (status, relationship)
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+
+
+def test_a_check_that_reaches_no_verdict_can_be_repeated(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.verdict = ("unassessed", "supports")
+    result = run.run("run", QUESTION)
+    assert result["exit"] == 75, result
+    run.world.verdict = ("supported", "supports")
+    _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+@pytest.mark.parametrize("broken", ["\ud800", "\x00"])
+def test_a_broken_character_does_not_stop_a_run(lab: Any, broken: str) -> None:
+    text = f"{broken}{ANSWER} It ends with {broken} here."
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", text)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+
+
+def test_unclear_wording_does_not_stop_a_run(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.ambiguities = ["Zeddb may be the database or the band."]
+    result = run.run("run", QUESTION)
+    _assert_completed(result, run.world, ANSWER)
+    seen = result["handoff"]["objective_authority"]["ambiguities"]
+    assert seen == run.world.ambiguities
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_home_and_reference_pages_can_answer(lab: Any, saved: bool) -> None:
+    pages = {
+        "https://zeddb.example.org/": ANSWER,
+        "https://en.wikipedia.org/wiki/Zeddb": f"{ANSWER} It is small.",
+        **_pages("rice", *(f"What rice needs is water. Tip {n}." for n in range(3))),
+    }
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    if saved:
+        _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+        assert run.world.events["search"] == 1
+
+
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_later_round_does_not_lose_an_earlier_answer(lab: Any, killed: bool) -> None:
+    """New pages that match the words better may not push out what answered."""
+    chatter = f"{QUESTION} The default port of Zeddb is what everyone asks. " * 40
+    sections = "\n\n".join(f"## Part {n}\n\n{n} {chatter}" for n in range(60))
+    talk = "\n\n".join(f"## Talk {n}\n\n{n} {chatter}" for n in range(4))
+    first = f"{talk}\n\n## Facts\n\n{ANSWER} {FILLER * 12}"
+    answers = {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER}
+    run = lab(
+        World(
+            answers,
+            [
+                _pages("docs", first),
+                _pages("late", f"{SECOND_ANSWER}\n\n{sections}"),
+            ],
+        )
+    )
+    if killed:
+        run.world.stop_at("bindings", 2)
+        run_id = run.kill(run.start("run", BOTH))
+        result = run.run("continue", run_id)
+    else:
+        result = run.run("run", BOTH)
+    _assert_completed(result, run.world, ANSWER, SECOND_ANSWER)
+
+
+def test_one_long_page_does_not_hide_what_the_others_say(lab: Any) -> None:
+    """Neither when the pages are new, nor when a later run finds them saved."""
+    chatter = f"{QUESTION} {SECOND_QUESTION} Everyone asks. " * 40
+    sections = "\n\n".join(f"## Part {n}\n\n{n} {chatter}" for n in range(130))
+    facts = f"{ANSWER} {SECOND_ANSWER} {FILLER * 3}"
+    run = lab(
+        World(
+            {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER},
+            [{**_pages("long", sections), **_pages("docs", facts)}],
+        )
+    )
+    _assert_completed(run.run("run", BOTH), run.world, ANSWER, SECOND_ANSWER)
+    searches = run.world.events["search"]
+    _assert_completed(run.run("run", BOTH), run.world, ANSWER, SECOND_ANSWER)
+    assert run.world.events["search"] == searches, "the saved pages hold the answer"
+
+
+@pytest.mark.parametrize("table", ["search_responses", "asset_snapshots"])
+def test_a_file_saved_just_before_a_kill_is_used_when_the_run_goes_on(
+    lab: Any, table: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.kill_before_write(["run", QUESTION], table)
+    assert _stored_files(run)["unreferenced_inventory"]
+    _assert_completed(run.run("continue", run_id), run.world, ANSWER)
+
+
+def test_damage_to_any_stored_file_is_found(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    files = [p for p in Path(run.env["BLOB_ROOT"]).rglob("*") if p.is_file()]
+    assert len(files) >= 3, "a search response, a page as received, and its text"
+    for file in files:
+        content = file.read_bytes()
+        file.write_bytes(b"damaged")
+        (fault,) = _stored_files(run)["missing_or_corrupt"]
+        assert fault["sha256"] == file.name
+        file.write_bytes(content)

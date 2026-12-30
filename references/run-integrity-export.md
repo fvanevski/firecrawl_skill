@@ -20,7 +20,7 @@ Each row in `semantic_calls` keeps the system and user prompt that were sent, in
 
 Secrets are removed once, before a prompt is sent, and the text is stored as it was sent:
 
-- **The tool's own credentials** are always removed: the value of every setting whose name ends in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`, and the password in every address, if it has at least 8 characters. This covers the escaped forms that JSON gives them, and the correction that a retry adds.
+- **The tool's own credentials** are always removed: the value of every setting whose name ends in `KEY`, `TOKEN`, `SECRET` or `PASSWORD`, and the password in every address, if it has at least 8 characters. This covers the forms that JSON and web addresses give them, and the correction that a retry adds. A credential that is an ordinary word, such as the database password `postgres`, is therefore removed from every page about that subject. Use a password that is not a word.
 - **Secrets in the text of a page** are removed by pattern, as far as they can be recognised: values that follow a telling name (such as `password`, `client_secret`, `HF_TOKEN`), also in quotes and in JSON; passwords in addresses; `Authorization` and `Cookie` headers; private key blocks; and keys with a well-known shape (such as `sk-…` or `ghp_…`). A secret without such a name or shape stays in the prompt.
 
 ## One PostgreSQL snapshot
@@ -76,11 +76,13 @@ The audited 1,376-member scenario is covered at both layers: the exact census re
 Each domain has a `status`, a machine-readable `reason_code`, and details. `export-run` contains the same domains, except `stored_pages`.
 
 - `completion`: runs the check that a run must pass to complete again, on the stored evidence. A completed or partial run must also still give the digests that were stored when it ended (see [completion-provenance.md](completion-provenance.md)). A failed or cancelled run returns no evidence, so this does not apply to it. A run that has not ended is `inconclusive`, and so is a run that ended before the digest of all its evidence was stored. `fresearch result` uses the same check and returns no result if it fails.
-- `stored_pages`: every page and provider response must exist in `BLOB_ROOT` with the right hash. Every sealed passage and its page must still be in PostgreSQL, and the text must match its stored hash.
+- `stored_pages`: every page and provider response must exist in `BLOB_ROOT` with the right hash. Every sealed passage and its page must still be in PostgreSQL, the text must match its stored hash, and a cited passage must still read as it was cited.
 - `membership`: the locked set of pages has the recorded counts and agrees with its index checkpoint. An old checkpoint without a lock is `inconclusive`.
 - `indexing`: uses the exact PostgreSQL census. Work that the worker will still finish is `pending`; dead, missing or inconsistent work is a `failure`. For an old run with an index checkpoint, any unfinished work is a `failure`.
 - `terminal_decision`: a `failure` if the census stored with the decision has unfinished index work. A locked run without a checkpoint did not wait for the index, and passes.
 - `search_provenance`: searches from old versions with an unresolved origin are `inconclusive`.
+
+These changes are not found: a source address changed in its own table (the result returns the address stored with the evidence, which is checked), and deleted records of model calls. If the digest itself or the final transition is deleted, the verdict is `inconclusive`, as for a run from before there was a digest.
 
 `not_applicable` means that the run ended before it had anything to check there. The overall status is `failure` if any domain failed, else `inconclusive` if any is, else `pass`. `pending` index work does not change it, because an answer does not depend on the index.
 

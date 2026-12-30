@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,7 +38,7 @@ from .exact_source_authority import (
     exact_source_binding_is_authoritative,
     requirement_candidate_groups,
 )
-from .passage_ranking import rank_passages
+from .passage_ranking import rank_passages, share_between_pages
 from .read_models import ExtractedAssetRecord
 from .semantic_service import (
     SemanticCallService,
@@ -49,9 +50,7 @@ from .temporal_coverage import (
     diagnose_temporal_coverage,
 )
 from .temporal_policy import (
-    freshness_satisfied,
     has_temporal_obligations,
-    normalize_temporal,
     passage_temporal_qualification,
 )
 
@@ -93,6 +92,11 @@ def partition_temporal_passages(
     return qualifying, context_only
 
 
+def _each_once(ids: Iterable[UUID]) -> list[str]:
+    """List each ID once: several cited passages can be from one page."""
+    return list(dict.fromkeys(map(str, ids)))
+
+
 def _evidence_candidate_row(
     passage: dict[str, Any],
     chunk_to_candidate: dict[UUID, UUID],
@@ -132,13 +136,13 @@ def _evidence_candidate_row(
 class EvidencePreparationService:
     """Build claims, bindings, and a validated packet from exact run assets."""
 
-    PROMPT_VERSION = "claim-extraction-v2"
+    PROMPT_VERSION = "claim-extraction-v3"
 
-    # Passages offered to the model for the whole run, and how many of those are
-    # chosen purely on relevance before every page is given one place.
+    # Passages offered to the model for the whole run, and how many of those may be
+    # kept from the round before. About 16 fit the token limit.
     MAX_POOL_PASSAGES = 50
     MAX_POOL_TOKENS = 16000
-    RELEVANCE_FIRST = 24
+    ANSWERING_FIRST = 8
 
     # Uncited passages kept in the packet as context.
     MAX_CONTEXT_PASSAGES = 20
@@ -162,7 +166,7 @@ class EvidencePreparationService:
             Path(__file__).resolve().parents[3]
             / "schemas"
             / "research-workflow"
-            / "claim-extraction-v2.json"
+            / "claim-extraction-v3.json"
         )
         self.schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
@@ -476,18 +480,40 @@ class EvidencePreparationService:
                 ranked.append((chunk_id, owner[chunk_id]))
         return ranked
 
-    def _passage_pool(self, ranked: list[tuple[UUID, UUID]]) -> list[UUID]:
-        """Take the best passages, then each page's best, then the remainder."""
+    def _answering_passages(self, run_id: UUID) -> set[UUID]:
+        """Return the passages that supported an answer in the round before.
 
-        best_of_page: dict[UUID, UUID] = {}
-        for chunk_id, candidate_id in ranked:
-            best_of_page.setdefault(candidate_id, chunk_id)
+        Every round answers all questions again, so without them a page found
+        later could replace a good answer with a worse one.
+        """
+        packet = self.evidence.export_packet(run_id)
+        while packet and not packet["payload"]["claim_evidence_bindings"]:
+            # A round that was cut short, or that found nothing, answers nothing.
+            earlier = int(packet["packet_revision"]) - 1
+            packet = self.evidence.export_packet(run_id, earlier) if earlier else None
+        if not packet:
+            return set()
+        status = {
+            claim["claim_id"]: claim["semantic_status"]
+            for claim in packet["payload"]["claims"]
+        }
+        return {
+            UUID(str(passage_id))
+            for binding in packet["payload"]["claim_evidence_bindings"]
+            if exact_source_binding_is_authoritative(
+                status[binding["claim_id"]], binding["relationship"]
+            )
+            for passage_id in binding["passage_ids"]
+        }
+
+    def _passage_pool(
+        self, ranked: list[tuple[UUID, UUID]], answering: set[UUID]
+    ) -> list[UUID]:
+        """Take what answered before, then the best passages of every page."""
+
+        kept = [chunk_id for chunk_id, _ in ranked if chunk_id in answering]
         pool = dict.fromkeys(
-            [
-                *(chunk_id for chunk_id, _ in ranked[: self.RELEVANCE_FIRST]),
-                *best_of_page.values(),
-                *(chunk_id for chunk_id, _ in ranked),
-            ]
+            [*kept[: self.ANSWERING_FIRST], *share_between_pages(ranked)]
         )
         return list(pool)[: self.MAX_POOL_PASSAGES]
 
@@ -608,7 +634,17 @@ class EvidencePreparationService:
                     chunk_ids.append(chunk_id)
                     chunk_to_candidate[chunk_id] = candidate_id
         else:
-            chunk_ids = self._passage_pool(ranked_chunks)
+            # A saved passage has its own candidate, so only the snapshot says
+            # which passages belong to one page.
+            page = {
+                chunk_id: asset.snapshot_id
+                for asset in ordered_assets
+                for chunk_id in asset.chunk_ids
+            }
+            chunk_ids = self._passage_pool(
+                [(chunk_id, page[chunk_id]) for chunk_id, _ in ranked_chunks],
+                self._answering_passages(run_id),
+            )
             owner = dict(ranked_chunks)
             chunk_to_candidate = {chunk_id: owner[chunk_id] for chunk_id in chunk_ids}
         if not chunk_ids:
@@ -795,7 +831,7 @@ class EvidencePreparationService:
         schema = json.loads(json.dumps(self.schema))
         claim_fields = schema["properties"]["claims"]["items"]["properties"]
         allow_only_ids(claim_fields["coverage_item_id"], allowed_item_ids)
-        allow_only_ids(claim_fields["source_passage_id"]["anyOf"][0], offered_ids)
+        allow_only_ids(claim_fields["source_passage_ids"], offered_ids)
         required_authority_classes = [
             str(requirement["source_class"])
             for requirement in spec.get("required_source_classes", ())
@@ -807,11 +843,12 @@ class EvidencePreparationService:
         schema["properties"]["claims"]["maxItems"] = len(allowed_item_ids)
         prompt_payload = {
             "objective": spec.get("objective", ""),
+            "today": temporal_reference.date().isoformat(),
             "coverage_items": [
                 {
                     **item,
                     **(
-                        {"source_passage_id": str(assigned["chunk_id"])}
+                        {"source_passage_ids": [str(assigned["chunk_id"])]}
                         if (
                             assigned := assigned_passage_by_item.get(
                                 str(item["coverage_item_id"])
@@ -825,7 +862,9 @@ class EvidencePreparationService:
             "required_source_classes": spec.get("required_source_classes", []),
             "temporal_policy": {
                 "bounded": temporal_required,
-                "publication_window": spec.get("time_window", {}),
+                "publication_window": (
+                    spec.get("time_window", {}) if temporal_required else {}
+                ),
                 "freshness_requirements": spec.get("freshness_requirements", []),
                 "retrieval_time_is_not_publication": True,
             },
@@ -858,7 +897,7 @@ class EvidencePreparationService:
                 {
                     "coverage_item_id": str(item["coverage_item_id"]),
                     "answered": True,
-                    "source_passage_id": str(passage["chunk_id"]),
+                    "source_passage_ids": [str(passage["chunk_id"])],
                     "gap": "",
                     "statement": (
                         "The authoritative source evidence for "
@@ -880,8 +919,8 @@ class EvidencePreparationService:
                 "run_id": str(run_id),
                 "run_revision": run_revision,
                 "stage": "claim_extraction",
-                "schema_name": "claim-extraction-v2",
-                "schema_version": 2,
+                "schema_name": "claim-extraction-v3",
+                "schema_version": 3,
                 "idempotency_key": (f"{run_id}-c{coverage_revision}-claim-extraction"),
                 "input_artifact_ids": [str(p["chunk_id"]) for p in passages],
             },
@@ -893,18 +932,30 @@ class EvidencePreparationService:
             schema=schema,
             system_prompt=(
                 "Return exactly one entry for each supplied question or claim coverage "
-                "item. Choose the one supplied passage that most directly answers the "
-                "item; when the item already names a source_passage_id, consider only "
-                "that passage. If the passage answers it, set answered=true, return its "
-                "source_passage_id, leave gap empty, and write the statement as a "
-                "concise quote-like paraphrase of facts explicitly stated in that "
-                "passage. Do not combine facts from another passage, infer operational "
-                "consequences, or append a clause that the passage does not state. If no "
-                "supplied passage states an answer, set answered=false, "
-                "source_passage_id=null and an empty statement, and say in gap what "
+                "item. Answer only from the supplied passages; when the item already "
+                "names source_passage_ids, consider only those. If they answer the "
+                "item, set answered=true, leave gap empty, and write a concise "
+                "statement of facts that the passages explicitly state. List in "
+                "source_passage_ids every passage the statement relies on, at most "
+                "four, the most direct one first. Every cited passage must itself state "
+                "at least part of the statement, and every part of the statement must "
+                "be stated in a cited passage. Answer as precisely as the item asks: "
+                "for a latest version or a current figure, give the most specific and "
+                "most recent one that any passage states. Words such as current mean "
+                "as of today, which is given. When the item names a date or a period, "
+                "answer for that. When the item asks for a "
+                "comparison, reasons or trade-offs, use passages from different sources "
+                "where they agree, and leave out a point on which they contradict each "
+                "other. For a single fact, cite one passage, or two from different "
+                "sources. Do not infer consequences or add anything the passages do not "
+                "state. If no supplied passage states an answer, set answered=false, "
+                "source_passage_ids=[] and an empty statement, and say in gap what "
                 "information is missing. Never write a statement saying that the answer "
                 "is unavailable: that is answered=false. A passage that is merely on the "
-                "same topic is not an answer. Classify source authority and freshness. "
+                "same topic is not an answer. The statement must be about exactly what "
+                "the item names. Passages about another version, product, person, place "
+                "or year than the one named do not answer it, however similar: then set "
+                "answered=false. Classify source authority and freshness. "
                 "Do not invent facts, identifiers, sources, or missing coverage."
             ),
             user_prompt=json.dumps(prompt_payload, indent=2, default=str),
@@ -937,7 +988,9 @@ class EvidencePreparationService:
                 if item_id in assigned_passage_by_item
                 else offered_ids
             )
-            if generated["source_passage_id"] not in allowed_passage_ids:
+            cited = list(dict.fromkeys(generated["source_passage_ids"]))
+            generated["source_passage_ids"] = cited
+            if not cited or not set(cited) <= set(allowed_passage_ids):
                 raise UnusableEvidenceAnswer(
                     "claim extraction did not preserve its assigned passage provenance"
                 )
@@ -966,6 +1019,9 @@ class EvidencePreparationService:
                 )
             )
 
+        questions = {
+            str(item["coverage_item_id"]): str(item["text"]) for item in semantic_items
+        }
         claim_to_item: dict[UUID, UUID] = {}
         claims: list[EvidenceClaim] = []
         for item_id in answered_ids:
@@ -988,8 +1044,9 @@ class EvidencePreparationService:
             passages = self._packet_passages(
                 passages,
                 cited_ids={
-                    str(by_item[item_id]["source_passage_id"])
+                    passage_id
                     for item_id in answered_ids
+                    for passage_id in by_item[item_id]["source_passage_ids"]
                 },
             )
         candidate_rows = [
@@ -1060,14 +1117,19 @@ class EvidencePreparationService:
             bound_revision = binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=initial_revision,
-                prompt_version="claim-binding-v1",
+                prompt_version="claim-binding-v2",
                 model_name=self.config.generative_model,
                 provider="local",
+                questions={
+                    str(claim_id): questions[str(item_id)]
+                    for claim_id, item_id in claim_to_item.items()
+                },
+                today=temporal_reference.date().isoformat(),
                 required_passage_ids_by_claim={
                     str(claim_id): list(
                         required_exact_passage_ids_by_item.get(
                             str(item_id),
-                            [str(by_item[str(item_id)]["source_passage_id"])],
+                            by_item[str(item_id)]["source_passage_ids"],
                         )
                     )
                     for claim_id, item_id in claim_to_item.items()
@@ -1177,7 +1239,7 @@ class EvidencePreparationService:
             source_requirements=spec.get("required_source_classes", []),
             exact_source_requirements=exact_requirements,
             exact_candidate_groups=exact_groups,
-            freshness_requirements=spec.get("freshness_requirements", []),
+            spec=spec,
             corpus_passages={UUID(str(p["chunk_id"])): p for p in passages},
         )
 
@@ -1294,7 +1356,7 @@ class EvidencePreparationService:
         source_requirements: list[dict[str, Any]],
         exact_source_requirements: list[dict[str, Any]],
         exact_candidate_groups: dict[str, frozenset[UUID]],
-        freshness_requirements: list[dict[str, Any]],
+        spec: dict[str, Any],
         corpus_passages: dict[UUID, dict[str, Any]],
     ) -> tuple[UUID, ...]:
         """Record what the evidence settled and return the questions it did not.
@@ -1348,6 +1410,7 @@ class EvidencePreparationService:
                 gaps[str(item_id)] = (
                     "the cited passage does not support the proposed answer "
                     f"({claim.semantic_status.value})"
+                    + (f": {claim.uncertainty[:300]}" if claim.uncertainty else "")
                 )
                 continue
             bound_ids = list(
@@ -1382,8 +1445,8 @@ class EvidencePreparationService:
                 item_id=item_id,
                 new_status="satisfied",
                 payload={
-                    "candidate_ids": [str(p.candidate_id) for p in bound],
-                    "snapshot_ids": [str(p.snapshot_id) for p in bound],
+                    "candidate_ids": _each_once(p.candidate_id for p in bound),
+                    "snapshot_ids": _each_once(p.snapshot_id for p in bound),
                     "passage_ids": passage_ids,
                     "independent_source_count": len({p.source_url for p in bound}),
                     "authority_classes_present": [generated["authority_class"]],
@@ -1486,7 +1549,7 @@ class EvidencePreparationService:
                     "candidate_ids": [
                         str(value) for value in sorted(candidate_ids, key=str)
                     ],
-                    "snapshot_ids": [str(value.snapshot_id) for value in selected],
+                    "snapshot_ids": _each_once(p.snapshot_id for p in selected),
                     "passage_ids": [str(value.passage_id) for value in selected],
                     "independent_source_count": len(
                         {value.source_url for value in selected}
@@ -1505,40 +1568,15 @@ class EvidencePreparationService:
             if item.get("item_type") != "freshness_requirement":
                 continue
             item_id = UUID(str(item["coverage_item_id"]))
-            requirement = next(
-                (
-                    candidate
-                    for candidate in freshness_requirements
-                    if str(candidate.get("requirement_id"))
-                    == str(item.get("subject_id"))
-                ),
-                None,
-            )
-            if requirement is None:
-                raise EvidencePreparationError(
-                    f"freshness coverage item {item_id} has no spec requirement"
-                )
-            max_age = requirement.get("max_age_days")
-            if max_age is None:
-                continue
             qualifying: list[UUID] = []
             has_temporal_signal = False
             for passage_id in supported_passage_ids:
                 temporal = corpus_passages.get(passage_id)
                 if temporal is None:
                     continue
-                publication = normalize_temporal(temporal.get("published_at"))
-                update = normalize_temporal(
-                    temporal.get("updated_at") or temporal.get("last_modified")
-                )
-                has_temporal_signal = (
-                    has_temporal_signal or publication is not None or update is not None
-                )
-                if freshness_satisfied(
-                    published_at=publication,
-                    updated_at=update,
-                    max_age_days=int(max_age),
-                ):
+                judged = passage_temporal_qualification(temporal, spec)
+                has_temporal_signal |= judged.status == "violates"
+                if judged.status == "satisfies":
                     qualifying.append(passage_id)
             freshness_status = (
                 "satisfied"
@@ -1556,7 +1594,7 @@ class EvidencePreparationService:
                 ),
             )
             if not qualifying:
-                unmet(item_id, f"no cited page is shown to be under {max_age} days old")
+                unmet(item_id, "no cited page is shown to have such a date")
                 continue
             snapshots = {
                 passages[passage_id].snapshot_id
@@ -1577,7 +1615,6 @@ class EvidencePreparationService:
                     ],
                     "confidence": 1.0,
                     "remaining_gap": "",
-                    "max_age_days": int(max_age),
                     "temporal_authority": "publication_or_explicit_update",
                 },
                 idempotency_key=(

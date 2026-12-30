@@ -55,9 +55,8 @@ def plan_query_recency_tbs(
             "discovery start is not a valid temporal bound"
         ) from exc
     if start > reference:
-        raise TemporalPlanTransportError(
-            "bounded discovery starts in the future and cannot be represented by past recency"
-        )
+        # No page can be from then. The run finds that out and says so.
+        return None
     seconds = max(1.0, (reference - start).total_seconds())
     days = max(1, math.ceil(seconds / 86400))
     requested = f"qdr:{days}d"

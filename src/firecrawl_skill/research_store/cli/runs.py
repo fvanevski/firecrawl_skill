@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from ..run_service import TERMINAL_STATES
+
 COMMANDS = {
     "run-start",
     "run-status",
@@ -13,7 +15,6 @@ COMMANDS = {
     "run-mode-change",
     "run-transition",
     "run-finish",
-    "run-reopen",
     "run-cancel",
     "run-annotate",
     "export-run",
@@ -73,7 +74,6 @@ def run(args, config, deps) -> int:
         "run-status",
         "run-mode-change",
         "run-transition",
-        "run-reopen",
         "run-cancel",
     }:
         run_service = deps.build_run_service(config)
@@ -130,18 +130,14 @@ def run(args, config, deps) -> int:
             raise SystemExit(f"run finish failed: {exc}") from exc
         print(deps.dumps(result.to_dict()))
         return 0
-    if command == "run-reopen":
-        result = run_service.reopen(
-            status.id,
-            expected_revision=expected_revision,
-            idempotency_key=args.idempotency_key
-            or f"run:reopen:{args.external_id}:{args.reason}",
-            actor_type=args.actor,
-            reason=args.reason,
-        )
-        print(deps.dumps(result.to_dict()))
-        return 0
     if command == "run-cancel":
+        assert run_service is not None and status is not None
+        if status.state in TERMINAL_STATES - {"cancelled"}:
+            print(
+                f"ERROR: run {args.external_id} already ended as {status.state}",
+                file=sys.stderr,
+            )
+            return 1
         result = run_service.cancel(
             status.id,
             expected_revision=expected_revision,

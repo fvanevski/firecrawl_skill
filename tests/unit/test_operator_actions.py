@@ -13,7 +13,7 @@ from firecrawl_skill.research_store.coverage_gap_authority import (
     active_coverage_gap,
 )
 from firecrawl_skill.research_store.operator_action_service import (
-    ACTION_BUDGET,
+    ACTION_CURATION,
     OPERATOR_ACTION_POLICY_VERSION,
     OperatorActionRecord,
 )
@@ -23,7 +23,6 @@ from uuid import uuid4
 from firecrawl_skill.research_store.candidate_budget_outcomes import (
     CandidateBudgetAdmissionContext,
     CandidateBudgetHardRejected,
-    CandidateBudgetOverrideRequired,
     classify_persisted_completion_admission,
 )
 from firecrawl_skill.research_store.orchestration import resume as resume_module
@@ -31,13 +30,6 @@ from firecrawl_skill.research_store.orchestration.commands import RunResearchCom
 from firecrawl_skill.research_store.orchestration.ports import ResumeCounts
 from firecrawl_skill.research_store.orchestration.resume import run_resume
 from firecrawl_skill.research_store.orchestrator import OrchestratorResult
-from firecrawl_skill.research_store.smart_result import (
-    SMART_FAILURE_EXIT,
-    SMART_RESUMABLE_EXIT,
-    SMART_SUCCESS_EXIT,
-    OperatorActionOrchestratorResult,
-    smart_cli_disposition,
-)
 from firecrawl_skill.research_store.asset_promotion_models import AssetPromotionError
 import importlib.util
 from importlib.machinery import SourceFileLoader
@@ -142,7 +134,7 @@ def test_public_action_timestamps_are_iso_strings_and_plain_json_serializable() 
         run_id=UUID("00000000-0000-0000-0000-000000000011"),
         public_run_id="fr_00000000000000000000000000000011",
         lifecycle_revision=3,
-        kind=ACTION_BUDGET,
+        kind=ACTION_CURATION,
         status="resolved",
         policy_version=OPERATOR_ACTION_POLICY_VERSION,
         authority_fingerprint="a" * 64,
@@ -164,39 +156,6 @@ def test_public_action_timestamps_are_iso_strings_and_plain_json_serializable() 
     assert json.loads(json.dumps(public)) == public
 
 
-@pytest.mark.parametrize(
-    ("state", "outcome", "error", "expected"),
-    [
-        ("completed", "completed", None, SMART_SUCCESS_EXIT),
-        ("partial", "partial", None, SMART_SUCCESS_EXIT),
-        ("completed", "resumed", None, SMART_FAILURE_EXIT),
-        ("partial", "resumed", None, SMART_FAILURE_EXIT),
-        ("failed", "failed", None, SMART_FAILURE_EXIT),
-        ("cancelled", "cancelled", None, SMART_FAILURE_EXIT),
-        ("indexing", "checkpoint", None, SMART_RESUMABLE_EXIT),
-        ("indexing", "resumable", None, SMART_RESUMABLE_EXIT),
-        ("indexing", "operator_action_required", None, SMART_RESUMABLE_EXIT),
-        ("failed", "failed", "boom", SMART_FAILURE_EXIT),
-    ],
-)
-def test_canonical_smart_result_to_exit_mapping(
-    state: str, outcome: str, error: str | None, expected: int
-) -> None:
-    result = OrchestratorResult(
-        run_id=uuid4(), final_state=state, outcome=outcome, error=error
-    )
-    assert smart_cli_disposition(result).exit_code == expected
-
-
-def test_unknown_nonterminal_result_fails_closed() -> None:
-    result = OrchestratorResult(
-        run_id=uuid4(), final_state="indexing", outcome="mystery", error=None
-    )
-    disposition = smart_cli_disposition(result)
-    assert disposition.exit_code == SMART_FAILURE_EXIT
-    assert disposition.next_action == "inspect_unrecognized_result"
-
-
 class _Policy:
     def __init__(self, checks):
         self._checks = checks
@@ -205,62 +164,31 @@ class _Policy:
         return self._checks
 
 
-def _check(*, hard=(), soft=(), overridden=()):
+def _check(*limits: str, revision: int = 7) -> dict[str, Any]:
     return {
         "id": str(uuid4()),
         "phase": "completion_admission",
-        "lifecycle_revision": 7,
+        "lifecycle_revision": revision,
         "scope": {"subject_ids": [str(uuid4())]},
         "content_sha256": "a" * 64,
-        "hard_violations": [{"limit_name": name} for name in hard],
-        "soft_violations": [{"limit_name": name} for name in soft],
-        "overridden_limits": list(overridden),
+        "violations": [{"limit_name": name} for name in limits],
     }
 
 
-def test_soft_completion_admission_is_typed_from_persisted_check() -> None:
+def test_pages_over_a_limit_are_rejected_with_the_limit_named() -> None:
     run_id = uuid4()
     outcome = classify_persisted_completion_admission(
-        _Policy([_check(soft=("max_generic_page_share",))]), run_id, 7
-    )
-    assert isinstance(outcome, CandidateBudgetOverrideRequired)
-    assert outcome.context.run_id == run_id
-    assert outcome.context.lifecycle_revision == 7
-    assert outcome.context.scope_fingerprint == "a" * 64
-    assert outcome.context.violated_limits == ("max_generic_page_share",)
-
-
-def test_hard_completion_admission_is_distinct_and_non_overridable() -> None:
-    outcome = classify_persisted_completion_admission(
-        _Policy([_check(hard=("max_total_bytes",), soft=("max_generic_page_share",))]),
-        uuid4(),
-        7,
+        _Policy([_check("max_candidates")]), run_id, 7
     )
     assert isinstance(outcome, CandidateBudgetHardRejected)
-    assert outcome.context.violated_limits == ("max_total_bytes",)
+    assert outcome.context.run_id == run_id
+    assert outcome.context.scope_fingerprint == "a" * 64
+    assert outcome.context.violated_limits == ("max_candidates",)
 
 
-def test_exact_soft_override_removes_operator_action() -> None:
-    outcome = classify_persisted_completion_admission(
-        _Policy(
-            [
-                _check(
-                    soft=("max_generic_page_share",),
-                    overridden=("max_generic_page_share",),
-                )
-            ]
-        ),
-        uuid4(),
-        7,
-    )
-    assert outcome is None
-
-
-def test_stale_revision_check_cannot_authorize_current_revision() -> None:
-    outcome = classify_persisted_completion_admission(
-        _Policy([_check(soft=("max_generic_page_share",))]), uuid4(), 8
-    )
-    assert outcome is None
+def test_a_check_of_an_older_revision_says_nothing_about_this_one() -> None:
+    policy = _Policy([_check("max_candidates")])
+    assert classify_persisted_completion_admission(policy, uuid4(), 8) is None
 
 
 class _ResumeState:
@@ -319,43 +247,8 @@ def _admission_context(run_id: UUID) -> CandidateBudgetAdmissionContext:
         check_id=uuid4(),
         scope={"subject_ids": [str(uuid4())]},
         scope_fingerprint="b" * 64,
-        violated_limits=("max_per_asset_contribution_chunks",),
+        violated_limits=("max_candidates",),
     )
-
-
-def test_resume_boundary_returns_same_run_operator_action_for_soft_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    run_id = uuid4()
-    context = _admission_context(run_id)
-    orchestrator: Any = _AdmissionOrchestrator(CandidateBudgetOverrideRequired(context))
-    state_port: Any = _ResumeState()
-    monkeypatch.setattr(resume_module, "coverage_context", lambda *_args: {})
-
-    result = run_resume(
-        orchestrator,
-        RunResearchCommand(
-            run_id=run_id,
-            spec={"objective": "issue 305 soft admission"},
-            search_plan={"queries": []},
-        ),
-        state_port=state_port,
-    )
-
-    assert result.run_id == run_id
-    assert result.final_state == "indexing"
-    assert result.outcome == "operator_action_required"
-    assert result.error is None
-    action = cast(OperatorActionOrchestratorResult, result).operator_action
-    assert action is not None
-    assert action["kind"] == "candidate_budget_override_required"
-    assert action["run_id"] == str(run_id)
-    assert action["lifecycle_revision"] == 7
-    assert action["check_id"] == str(context.check_id)
-    assert action["scope_fingerprint"] == "b" * 64
-    assert action["violated_limits"] == ["max_per_asset_contribution_chunks"]
-    assert orchestrator.failed_errors == []
-    assert smart_cli_disposition(result).exit_code == SMART_RESUMABLE_EXIT
 
 
 def test_resume_boundary_keeps_hard_gate_fail_closed(
@@ -378,59 +271,26 @@ def test_resume_boundary_keeps_hard_gate_fail_closed(
         state_port=state_port,
     )
 
-    assert failure.outcome == "candidate_budget_hard_rejected"
-    assert failure.to_dict()["kind"] == "candidate_budget_hard_rejected"
     assert result.run_id == run_id
     assert result.final_state == "failed"
     assert result.outcome == "failed"
     assert result.error == str(failure)
     assert orchestrator.failed_errors == [str(failure)]
     assert "candidate budget hard limit rejected" in orchestrator.failed_errors[0]
-    assert "max_per_asset_contribution_chunks" in orchestrator.failed_errors[0]
-    assert smart_cli_disposition(result).exit_code == SMART_FAILURE_EXIT
+    assert "max_candidates" in orchestrator.failed_errors[0]
 
 
-class _Policy_soft_gate_exact_boundary:
-    def __init__(self, checks):
-        self.checks = checks
+def test_the_named_check_decides_not_another_one_of_the_same_revision() -> None:
+    rejected, accepted = _check("max_candidates"), _check()
+    policy = _Policy([rejected, accepted])
 
-    def list_checks(self, _run_id: UUID):
-        return self.checks
-
-
-def _check_soft_gate_exact_boundary(check_id: UUID, *, soft: bool) -> dict:
-    return {
-        "id": str(check_id),
-        "phase": "completion_admission",
-        "lifecycle_revision": 7,
-        "scope": {"subject_ids": [str(uuid4())]},
-        "content_sha256": check_id.hex * 2,
-        "hard_violations": [],
-        "soft_violations": ([{"limit_name": "max_generic_page_share"}] if soft else []),
-        "overridden_limits": [],
-    }
-
-
-def test_exact_check_id_prevents_stale_soft_check_reclassification() -> None:
-    stale_id = uuid4()
-    accepted_id = uuid4()
-    policy = _Policy_soft_gate_exact_boundary(
-        [
-            _check_soft_gate_exact_boundary(stale_id, soft=True),
-            _check_soft_gate_exact_boundary(accepted_id, soft=False),
-        ]
-    )
-
-    assert isinstance(
-        classify_persisted_completion_admission(policy, uuid4(), 7, check_id=stale_id),
-        CandidateBudgetOverrideRequired,
-    )
-    assert (
-        classify_persisted_completion_admission(
-            policy, uuid4(), 7, check_id=accepted_id
+    def outcome(check: dict[str, Any]) -> CandidateBudgetHardRejected | None:
+        return classify_persisted_completion_admission(
+            policy, uuid4(), 7, check_id=UUID(check["id"])
         )
-        is None
-    )
+
+    assert isinstance(outcome(rejected), CandidateBudgetHardRejected)
+    assert outcome(accepted) is None
 
 
 def test_an_ordinary_lock_error_fails_the_stage(
@@ -508,23 +368,7 @@ def test_legacy_smart_name_delegates_without_generated_recovery_policy(
         assert retired not in source
 
 
-def test_soft_budget_authorization_public_cli_needs_only_action_and_human_decision() -> (
-    None
-):
-    parser = build_parser()
-    action_id = "oa_" + "a" * 32
-    parsed = parser.parse_args(
-        [
-            "approve",
-            action_id,
-            "--reason",
-            "bounded exception approved",
-            "--authorized-by",
-            "human",
-        ]
-    )
-    assert parsed.command == "approve"
-    assert parsed.action_id == action_id
-    assert "check_id" not in vars(parsed)
-    assert "scope_fingerprint" not in vars(parsed)
-    assert "violated_limits" not in vars(parsed)
+@pytest.mark.parametrize("command", ["approve", "resolve", "fork"])
+def test_a_run_offers_no_decision_other_than_choosing_pages(command: str) -> None:
+    with pytest.raises(SystemExit):
+        build_parser().parse_args([command, "oa_" + "a" * 32])

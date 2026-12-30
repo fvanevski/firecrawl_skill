@@ -6,17 +6,18 @@ import json
 import os
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, cast
 from uuid import UUID, uuid4
 
 import pytest
 
 import firecrawl_skill.research_store.composition as composition_module
 import firecrawl_skill.research_store.retrieval.projection.indexing as indexing_module
+from firecrawl_skill.research_store.semantic_service import UnusableModelAnswer
+from firecrawl_skill.research_store.temporal_coverage import TemporalCoverageUnsatisfied
 from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
     BoundedFirecrawlSearchAdapter,
 )
-from firecrawl_skill.research_store.acquisition.candidate_ranking import CandidateBudget
 from firecrawl_skill.research_store.blob import ContentAddressedBlobStore
 from firecrawl_skill.research_store.composition import (
     build_evidence_service,
@@ -36,9 +37,7 @@ from firecrawl_skill.research_store.domain import (
 )
 from firecrawl_skill.research_store.index_admin import index_build
 from firecrawl_skill.research_store.operator_action_service import (
-    ACTION_BUDGET,
     ACTION_CURATION,
-    ACTION_SCOPE,
 )
 from firecrawl_skill.research_store.parsing import get_registry
 from firecrawl_skill.research_store.postgres import (
@@ -274,62 +273,6 @@ def _provider_controller(
     return workflow, adapter
 
 
-def test_candidate_budget_soft_gate_uses_public_action_and_same_run_resume(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    objective = "issue315 retained candidate budget authorization"
-    config = _config(tmp_path, "budget-soft")
-    corpus = _retained_corpus(config)
-    _seed_retained(corpus, objective=objective, count=1)
-    provider_calls: list[str] = []
-    _forbid_provider_search(monkeypatch, provider_calls)
-
-    workflow = _controller(config, corpus_service=corpus)
-    workflow.retained_completion.candidate_budget = replace(
-        CandidateBudget(),
-        max_per_asset_contribution_chunks=0,
-    )
-
-    directive = workflow.run(
-        objective,
-        execution_mode="deterministic_debug",
-    )
-
-    assert isinstance(directive, WorkflowDirective)
-    assert directive.disposition == DISPOSITION_OPERATOR
-    assert directive.action_kind == ACTION_BUDGET
-    assert directive.action_id is not None and directive.action_id.startswith("oa_")
-    original_run_id = directive.run_id
-
-    public_action = workflow.action(directive.action_id)
-    assert public_action["kind"] == ACTION_BUDGET
-    assert public_action["status"] == "pending"
-    public_text = json.dumps(public_action, sort_keys=True)
-    for forbidden in (
-        "check_id",
-        "violated_limits",
-        "lifecycle_revision",
-        "scope_fingerprint",
-    ):
-        assert forbidden not in public_text
-
-    result = workflow.approve(
-        directive.action_id,
-        reason="authorize the exact persisted soft candidate-budget boundary",
-        authorized_by="issue315-gate",
-    )
-
-    assert isinstance(result, ResearchResult)
-    assert result.run_id == original_run_id
-    assert result.lifecycle_state == "completed"
-    assert result.result_ready is True
-    assert result.handoff_ready is True
-    assert provider_calls == []
-    resolved = workflow.action(directive.action_id)
-    assert resolved["status"] == "resolved"
-
-
 def test_autonomous_acquisition_reaches_terminal_host_handoff_without_outer_choreography(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -384,7 +327,7 @@ def test_autonomous_acquisition_reaches_terminal_host_handoff_without_outer_chor
     assert completion_transition_count == 1
 
 
-def test_temporal_exhaustion_becomes_one_durable_scope_action(
+def test_temporal_exhaustion_ends_the_run_without_a_question(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -400,17 +343,12 @@ def test_temporal_exhaustion_becomes_one_durable_scope_action(
         execution_mode="deterministic_debug",
     )
 
-    assert isinstance(response, WorkflowDirective)
-    assert response.disposition == DISPOSITION_OPERATOR
-    assert response.action_kind == ACTION_SCOPE
-    assert response.action_id is not None and response.action_id.startswith("oa_")
+    assert isinstance(response, ResearchResult)
+    assert response.lifecycle_state == "partial"
+    assert response.action_id is None
+    assert response.objective_satisfied is False
     assert adapter.calls
     assert len(adapter.calls) <= 10
-
-    public_action = workflow.action(response.action_id)
-    assert public_action["kind"] == ACTION_SCOPE
-    assert public_action["status"] == "pending"
-    assert public_action["public_payload"]["scope_change_required"] is True
 
     status = workflow.run_service.status(external_id=response.run_id)
     with workflow.run_service.uow_factory() as uow:
@@ -428,23 +366,6 @@ def test_temporal_exhaustion_becomes_one_durable_scope_action(
         )
     assert gaps
     assert resolutions == []
-    assert workflow.status(response.run_id).action_id == response.action_id
-
-    parent_before = workflow.run_service.status(external_id=response.run_id)
-    child_response = workflow.fork(
-        response.action_id,
-        "issue315 revised historical authority without the exhausted temporal scope",
-        reason="materially revise the objective instead of relaxing the parent in place",
-        authorized_by="issue315-gate",
-    )
-    assert child_response.run_id != response.run_id
-    assert child_response.run_id.startswith("fr_")
-    parent_after = workflow.run_service.status(external_id=response.run_id)
-    assert parent_after.id == parent_before.id
-    assert parent_after.objective == parent_before.objective
-    assert parent_after.lifecycle_revision == parent_before.lifecycle_revision
-    resolved_action = workflow.action(response.action_id)
-    assert resolved_action["status"] == "resolved"
 
 
 def test_curated_mode_uses_one_selection_then_controller_completes_handoff(
@@ -574,3 +495,60 @@ def test_a_claim_can_cite_the_same_retained_passage_before_and_after_a_search(
     assert {
         passages[ref] for row in cited["bindings"] for ref in row["passage_refs"]
     } == {kept_url}
+
+
+def test_an_unusable_answer_about_stored_pages_pauses_twice_then_searches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objective = "unusable stored answer"
+    workflow, adapter = _provider_controller(tmp_path, monkeypatch, label="unusable")
+    workflow.corpus_service.ingest(
+        IngestRequest(
+            requested_url="https://retained.example/unusable",
+            content=f"{objective} is answered by this page.".encode(),
+            title=objective,
+        )
+    )
+
+    def unusable(*_args: Any) -> RetainedEvaluation:
+        raise UnusableModelAnswer("nonsense")
+
+    monkeypatch.setattr(RetainedReviewService, "_prepare_evidence", unusable)
+
+    result = workflow.run(objective, execution_mode="deterministic_debug")
+    for _ in range(2):
+        assert isinstance(result, WorkflowDirective)
+        assert result.disposition == "blocked"
+        assert "unusable" in " ".join(result.diagnostics)
+        assert not adapter.calls
+        result = workflow.continue_run(result.run_id)
+    assert isinstance(result, ResearchResult)
+    assert result.lifecycle_state == "completed"
+    assert adapter.calls
+
+
+def test_stored_pages_that_leave_the_period_send_the_run_to_the_web(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run can wait so long that a stored page is no longer recent enough."""
+    objective = "aged stored answer"
+    workflow, adapter = _provider_controller(tmp_path, monkeypatch, label="aged")
+    workflow.corpus_service.ingest(
+        IngestRequest(
+            requested_url="https://retained.example/aged",
+            content=f"{objective} is answered by this page.".encode(),
+            title=objective,
+        )
+    )
+
+    def aged(*_args: Any) -> RetainedEvaluation:
+        raise TemporalCoverageUnsatisfied(cast(Any, None))
+
+    monkeypatch.setattr(RetainedReviewService, "_prepare_evidence", aged)
+
+    result = workflow.run(objective, execution_mode="deterministic_debug")
+    assert isinstance(result, ResearchResult)
+    assert result.lifecycle_state == "completed"
+    assert adapter.calls

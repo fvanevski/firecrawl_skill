@@ -14,9 +14,7 @@ from firecrawl_skill.research_store.candidate_temporal_policy import (
 )
 from firecrawl_skill.research_store.read_models import CandidateRecord
 from firecrawl_skill.research_store.smart_objective_intent import (
-    SmartObjectiveIntentError,
     materialize_smart_objective_intent,
-    validate_smart_objective_intent,
 )
 from firecrawl_skill.research_store.evidence_preparation_service import (
     _evidence_candidate_row,
@@ -26,10 +24,6 @@ from firecrawl_skill.research_store.smart_search_application import canonical_pl
 from firecrawl_skill.research_store.temporal_coverage import diagnose_temporal_coverage
 from firecrawl_skill.research_store.temporal_policy import (
     passage_temporal_qualification,
-)
-from firecrawl_skill.research_store.temporal_resolution import (
-    MAX_TEMPORAL_PROVENANCE_PROBES_PER_RUN,
-    resolve_document_temporal_provenance,
 )
 
 CLOCK = datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)
@@ -70,37 +64,22 @@ def test_evidence_stage_uses_persisted_research_spec_row_identity() -> None:
 
 
 def _intent(kind: str, *, objective: str = "temporal test", **temporal):
-    basis = {
-        "none": "none",
-        "relative_freshness": "publication_or_update_within",
-        "relative_publication_window": "publication_within",
-        "absolute_publication_window": "publication_within",
-        "event_window": "event_within",
-        "current_as_of": "current_as_of",
-        "conjunctive": "conjunctive",
-    }[kind]
-    fields = {
-        "relative_quantity": None,
-        "relative_unit": None,
-        "freshness_basis": None,
-        "temporal_basis": basis,
-        "publication_start": None,
-        "publication_end": None,
-        "event_start": None,
-        "event_end": None,
-        "as_of": None,
-        "uncertainty": "none",
-        "rationale": "issue 371 regression",
-    }
-    fields.update(temporal)
     return {
-        "schema_version": "smart-objective-intent-v2",
+        "schema_version": "smart-objective-intent-v3",
         "objective": objective,
         "research_questions": [objective],
         "entities": [],
         "jurisdictions": [],
         "user_constraints": [],
-        "temporal": {"kind": kind, **fields},
+        "exact_source_requirements": [],
+        "temporal": {
+            "kind": kind,
+            "start": None,
+            "end": None,
+            "last_quantity": None,
+            "last_unit": None,
+            **temporal,
+        },
         "assumptions": [],
         "ambiguities": [],
     }
@@ -172,109 +151,6 @@ def test_temporal_nonqualifying_candidate_still_blocks_publication_fallback() ->
     assert row["freshness_date"] is None
 
 
-def test_publication_or_update_relative_wording_cannot_be_misclassified_conjunctive() -> (
-    None
-):
-    objective = (
-        "Using https://example.com as the canonical source, state the purpose of "
-        "Example Domain, but require authoritative publication or update within "
-        "the last 30 days. Retrieval time alone must not satisfy the temporal "
-        "requirement."
-    )
-    wrong = _intent(
-        "conjunctive",
-        objective=objective,
-        relative_quantity=30,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
-        publication_start="2026-08-12",
-        publication_end="2026-09-11",
-    )
-    with pytest.raises(
-        SmartObjectiveIntentError,
-        match="relative publication-or-update wording",
-    ):
-        validate_smart_objective_intent(wrong, objective=objective)
-
-    correct = _intent(
-        "relative_freshness",
-        objective=objective,
-        relative_quantity=30,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
-    )
-    validate_smart_objective_intent(correct, objective=objective)
-    spec = _spec(correct)
-    assert spec["temporal_basis"] == "publication_or_update_within"
-    assert spec["time_window"]["start"] is None
-    assert spec["freshness_requirements"][0]["max_age_days"] == 30
-
-
-def test_publication_or_update_in_last_wording_cannot_drop_temporal_constraint() -> (
-    None
-):
-    objective = (
-        "Using official documentation as the canonical authority, require authoritative "
-        "content published or updated in the last 7 days. Retrieval time alone must not "
-        "satisfy the temporal requirement."
-    )
-    wrong = _intent("none", objective=objective)
-    with pytest.raises(
-        SmartObjectiveIntentError,
-        match="relative publication-or-update wording",
-    ):
-        validate_smart_objective_intent(wrong, objective=objective)
-
-    correct = _intent(
-        "relative_freshness",
-        objective=objective,
-        relative_quantity=7,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
-    )
-    validate_smart_objective_intent(correct, objective=objective)
-    spec = _spec(correct)
-    assert spec["temporal_basis"] == "publication_or_update_within"
-    assert spec["freshness_requirements"][0]["max_age_days"] == 7
-
-
-def test_relative_publication_wording_requires_publication_window_before_ambiguity() -> (
-    None
-):
-    objective = (
-        "Using official documentation as the canonical authority, require the document "
-        "itself to have been published within the last 30 days. A recent update must "
-        "not substitute for publication time."
-    )
-    wrong = _intent(
-        "relative_freshness",
-        objective=objective,
-        relative_quantity=30,
-        relative_unit="day",
-        freshness_basis="publication_or_update",
-    )
-    wrong["temporal"]["uncertainty"] = "ambiguous"
-    wrong["ambiguities"] = ["publication-only relative wording misclassified"]
-    with pytest.raises(
-        SmartObjectiveIntentError,
-        match="relative publication-only wording",
-    ):
-        validate_smart_objective_intent(wrong, objective=objective)
-
-    correct = _intent(
-        "relative_publication_window",
-        objective=objective,
-        relative_quantity=30,
-        relative_unit="day",
-        freshness_basis="publication",
-    )
-    validate_smart_objective_intent(correct, objective=objective)
-    spec = _spec(correct)
-    assert spec["temporal_basis"] == "publication_within"
-    assert spec["time_window"]["start"] is not None
-    assert spec["freshness_requirements"][0]["max_age_days"] is None
-
-
 def test_semantic_interpreter_binds_quoted_raw_objective_outside_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -286,11 +162,10 @@ def test_semantic_interpreter_binds_quoted_raw_objective_outside_model(
         "update must not substitute for publication time."
     )
     generated = _intent(
-        "relative_publication_window",
+        "published",
         objective="__BOUND_BY_CONTROLLER__",
-        relative_quantity=120,
-        relative_unit="day",
-        freshness_basis="publication",
+        last_quantity=120,
+        last_unit="day",
     )
 
     def fake_call_authorized_structured(**kwargs):
@@ -328,10 +203,9 @@ def test_semantic_interpreter_binds_quoted_raw_objective_outside_model(
 def test_old_publication_plus_recent_update_satisfies_freshness() -> None:
     spec = _spec(
         _intent(
-            "relative_freshness",
-            relative_quantity=90,
-            relative_unit="day",
-            freshness_basis="publication_or_update",
+            "published_or_updated",
+            last_quantity=90,
+            last_unit="day",
         )
     )
     result = passage_temporal_qualification(
@@ -349,10 +223,9 @@ def test_old_publication_plus_recent_update_satisfies_freshness() -> None:
 def test_valid_or_authority_satisfies_despite_conflicting_alternative() -> None:
     spec = _spec(
         _intent(
-            "relative_freshness",
-            relative_quantity=90,
-            relative_unit="day",
-            freshness_basis="publication_or_update",
+            "published_or_updated",
+            last_quantity=90,
+            last_unit="day",
         )
     )
     publication = passage_temporal_qualification(
@@ -389,10 +262,9 @@ def test_valid_or_authority_satisfies_despite_conflicting_alternative() -> None:
 def test_old_publication_with_unknown_update_remains_unresolved() -> None:
     spec = _spec(
         _intent(
-            "relative_freshness",
-            relative_quantity=90,
-            relative_unit="day",
-            freshness_basis="publication_or_update",
+            "published_or_updated",
+            last_quantity=90,
+            last_unit="day",
         )
     )
     result = passage_temporal_qualification(
@@ -434,9 +306,9 @@ def test_old_publication_with_unknown_update_remains_unresolved() -> None:
 def test_publication_only_requires_publication_even_when_update_is_recent() -> None:
     spec = _spec(
         _intent(
-            "absolute_publication_window",
-            publication_start="2026-08-01",
-            publication_end="2026-08-31",
+            "published",
+            start="2026-08-01",
+            end="2026-08-31",
         )
     )
     result = passage_temporal_qualification(
@@ -451,59 +323,12 @@ def test_publication_only_requires_publication_even_when_update_is_recent() -> N
     assert result.reason == "explicit_publication_out_of_window"
 
 
-def test_event_basis_uses_event_time_not_article_publication() -> None:
-    spec = _spec(
-        _intent(
-            "event_window",
-            event_start="2026-08-01",
-            event_end="2026-08-31",
-        )
-    )
-    result = passage_temporal_qualification(
-        {
-            "published_at": "2026-09-05T00:00:00Z",
-            "temporal_provenance": {
-                "event_at": "2026-08-12T00:00:00Z",
-                "event_status": "explicit_valid",
-                "event_authority": "github_issue_pr_opened",
-            },
-        },
-        spec,
-        now=CLOCK,
-    )
-    assert result.status == "satisfies"
-    assert result.basis == "event_within"
-
-
-def test_event_time_without_source_qualified_authority_remains_unresolved() -> None:
-    spec = _spec(
-        _intent(
-            "event_window",
-            event_start="2026-08-01",
-            event_end="2026-08-31",
-        )
-    )
-    result = passage_temporal_qualification(
-        {
-            "temporal_provenance": {
-                "event_at": "2026-08-12T00:00:00Z",
-                "event_status": "explicit_valid",
-                "event_authority": "none",
-            }
-        },
-        spec,
-        now=CLOCK,
-    )
-    assert result.status == "unresolved"
-    assert result.reason == "event_time_unresolved"
-
-
 def test_event_basis_never_projects_publication_recency_to_search() -> None:
     materialized = materialize_smart_objective_intent(
         _intent(
-            "event_window",
-            event_start="2026-08-01",
-            event_end="2026-08-31",
+            "event",
+            start="2026-08-01",
+            end="2026-08-31",
         ),
         execution_mode="autonomous_local",
         evaluated_at=CLOCK,
@@ -522,10 +347,9 @@ def test_event_basis_never_projects_publication_recency_to_search() -> None:
 def test_publication_or_update_plan_reserves_non_narrowing_branch_within_cap() -> None:
     materialized = materialize_smart_objective_intent(
         _intent(
-            "relative_freshness",
-            relative_quantity=90,
-            relative_unit="day",
-            freshness_basis="publication_or_update",
+            "published_or_updated",
+            last_quantity=90,
+            last_unit="day",
         ),
         execution_mode="autonomous_local",
         evaluated_at=CLOCK,
@@ -557,87 +381,12 @@ def test_publication_or_update_plan_reserves_non_narrowing_branch_within_cap() -
     assert "reserved" in non_narrowing["temporal_discovery_reason"]
 
 
-def test_github_source_specific_resolution_produces_event_and_state_observation() -> (
-    None
-):
-    document = {
-        "publication_signals": [
-            {
-                "source": "github_issue_pr_opened_marker",
-                "status": "valid",
-                "parsed": "2026-08-12T00:00:00+00:00",
-            }
-        ],
-        "update_signals": [],
-        "source_semantics": {"source_kind": "github_issue_or_pr"},
-    }
-    result = resolve_document_temporal_provenance(
-        document,
-        retrieved_at=datetime(2026, 9, 7, 16, 0, tzinfo=timezone.utc),
-        run_probe_ordinal=1,
-    )
-    assert result["attempt_count"] == 1
-    assert result["source_specific_action_count"] == 1
-    assert result["event_status"] == "explicit_valid"
-    assert result["event_at"] == "2026-08-12T00:00:00+00:00"
-    assert result["state_observed_at"] == "2026-09-07T16:00:00+00:00"
-    assert result["exhausted"] is True
-
-
-def test_current_as_of_accepts_canonical_source_state_observed_that_day() -> None:
-    spec = _spec(_intent("current_as_of", as_of="2026-09-07"))
-    result = passage_temporal_qualification(
-        {
-            "temporal_provenance": {
-                "state_observed_at": "2026-09-07T16:00:00Z",
-                "state_authority": "github_issue_pr_snapshot_observation",
-            }
-        },
-        spec,
-        now=CLOCK,
-    )
-    assert result.status == "satisfies"
-    assert result.basis == "current_as_of"
-
-
-def test_current_as_of_requires_source_qualified_state_authority() -> None:
-    spec = _spec(_intent("current_as_of", as_of="2026-09-07"))
-    result = passage_temporal_qualification(
-        {
-            "temporal_provenance": {
-                "state_observed_at": "2026-09-07T16:00:00Z",
-                "state_authority": "none",
-            }
-        },
-        spec,
-        now=CLOCK,
-    )
-    assert result.status == "unresolved"
-    assert result.reason == "as_of_state_unresolved"
-
-
-def test_current_as_of_exact_datetime_is_a_point_not_an_empty_window() -> None:
-    spec = _spec(_intent("current_as_of", as_of="2026-09-07T16:00:00+00:00"))
-    result = passage_temporal_qualification(
-        {
-            "temporal_provenance": {
-                "state_observed_at": "2026-09-07T16:00:00Z",
-                "state_authority": "github_issue_pr_snapshot_observation",
-            }
-        },
-        spec,
-        now=CLOCK,
-    )
-    assert result.status == "satisfies"
-    assert result.reason == "source_state_observed_at_requested_as_of_time"
-
-
 def test_historical_temporal_failure_is_retained_as_context_only() -> None:
     spec = _spec(
         _intent(
-            "absolute_publication_window",
-            publication_start="2026-08-01",
-            publication_end="2026-08-31",
+            "published",
+            start="2026-08-01",
+            end="2026-08-31",
         )
     )
     historical = {
@@ -663,10 +412,9 @@ def test_historical_temporal_failure_is_retained_as_context_only() -> None:
 def test_conflicting_explicit_temporal_authority_is_unresolved_not_violated() -> None:
     spec = _spec(
         _intent(
-            "relative_freshness",
-            relative_quantity=90,
-            relative_unit="day",
-            freshness_basis="publication_or_update",
+            "published_or_updated",
+            last_quantity=90,
+            last_unit="day",
         )
     )
     result = passage_temporal_qualification(
@@ -675,7 +423,6 @@ def test_conflicting_explicit_temporal_authority_is_unresolved_not_violated() ->
             "temporal_provenance": {
                 "publication_status": "explicit_conflict",
                 "update_status": "unknown",
-                "resolution": {"exhausted": True},
             },
         },
         spec,
@@ -688,7 +435,6 @@ def test_conflicting_explicit_temporal_authority_is_unresolved_not_violated() ->
                 "published_at": "2026-09-09T00:00:00Z",
                 "temporal_provenance": {
                     "publication_status": "explicit_conflict",
-                    "resolution": {"exhausted": True},
                 },
             }
         ],
@@ -697,16 +443,14 @@ def test_conflicting_explicit_temporal_authority_is_unresolved_not_violated() ->
     )
     assert diagnostics.unresolved_passages == 1
     assert diagnostics.invalid_or_conflicting_authority == 1
-    assert diagnostics.provenance_resolution_exhausted == 1
 
 
 def test_retrieval_only_timestamp_never_becomes_publication_or_update() -> None:
     spec = _spec(
         _intent(
-            "relative_freshness",
-            relative_quantity=90,
-            relative_unit="day",
-            freshness_basis="publication_or_update",
+            "published_or_updated",
+            last_quantity=90,
+            last_unit="day",
         )
     )
     passage = {"retrieved_at": "2026-09-09T00:00:00Z"}
@@ -716,18 +460,19 @@ def test_retrieval_only_timestamp_never_becomes_publication_or_update() -> None:
     assert diagnostics.retrieval_only_passages == 1
 
 
-def test_finite_resolution_budget_exhaustion_does_not_probe_again() -> None:
-    result = resolve_document_temporal_provenance(
-        {
-            "publication_signals": [],
-            "update_signals": [],
-            "source_semantics": {"source_kind": "generic"},
-        },
-        retrieved_at=CLOCK,
-        run_probe_ordinal=MAX_TEMPORAL_PROVENANCE_PROBES_PER_RUN + 1,
-    )
-    assert result["attempted"] is False
-    assert result["attempt_count"] == 0
-    assert result["source_specific_action_count"] == 0
-    assert result["exhausted"] is True
-    assert result["exhaustion_reason"] == "run_probe_budget_exhausted"
+@pytest.mark.parametrize(
+    ("kind", "dates"),
+    [
+        ("event", {"start": "2022-01-01", "end": "2022-12-31"}),
+        ("as_of", {"end": "2021-03-01"}),
+    ],
+)
+def test_an_event_or_as_of_date_does_not_limit_the_dates_of_sources(
+    kind: str, dates: dict[str, str]
+) -> None:
+    spec = _spec(_intent(kind, **dates))
+    for published_at in (None, "2011-01-01", "2026-09-01"):
+        result = passage_temporal_qualification(
+            {"published_at": published_at}, spec, now=CLOCK
+        )
+        assert result.status == "satisfies"

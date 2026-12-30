@@ -71,7 +71,6 @@ _derivation_filter = index_admin.derivation_filter
 _index_build = index_admin.index_build
 _recover_activation = index_admin.recover_activation
 _activate_index = index_admin.activate_index
-_qdrant_alias_state = index_admin.qdrant_alias_state
 _schema_state = store_admin.schema_state
 PostgresUnitOfWork = postgres.PostgresUnitOfWork
 
@@ -80,7 +79,6 @@ def _blob_health(config):
     return store_admin.blob_health(config, database_fn=_db)
 
 
-_classify_connectivity_failure = store_admin.classify_connectivity_failure
 _endpoint_health = resource_admin.endpoint_health
 
 
@@ -102,10 +100,6 @@ def _index_reconcile(config, repair=False):
         repair=repair,
         index_build=_index_build,
     )
-
-
-def _doctor(config):
-    return store_admin.doctor(config, sys.modules[__name__])
 
 
 def _cmd_rederive_v2(config, args) -> int:

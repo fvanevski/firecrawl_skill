@@ -17,10 +17,7 @@ from uuid import UUID, uuid4
 
 from .acquisition.candidate_ranking import (
     CandidateBudget,
-    UrlType,
     classify_url,
-    is_generic_url_type,
-    limit_generic_pages,
 )
 from ..outage import report_outage
 from .acquisition.adapters.bounded_firecrawl import search_got_no_reply
@@ -28,6 +25,7 @@ from .acquisition.models import AcquisitionResult
 from .acquisition.ports import AcquisitionExecutor
 from .assessment.coverage import CoverageService
 from .config import StoreConfig
+from .run_pauses import SEARCHES_REJECTED, may_pause
 from .run_service import ResearchRunService
 from .strategy_service import StrategyRevisionService
 from .acquisition.temporal_acquisition import TemporalAcquisitionService
@@ -35,7 +33,6 @@ from .budget_policy import ResourceCaps
 from .candidate_budget_outcomes import (
     CandidateBudgetAdmissionContext,
     CandidateBudgetHardRejected,
-    CandidateBudgetOverrideRequired,
 )
 from .candidate_policy_service import (
     CandidatePolicyError,
@@ -652,12 +649,15 @@ class DeterministicPlannedAcquisitionStage:
 
         # Once other searches have worked, one that Firecrawl keeps rejecting is a
         # limitation of the answer and not a reason to stop.
-        if (
-            failure
-            and not searches
-            and (not authority.executed_query_texts or search_got_no_reply(failure))
-        ):
-            report_outage(failed_service, f"no search could run: {failure}")
+        if failure and not searches:
+            reason = f"no search could run: {failure}"
+            if search_got_no_reply(failure) or (
+                not authority.executed_query_texts
+                and may_pause(
+                    self.run_service.uow_factory, run_id, SEARCHES_REJECTED, reason
+                )
+            ):
+                report_outage(failed_service, reason)
 
         follow_up_possible = (
             not follow_up_pending and len(executed_queries) < caps.max_search_branches
@@ -721,46 +721,8 @@ class DeterministicPlannedAcquisitionStage:
                 candidate_targets[str(selected_id)]
             )
 
-        if replay is None and planned_selected_candidate_ids:
-            kept = limit_generic_pages(
-                [
-                    is_generic_url_type(
-                        UrlType(policy_rankings_by_candidate[str(item)]["url_type"])
-                    )
-                    for item in planned_selected_candidate_ids
-                ],
-                len(planned_selected_candidate_ids),
-                authority.candidate_budget.max_generic_page_share,
-                protected={
-                    index
-                    for index, item in enumerate(planned_selected_candidate_ids)
-                    if item in exact_source_candidate_ids
-                },
-            )
-            dropped = {
-                str(item)
-                for index, item in enumerate(planned_selected_candidate_ids)
-                if index not in kept
-            }
-            if dropped:
-                logger.info("dropped %d extra generic pages", len(dropped))
-                for cid_str in dropped:
-                    row = policy_rankings_by_candidate[cid_str]
-                    row["decision"] = "rejected"
-                    row["selected_ordinal"] = None
-                    row["decision_reason"] = "extra generic page"
-                    candidate_targets.pop(cid_str, None)
-                planned_selected_candidate_ids = [
-                    planned_selected_candidate_ids[index] for index in kept
-                ]
-                for ordinal, kept_id in enumerate(planned_selected_candidate_ids):
-                    policy_rankings_by_candidate[str(kept_id)]["selected_ordinal"] = (
-                        ordinal
-                    )
-                candidate_ids = [item for item in candidate_ids if item not in dropped]
-                extraction_attempt_count -= len(dropped)
-
-        if policy_rankings_by_candidate:
+        # A restored selection was accepted before, perhaps by an older version.
+        if policy_rankings_by_candidate and replay is None:
             policy_rankings = list(policy_rankings_by_candidate.values())
             policy_scope = pre_extraction_scope(
                 policy_rankings,
@@ -781,9 +743,7 @@ class DeterministicPlannedAcquisitionStage:
                     f"candidate pre-extraction policy failed: {exc}",
                 )
             hard_limits = tuple(
-                sorted(
-                    item.limit_name for item in pre_extraction.result.hard_violations
-                )
+                sorted(item.limit_name for item in pre_extraction.result.violations)
             )
             if hard_limits:
                 raise CandidateBudgetHardRejected(
@@ -794,24 +754,6 @@ class DeterministicPlannedAcquisitionStage:
                         scope=policy_scope,
                         scope_fingerprint=pre_extraction.content_sha256,
                         violated_limits=hard_limits,
-                    )
-                )
-            unresolved_soft_limits = tuple(
-                sorted(
-                    item.limit_name
-                    for item in pre_extraction.result.soft_violations
-                    if item.limit_name not in pre_extraction.overridden_limits
-                )
-            )
-            if unresolved_soft_limits:
-                raise CandidateBudgetOverrideRequired(
-                    CandidateBudgetAdmissionContext(
-                        run_id=run_id,
-                        lifecycle_revision=run_revision,
-                        check_id=pre_extraction.check_id,
-                        scope=policy_scope,
-                        scope_fingerprint=pre_extraction.content_sha256,
-                        violated_limits=unresolved_soft_limits,
                     )
                 )
 

@@ -9,14 +9,10 @@ class RetainedCompletionPromotionService(AssetPromotionService):
     """The ordinary evidence lock, taken in ``coverage_review``.
 
     A run answered from saved pages reads nothing new, so it never enters
-    ``indexing``. Its pages were already chosen and assessed, so none are dropped
-    here; a person decides if they exceed a limit.
+    ``indexing``.
     """
 
     LOCK_STATE = "coverage_review"
-
-    def _drop_extra_generic_pages(self, run_id, decision, **_provenance):
-        return decision
 
 
 __all__ = ["RetainedCompletionPromotionService"]

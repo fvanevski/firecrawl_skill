@@ -10,9 +10,7 @@ from firecrawl_skill.research_store.recency import (
     parse_recency_window,
 )
 from firecrawl_skill.research_store.temporal_policy import (
-    freshness_satisfied,
     passage_temporally_qualifies,
-    publication_in_window,
 )
 from firecrawl_skill.research_store.candidate_temporal_policy import (
     assess_candidate_temporal,
@@ -51,6 +49,24 @@ def test_provider_filter_is_never_narrower_than_exact_request(
     window = normalize_recency_window(value)
     assert window is not None
     assert window.provider_tbs == provider
+
+
+def freshness_satisfied(
+    *, published_at: str, updated_at: str | None, max_age_days: int, now: datetime
+) -> bool:
+    return passage_temporally_qualifies(
+        {"published_at": published_at, "updated_at": updated_at},
+        {"freshness_requirements": [{"max_age_days": max_age_days}]},
+        now=now,
+    )
+
+
+def publication_in_window(
+    published_at: str | None, window: dict[str, str], now: datetime | None = None
+) -> bool:
+    return passage_temporally_qualifies(
+        {"published_at": published_at}, {"time_window": window}, now=now
+    )
 
 
 def test_unsupported_explicit_recency_never_falls_back() -> None:
@@ -139,16 +155,16 @@ def test_future_publication_or_update_never_satisfies_freshness(
     )
 
 
-def test_five_day_max_age_boundary_is_inclusive() -> None:
+def test_the_first_day_of_a_max_age_counts_whole() -> None:
     now = datetime(2026, 8, 22, 12, tzinfo=timezone.utc)
     assert freshness_satisfied(
-        published_at="2026-08-17T12:00:00+00:00",
+        published_at="2026-08-17",
         updated_at=None,
         max_age_days=5,
         now=now,
     )
     assert not freshness_satisfied(
-        published_at="2026-08-17T11:59:59+00:00",
+        published_at="2026-08-16T23:59:59+00:00",
         updated_at=None,
         max_age_days=5,
         now=now,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from .. import resource_admin, store_admin
+from ..doctor_diagnostics import doctor
 
 COMMANDS = {
     "migrate",
@@ -24,7 +25,7 @@ def run(args, config, deps) -> int:
         print(deps.dumps(result))
         return exit_code
     if command == "doctor":
-        checks, failed = deps._doctor(config)
+        checks, failed = doctor(config)
         print(deps.dumps(checks))
         return 1 if failed else 0
     if command == "endpoint-health":

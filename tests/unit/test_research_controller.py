@@ -67,7 +67,6 @@ def _status(state: str, revision: int = 3) -> RunStatus:
         external_id=PUBLIC_ID,
         state=state,
         lifecycle_revision=revision,
-        reopened_from_revision=None,
         execution_mode="deterministic_debug",
         objective="controller contract",
         declared_outcome=None,
@@ -238,41 +237,6 @@ def test_partial_result_is_terminal_but_not_objective_satisfied() -> None:
     assert result["objective_satisfied"] is False
 
 
-@pytest.mark.parametrize(
-    "forbidden_parameter",
-    ["check_id", "violated_limits", "scope_fingerprint"],
-)
-def test_operator_actions_hide_generated_internal_parameters(
-    forbidden_parameter: str,
-) -> None:
-    status = _status("coverage_review", 3)
-    controller: Any = object.__new__(ResearchWorkflowController)
-    controller.run_service = _OperatorRunService()
-    controller.operator_actions = _OperatorActions()
-    action = {
-        "kind": "candidate_budget_override_required",
-        "run_id": str(status.id),
-        "lifecycle_revision": status.lifecycle_revision,
-        "check_id": "00000000-0000-0000-0000-000000000002",
-        "scope": {"phase": "completion_admission"},
-        "scope_fingerprint": "f" * 64,
-        "violated_limits": ["max_chunks"],
-    }
-    result = SimpleNamespace(
-        outcome="operator_action_required",
-        operator_action=action,
-        error=None,
-    )
-
-    directive = controller._response_from_orchestrator(PUBLIC_ID, result).to_dict()
-
-    assert directive["action_kind"] == "candidate_budget_authorization"
-    assert forbidden_parameter not in directive
-    assert forbidden_parameter not in repr(directive)
-    if "action_id" in directive:
-        assert directive["action_id"] == "oa_00000000000000000000000000000001"
-
-
 class _RetainedCorpus:
     def __init__(self) -> None:
         self.calls: list[tuple[str, int]] = []
@@ -380,9 +344,9 @@ def test_retained_selection_allocates_global_cap_across_all_queries() -> None:
 
     selection = service._select(_status("retrieving"), bundle)
 
-    assert corpus.calls == [
-        ("first retained facet", 1),
-        ("second retained facet", 1),
+    assert [query for query, _limit in corpus.calls] == [
+        "first retained facet",
+        "second retained facet",
     ]
     assert len(selection) == 2
     assert [item["query_index"] for item in selection] == ["0", "1"]
@@ -569,7 +533,7 @@ class _OperatorActions:
     @staticmethod
     def ensure_budget_action(_status: RunStatus, context: Any) -> Any:
         assert str(context.check_id) == "00000000-0000-0000-0000-000000000002"
-        assert tuple(context.violated_limits) == ("max_chunks",)
+        assert tuple(context.violated_limits) == ("max_candidates",)
         return SimpleNamespace(
             kind="candidate_budget_authorization",
             action_id="oa_00000000000000000000000000000001",
@@ -609,10 +573,6 @@ class _ContinueRunService:
 class _NoOperatorActions:
     @staticmethod
     def active_for_run(_status: RunStatus) -> None:
-        return None
-
-    @staticmethod
-    def semantic_fork_child_for_run(_status: RunStatus) -> None:
         return None
 
 
@@ -863,7 +823,6 @@ def _status_controller_policy_authority() -> RunStatus:
         external_id=PUBLIC_ID,
         state="created",
         lifecycle_revision=0,
-        reopened_from_revision=None,
         execution_mode="deterministic_debug",
         objective="controller policy authority",
         declared_outcome=None,

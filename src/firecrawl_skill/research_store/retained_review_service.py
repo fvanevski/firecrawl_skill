@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -13,29 +14,31 @@ from firecrawl_skill.research_domain import serialize_model
 from firecrawl_skill.research_domain.models import MechanicalStatus, ResearchSpec
 
 from .assessment.coverage import CoverageService
+from .passage_ranking import share_between_pages
+from .postgres_corpus_queries import RANKED_PASSAGES
 from .evidence_preparation_service import (
     EvidencePreparationError,
     EvidencePreparationService,
 )
+from .exact_source_authority import ExactSourceCoverageUnsatisfied
 from .read_models import ExtractedAssetRecord
 from .research_controller_contract import (
     ControllerBlockedError,
     ControllerConfig,
     bounded_text,
 )
+from .run_pauses import UNUSABLE_ANSWER, may_pause
 from .run_service import ResearchRunService, RunStatus
-from .semantic_service import SemanticCallService
+from .semantic_service import SemanticCallService, UnusableModelAnswer
 from .smart_orchestrator import PlanningBundle
 from .temporal_coverage import TemporalCoverageUnsatisfied
-from .temporal_policy import (
-    has_temporal_obligations,
-    passage_temporally_qualifies,
-)
 from .url import canonicalize_url
 
 _RETAINED_SELECTION_EVENT = "controller.retained_selection_recorded"
 _RETAINED_EVALUATION_EVENT = "controller.retained_evaluation_recorded"
 _MAX_EVENT_READ = 2
+# A saved page read longer ago may be out of date, so the run reads it again.
+SAVED_PAGE_MAX_AGE = timedelta(days=7)
 
 
 @dataclass(frozen=True)
@@ -116,8 +119,6 @@ class RetainedReviewService:
         self,
         status: RunStatus,
         bundle: PlanningBundle,
-        *,
-        evaluated_at: Any,
     ) -> RetainedEvaluation:
         existing = self.load_evaluation(status.id)
         if existing is not None:
@@ -145,27 +146,13 @@ class RetainedReviewService:
             self._record_evaluation(status, evaluation)
             return evaluation
 
-        temporal_insufficiency = self._temporal_precheck(
-            status,
-            bundle,
-            selection,
-            evaluated_at=evaluated_at,
-        )
-        if temporal_insufficiency is not None:
-            self._record_evaluation(status, temporal_insufficiency)
-            return temporal_insufficiency
-
         try:
             evaluation = self._prepare_evidence(status, bundle, selection)
-        except TemporalCoverageUnsatisfied:
+        except UnusableModelAnswer as exc:
+            evaluation = self._without_usable_answer(status, exc, len(selection))
+        except (ExactSourceCoverageUnsatisfied, TemporalCoverageUnsatisfied) as exc:
             evaluation = RetainedEvaluation(
-                "blocked",
-                (
-                    "retained temporal qualification diverged from the persisted "
-                    "controller evaluation clock"
-                ),
-                len(selection),
-                temporal_authority="publication_or_explicit_update",
+                "insufficient", bounded_text(exc), len(selection)
             )
         except (EvidencePreparationError, KeyError, TypeError, ValueError) as exc:
             evaluation = RetainedEvaluation(
@@ -190,8 +177,6 @@ class RetainedReviewService:
         self,
         status: RunStatus,
         bundle: PlanningBundle,
-        *,
-        evaluated_at: Any,
     ) -> RetainedEvaluation:
         """Evaluate only the retained subset surviving a completed curation action."""
         existing = self.load_evaluation(status.id)
@@ -210,26 +195,13 @@ class RetainedReviewService:
             )
             self._record_evaluation(status, evaluation)
             return evaluation
-        temporal_insufficiency = self._temporal_precheck(
-            status,
-            bundle,
-            curated,
-            evaluated_at=evaluated_at,
-        )
-        if temporal_insufficiency is not None:
-            self._record_evaluation(status, temporal_insufficiency)
-            return temporal_insufficiency
         try:
             evaluation = self._prepare_evidence(status, bundle, curated)
-        except TemporalCoverageUnsatisfied:
+        except UnusableModelAnswer as exc:
+            evaluation = self._without_usable_answer(status, exc, len(curated))
+        except (ExactSourceCoverageUnsatisfied, TemporalCoverageUnsatisfied) as exc:
             evaluation = RetainedEvaluation(
-                "blocked",
-                (
-                    "curated retained temporal qualification diverged from the "
-                    "persisted controller evaluation clock"
-                ),
-                len(curated),
-                temporal_authority="publication_or_explicit_update",
+                "insufficient", bounded_text(exc), len(curated)
             )
         except (EvidencePreparationError, KeyError, TypeError, ValueError) as exc:
             evaluation = RetainedEvaluation(
@@ -287,11 +259,14 @@ class RetainedReviewService:
         selected: list[dict[str, str]] = []
         seen_chunks: set[str] = set()
 
+        retrieved_since = datetime.now(UTC) - SAVED_PAGE_MAX_AGE
+
         for query_index, query in enumerate(query_texts):
             query_limit = base_quota + (1 if query_index < extra else 0)
             execution, candidates = self.corpus_service.search_assets(
                 query,
-                candidate_limit=query_limit,
+                filters={"retrieved_since": retrieved_since.isoformat()},
+                candidate_limit=RANKED_PASSAGES,
                 run_id=status.id,
                 requested_mode="lexical",
             )
@@ -299,9 +274,12 @@ class RetainedReviewService:
                 raise ControllerBlockedError(
                     "PostgreSQL retained-corpus retrieval failed mechanically"
                 )
-            for rank, candidate in enumerate(candidates, 1):
-                if rank > query_limit:
-                    break
+            found = {str(item["candidate_id"]): item for item in candidates}
+            shared = share_between_pages(
+                [(key, str(item["snapshot_id"])) for key, item in found.items()]
+            )
+            for rank, key in enumerate(shared[:query_limit], 1):
+                candidate = found[key]
                 item = _selection_item(candidate, query_index=query_index, rank=rank)
                 if item["chunk_id"] in seen_chunks:
                     continue
@@ -342,48 +320,14 @@ class RetainedReviewService:
             uow.commit()
         return selected
 
-    def _temporal_precheck(
-        self,
-        status: RunStatus,
-        bundle: PlanningBundle,
-        selection: list[dict[str, str]],
-        *,
-        evaluated_at: Any,
-    ) -> RetainedEvaluation | None:
-        spec = serialize_model(bundle.spec)
-        if not has_temporal_obligations(spec):
-            return None
-        if getattr(evaluated_at, "tzinfo", None) is None:
-            raise ControllerBlockedError(
-                "persisted controller evaluation clock is timezone-naive"
-            )
-        chunk_ids = [UUID(item["chunk_id"]) for item in selection]
-        _execution, passages = self.corpus_service.select_run_passages(
-            status.id,
-            chunk_ids,
-            max_tokens=3000,
-            max_passages=min(20, len(chunk_ids)),
-        )
-        qualifying = [
-            passage
-            for passage in passages
-            if passage_temporally_qualifies(
-                passage,
-                spec,
-                now=evaluated_at,
-            )
-        ]
-        if qualifying:
-            return None
-        return RetainedEvaluation(
-            "insufficient",
-            (
-                "retained evidence does not satisfy temporal obligations at "
-                "the persisted controller evaluation clock"
-            ),
-            len(selection),
-            temporal_authority="publication_or_explicit_update",
-        )
+    def _without_usable_answer(
+        self, status: RunStatus, exc: UnusableModelAnswer, count: int
+    ) -> RetainedEvaluation:
+        """Pause to ask the model again later, or go on without the stored pages."""
+        uow_factory = self.run_service.uow_factory
+        if may_pause(uow_factory, status.id, UNUSABLE_ANSWER, str(exc)):
+            raise ControllerBlockedError(str(exc)) from exc
+        return RetainedEvaluation("insufficient", bounded_text(exc), count)
 
     def _prepare_evidence(
         self,

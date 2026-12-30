@@ -12,13 +12,16 @@ from typing import Any
 
 from firecrawl_skill.research_domain.registry import load_model
 
+from .assessment.binding import UNSTATED
 from .assessment.coverage import summarize_coverage
 from .assessment.validation import bounded_citation_ready_output
 from .completion_provenance import (
     json_sha256,
     check_ended_run,
 )
+from .coverage_gap_authority import COVERAGE_GAP_AUTHORITIES, active_coverage_gap
 from .coverage_target_authority import coverage_target_text
+from .exact_source_authority import ANSWERING_STATUSES
 from .research_controller_contract import HANDOFF_SCHEMA_VERSION
 from .run_service import RunStatus
 
@@ -43,7 +46,7 @@ def build_handoff(
         spec = (uow.runs.get_research_spec(status.id) or {}).get("payload")
         if not spec:
             raise HandoffUnavailable("the run has no ResearchSpec")
-        record = uow.evidence_packets.get_evidence_packet(status.id)
+        record = uow.evidence_packets.get_checked_packet(status.id)
         packet = record.to_dict()["payload"] if record is not None else None
         snapshot = (
             uow.coverage.get_snapshot(status.id, packet["coverage_revision"])
@@ -58,9 +61,12 @@ def build_handoff(
             else uow.coverage.current_ledger(status.id)
         )
         completion = check_ended_run(uow, status.id)
-        unread, reason = (
-            (0, "") if packet is not None else uow.snapshots.pages_never_read(status.id)
-        )
+        chosen, unread = uow.snapshots.unread_pages(status.id)
+        unmet = [
+            contract.limitation
+            for contract in COVERAGE_GAP_AUTHORITIES.values()
+            if active_coverage_gap(uow, status.id, contract.kind)
+        ]
 
     authority: dict[str, Any] = {}
     if record is not None:
@@ -76,13 +82,18 @@ def build_handoff(
 
     evidence = packet or {}
     unresolved = _unresolved_items(spec, ledger)
-    limitations = [str(item) for item in evidence.get("limitations", ())]
-    if packet is None:
+    limitations = [str(item) for item in evidence.get("limitations", ())] + unmet
+    if unread and unresolved:
+        # What is missing may be on one of these pages.
         limitations.append(
-            f"none of the {unread} pages chosen could be read: {reason}"
-            if unread
-            else "the run ended before any evidence was checked"
+            f"{len(unread)} of the {chosen} pages chosen could not be read: "
+            + "; ".join(f"{url} ({_in_short(error)})" for url, error in unread)
         )
+    elif packet is None and not unmet:
+        limitations.append("the run ended before any evidence was checked")
+    limitations += _doubts(evidence)
+    if status.state == "partial" and status.error:
+        limitations.append(status.error)
     return {
         "schema_version": HANDOFF_SCHEMA_VERSION,
         "run_id": status.external_id,
@@ -105,6 +116,34 @@ def build_handoff(
         "unresolved_items": unresolved,
         "authority": authority,
     }
+
+
+def _doubts(packet: Mapping[str, Any]) -> list[str]:
+    """Name each answer that its own sources contradict or do not fully state."""
+    contradicted = {
+        str(binding["claim_id"])
+        for binding in packet.get("claim_evidence_bindings", ())
+        if binding["relationship"] == "contradicts"
+    }
+    answers = [
+        claim
+        for claim in packet.get("claims", ())
+        if claim["semantic_status"] in ANSWERING_STATUSES
+    ]
+    return [
+        f"one of the cited sources contradicts this answer: {claim['statement']}"
+        for claim in answers
+        if str(claim["claim_id"]) in contradicted
+    ] + [
+        f"the cited sources do not state all of this answer: {claim['statement']}"
+        for claim in answers
+        if UNSTATED in (claim.get("uncertainty") or "")
+    ]
+
+
+def _in_short(error: str) -> str:
+    """Return the reason in a stored page error, without its measurements."""
+    return error.rpartition("; reason=")[2].partition("; elapsed_seconds=")[0]
 
 
 def _unresolved_items(

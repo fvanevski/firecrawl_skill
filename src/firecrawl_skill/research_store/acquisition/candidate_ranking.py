@@ -2,14 +2,14 @@
 
 The module is deliberately pure: it classifies persisted candidate metadata,
 computes deterministic ranking scores, and evaluates candidate/corpus budgets.
-PostgreSQL persistence and override authorization live in
+PostgreSQL persistence lives in
 ``firecrawl_skill.research_store.candidate_policy_service``.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
@@ -370,29 +370,16 @@ def compute_ranking_score(
 @dataclass(frozen=True)
 class CandidateBudget:
     max_candidates: int = 40
-    max_bytes: int = 5_000_000
-    max_chunks: int = 2000
-    max_per_asset_contribution_chunks: int = 500
-    max_generic_page_share: float = 0.25
     max_exploratory_extraction_attempts: int = 10
 
     def __post_init__(self) -> None:
         for name in (
             "max_candidates",
-            "max_bytes",
-            "max_chunks",
-            "max_per_asset_contribution_chunks",
             "max_exploratory_extraction_attempts",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
-        if (
-            isinstance(self.max_generic_page_share, bool)
-            or not isinstance(self.max_generic_page_share, float)
-            or not 0.0 <= self.max_generic_page_share <= 1.0
-        ):
-            raise ValueError("max_generic_page_share must be a float in [0, 1]")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -404,20 +391,6 @@ class CandidateBudget:
         return cls(
             max_candidates=int(
                 env.get("FIRECRAWL_BUDGET_MAX_CANDIDATES", defaults.max_candidates)
-            ),
-            max_bytes=int(env.get("FIRECRAWL_BUDGET_MAX_BYTES", defaults.max_bytes)),
-            max_chunks=int(env.get("FIRECRAWL_BUDGET_MAX_CHUNKS", defaults.max_chunks)),
-            max_per_asset_contribution_chunks=int(
-                env.get(
-                    "FIRECRAWL_BUDGET_MAX_PER_ASSET_CHUNKS",
-                    defaults.max_per_asset_contribution_chunks,
-                )
-            ),
-            max_generic_page_share=float(
-                env.get(
-                    "FIRECRAWL_BUDGET_MAX_GENERIC_PAGE_SHARE",
-                    defaults.max_generic_page_share,
-                )
             ),
             max_exploratory_extraction_attempts=int(
                 env.get(
@@ -431,9 +404,8 @@ class CandidateBudget:
 @dataclass(frozen=True)
 class BudgetViolation:
     limit_name: str
-    limit_value: float | int
-    observed_value: float | int
-    is_hard: bool
+    limit_value: int
+    observed_value: int
     message: str
 
     def to_dict(self) -> dict[str, Any]:
@@ -443,180 +415,35 @@ class BudgetViolation:
 @dataclass(frozen=True)
 class BudgetCheckResult:
     violations: tuple[BudgetViolation, ...]
-    soft_violations: tuple[BudgetViolation, ...]
-    hard_violations: tuple[BudgetViolation, ...]
-    requires_override: bool
 
     @property
     def accepted(self) -> bool:
         return not self.violations
 
-    def accepted_with_overrides(self, overridden_limits: Iterable[str]) -> bool:
-        if self.hard_violations:
-            return False
-        allowed = set(overridden_limits)
-        return all(v.limit_name in allowed for v in self.soft_violations)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "accepted": self.accepted,
-            "violations": [v.to_dict() for v in self.violations],
-            "soft_violations": [v.to_dict() for v in self.soft_violations],
-            "hard_violations": [v.to_dict() for v in self.hard_violations],
-            "requires_override": self.requires_override,
-        }
-
-
-@dataclass(frozen=True)
-class OverrideJustification:
-    limit_name: str
-    reason: str
-    author: str
-    created_at: datetime
-    run_id: str
-    budget_check_id: str | None = None
-
-    def __post_init__(self) -> None:
-        if not self.limit_name.strip():
-            raise ValueError("limit_name must be non-empty")
-        if not self.reason.strip():
-            raise ValueError("reason must be non-empty")
-        if not self.author.strip():
-            raise ValueError("author must be non-empty")
-        if not self.run_id.strip():
-            raise ValueError("run_id must be non-empty")
-
-
-def limit_generic_pages(
-    generic: Sequence[bool],
-    count: int,
-    max_share: float,
-    *,
-    protected: Collection[int] = (),
-) -> tuple[int, ...]:
-    """Pick up to ``count`` pages, best first, within the generic-page share.
-
-    ``generic`` flags each page in rank order. The lowest-ranked extra generic
-    pages are dropped, and the next ordinary page takes a dropped page's place
-    when there is one. Protected positions are never dropped. When dropping
-    cannot meet the share (only generic or protected pages are available), the
-    plain best ``count`` pages are returned so that the caller's check asks a
-    person instead.
-    """
-    best = tuple(range(min(count, len(generic))))
-    selected = list(best)
-    spare = (index for index in range(len(best), len(generic)) if not generic[index])
-    while selected and (
-        sum(generic[index] for index in selected) / len(selected) > max_share
-    ):
-        droppable = [
-            index for index in selected if generic[index] and index not in protected
-        ]
-        if not droppable:
-            return best
-        selected.remove(droppable[-1])
-        replacement = next(spare, None)
-        if replacement is not None:
-            selected.append(replacement)
-    return tuple(selected) or best
-
 
 def check_corpus_budget(
-    candidates: Sequence[Any],
-    total_bytes: int,
-    total_chunks: int,
-    generic_page_count: int,
+    candidate_count: int,
     extraction_attempts: int,
-    per_asset_chunk_counts: Mapping[str, int],
     *,
     budget: CandidateBudget | None = None,
-    generic_page_base: int | None = None,
 ) -> BudgetCheckResult:
-    """Check one page set. ``generic_page_base`` is what the share is a share of.
-
-    It defaults to every candidate. Before extraction it is the number of pages
-    selected for fetching, because unselected results never enter the corpus.
-    """
+    """Check one page set against the limits that protect the machine."""
     budget = budget or CandidateBudget()
-    for name, value in (
-        ("total_bytes", total_bytes),
-        ("total_chunks", total_chunks),
-        ("generic_page_count", generic_page_count),
-        ("extraction_attempts", extraction_attempts),
-    ):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"{name} must be a non-negative integer")
     violations: list[BudgetViolation] = []
-    soft: list[BudgetViolation] = []
-    hard: list[BudgetViolation] = []
-
-    def add(name: str, limit: float, observed: float, *, is_hard: bool) -> None:
-        violation = BudgetViolation(
-            name,
-            limit,
-            observed,
-            is_hard,
-            f"{name} observed={observed} exceeds limit={limit}",
-        )
-        violations.append(violation)
-        (hard if is_hard else soft).append(violation)
-
-    candidate_count = len(candidates)
-    if candidate_count > budget.max_candidates:
-        add("max_candidates", budget.max_candidates, candidate_count, is_hard=True)
-    if total_bytes > budget.max_bytes:
-        add("max_bytes", budget.max_bytes, total_bytes, is_hard=True)
-    if total_chunks > budget.max_chunks:
-        add("max_chunks", budget.max_chunks, total_chunks, is_hard=True)
-    if extraction_attempts > budget.max_exploratory_extraction_attempts:
-        add(
+    for name, limit, observed in (
+        ("max_candidates", budget.max_candidates, candidate_count),
+        (
             "max_exploratory_extraction_attempts",
             budget.max_exploratory_extraction_attempts,
             extraction_attempts,
-            is_hard=True,
-        )
-    if generic_page_base is None:
-        generic_page_base = candidate_count
-    if generic_page_count > generic_page_base:
-        raise ValueError("generic_page_count cannot exceed candidate_count")
-    if generic_page_base:
-        generic_share = generic_page_count / generic_page_base
-        if generic_share > budget.max_generic_page_share:
-            add(
-                "max_generic_page_share",
-                budget.max_generic_page_share,
-                generic_share,
-                is_hard=False,
-            )
-    for asset_id, chunk_count in sorted(per_asset_chunk_counts.items()):
-        if (
-            isinstance(chunk_count, bool)
-            or not isinstance(chunk_count, int)
-            or chunk_count < 0
-        ):
-            raise ValueError(
-                f"chunk count for {asset_id} must be a non-negative integer"
-            )
-        if chunk_count > budget.max_per_asset_contribution_chunks:
-            add(
-                "max_per_asset_contribution_chunks",
-                budget.max_per_asset_contribution_chunks,
-                chunk_count,
-                is_hard=False,
-            )
-    return BudgetCheckResult(tuple(violations), tuple(soft), tuple(hard), bool(soft))
-
-
-def validate_override_justification(
-    justification: OverrideJustification,
-    allowed_limits: Sequence[str] | None = None,
-) -> None:
-    if allowed_limits is not None and justification.limit_name not in set(
-        allowed_limits
+        ),
     ):
-        raise ValueError(
-            f"override limit '{justification.limit_name}' not in allowed limits"
-        )
+        if isinstance(observed, bool) or not isinstance(observed, int) or observed < 0:
+            raise ValueError(f"observed {name} must be a non-negative integer")
+        if observed > limit:
+            message = f"{name} observed={observed} exceeds limit={limit}"
+            violations.append(BudgetViolation(name, limit, observed, message))
+    return BudgetCheckResult(tuple(violations))
 
 
 __all__ = [
@@ -624,7 +451,6 @@ __all__ = [
     "BudgetCheckResult",
     "BudgetViolation",
     "CandidateBudget",
-    "OverrideJustification",
     "RankingPolicy",
     "RankingScore",
     "UrlType",
@@ -634,5 +460,4 @@ __all__ = [
     "compute_ranking_score",
     "is_generic_url_type",
     "rank_to_base_score",
-    "validate_override_justification",
 ]

@@ -83,16 +83,8 @@ scripts/fsearch_smart 'Research objective' --spec-skeleton
 
 ## Extraction first-byte retry
 
-`FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_RETRIES` is a dedicated retry budget
-for `first_byte_timeout`; default `1`. It is independent of
-`FIRECRAWL_EXTRACTION_TRANSIENT_RETRIES`. Provider-operation timeouts are not
-made retryable by this setting. Every retry is still bounded by the existing
-overall candidate wall-clock deadline, and a timed-out child process is reaped
-before another provider operation starts.
-
-One durable extraction candidate outcome is produced for the bounded operation.
-Transport telemetry may contain a bounded `provider_sub_attempts` array so an
-operator can distinguish timeout→success from exhausted first-byte timeout.
+Removed in #412. See `extraction-preflight-timeouts.md` for the one time limit that
+replaced it.
 
 ## Corpus identity domains and passage semantics
 

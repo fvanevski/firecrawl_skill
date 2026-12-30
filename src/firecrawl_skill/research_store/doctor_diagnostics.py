@@ -10,7 +10,6 @@ from firecrawl_skill.research_store.retrieval.projection.indexing import (
     OpenAICompatibleEmbedder,
 )
 
-from .blob import ContentAddressedBlobStore
 from .retrieval import CohereCompatibleReranker
 
 DOCTOR_SCHEMA_VERSION = "doctor-diagnostics-v1"
@@ -184,38 +183,6 @@ def classify_connectivity_failure(
     return _failure("query_runtime_failure", exc)
 
 
-def blob_health(config: Any) -> dict[str, Any]:
-    """Inspect immutable references independently from global blob inventory."""
-    from . import cli
-
-    store = ContentAddressedBlobStore(config.blob_root)
-    with cli._db(config) as conn, conn.cursor() as cur:
-        cur.execute("SELECT id,content_sha256 FROM asset_snapshots")
-        references = {digest: snapshot_id for snapshot_id, digest in cur.fetchall()}
-    missing = [
-        {"snapshot_id": references[digest], "sha256": digest}
-        for digest in references
-        if not store.verify(digest)
-    ]
-    disk_hashes = {
-        path.name
-        for path in config.blob_root.rglob("*")
-        if path.is_file()
-        and len(path.name) == 64
-        and all(character in "0123456789abcdef" for character in path.name)
-    }
-    unreferenced = sorted(disk_hashes - references.keys())
-    status = "pass" if not missing else "failure"
-    return {
-        "status": status,
-        "integrity": status,
-        "referenced": len(references),
-        "missing_or_corrupt": missing,
-        "unreferenced_inventory": unreferenced,
-        "orphan_count": len(unreferenced),
-    }
-
-
 def _inconclusive(reason_code: str, remediation: str) -> dict[str, str]:
     return {
         "status": "inconclusive",
@@ -351,9 +318,9 @@ def doctor(config: Any) -> tuple[dict[str, Any], bool]:
             raise RuntimeError(f"blob root is not a directory: {config.blob_root}")
         if not os.access(config.blob_root, os.R_OK | os.X_OK):
             raise RuntimeError("blob root is not readable")
-        health = blob_health(config)
+        health = cli._blob_health(config)
         referenced: dict[str, Any] = {
-            "status": health["status"],
+            "status": health["integrity"],
             "referenced": health["referenced"],
             "missing_or_corrupt": health["missing_or_corrupt"],
         }
@@ -381,8 +348,8 @@ def doctor(config: Any) -> tuple[dict[str, Any], bool]:
                 {
                     "reason_code": "unreferenced_blobs_present",
                     "remediation": (
-                        "Review the orphan inventory against backups and retention policy; "
-                        "doctor never deletes orphan blobs automatically."
+                        "A run that is working can cause this, so rerun doctor when none "
+                        "is. What then remains was left by a killed run and is harmless."
                     ),
                 }
             )
