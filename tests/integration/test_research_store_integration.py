@@ -4409,7 +4409,7 @@ class TestIndexRebuildRecovery:
 
     def test_doctor_includes_index_reconcile(self, service):
         """Include index reconciliation in doctor output."""
-        from firecrawl_skill.research_store.cli import _doctor
+        from firecrawl_skill.research_store.doctor_diagnostics import doctor
 
         config, _definition_id, _collection, _chunk_id = self._build_and_activate(
             service,
@@ -4417,7 +4417,7 @@ class TestIndexRebuildRecovery:
             "doctor test",
             "doctor chunk",
         )
-        checks, _failed = _doctor(config)
+        checks, _failed = doctor(config)
         assert "index_job_health" in checks
         assert checks["index_job_health"]["status"] == "pass"
         assert checks["index_job_health"]["total_active_chunks"] >= 1

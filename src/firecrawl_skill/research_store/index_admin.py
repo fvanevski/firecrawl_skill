@@ -3,9 +3,6 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from firecrawl_skill.research_store.retrieval.projection.authority import (
-    read_required_alias_state,
-)
 from firecrawl_skill.research_store.retrieval.projection.indexing import (
     IndexWorker,
     OpenAICompatibleEmbedder,
@@ -366,10 +363,6 @@ def activate_index(config, identifier, action):
         "recovered_journals": recovered,
         "coverage": total_chunks,
     }
-
-
-def qdrant_alias_state(config):
-    return read_required_alias_state(config)
 
 
 def list_index_state(config) -> dict[str, Any]:

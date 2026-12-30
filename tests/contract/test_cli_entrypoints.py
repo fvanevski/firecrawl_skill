@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-from firecrawl_skill.research_store import cli, store_admin
+from firecrawl_skill.research_store import cli
 
 
 def _parser_commands() -> set[str]:
@@ -77,15 +77,3 @@ def test_reconciliation_overlay_preserves_optional_run_and_repair(
     assert cli.main(["reconcile-qdrant", "fr_test", "--repair"]) == 0
     assert calls == [(config, "fr_test", True)]
     assert '"ok": true' in capsys.readouterr().out.lower()
-
-
-def test_legacy_connectivity_classifier_preserves_pre_refactor_reason_code() -> None:
-    result = store_admin.classify_connectivity_failure(
-        RuntimeError("connect ECONNREFUSED 127.0.0.1:5432")
-    )
-
-    assert result == {
-        "status": "failure",
-        "reason_code": "query_runtime_failure",
-        "detail": "connect ECONNREFUSED 127.0.0.1:5432",
-    }

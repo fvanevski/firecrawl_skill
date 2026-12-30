@@ -19,12 +19,14 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
 from firecrawl_skill.research_store.postgres import connect, migrate
+from firecrawl_skill.research_store.store_admin import blob_health
 
 REPO = Path(__file__).resolve().parents[2]
 TEST_DSN = os.environ.get("RESEARCH_STORE_TEST_DATABASE_URL") or ""
@@ -517,6 +519,11 @@ def template() -> str:
     return name
 
 
+def _stored_files(run: Lab) -> dict[str, Any]:
+    config = SimpleNamespace(blob_root=Path(run.env["BLOB_ROOT"]))
+    return blob_health(config, database_fn=lambda _config: connect(run.dsn))
+
+
 @pytest.fixture
 def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
     made: list[Lab] = []
@@ -534,6 +541,8 @@ def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
             "ON r.id = c.run_id WHERE c.status = 'running' "
             "AND r.state IN ('completed', 'partial', 'failed', 'cancelled')"
         ), "a finished run still has a model call open"
+        unreferenced = _stored_files(item)["unreferenced_inventory"]
+        assert unreferenced == [], "a stored file belongs to nothing"
 
 
 QUESTION = "What is the default port of Zeddb?"
@@ -2017,3 +2026,26 @@ def test_one_long_page_does_not_hide_what_the_others_say(lab: Any) -> None:
     searches = run.world.events["search"]
     _assert_completed(run.run("run", BOTH), run.world, ANSWER, SECOND_ANSWER)
     assert run.world.events["search"] == searches, "the saved pages hold the answer"
+
+
+@pytest.mark.parametrize("table", ["search_responses", "asset_snapshots"])
+def test_a_file_saved_just_before_a_kill_is_used_when_the_run_goes_on(
+    lab: Any, table: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run_id = run.kill_before_write(["run", QUESTION], table)
+    assert _stored_files(run)["unreferenced_inventory"]
+    _assert_completed(run.run("continue", run_id), run.world, ANSWER)
+
+
+def test_damage_to_any_stored_file_is_found(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    files = [p for p in Path(run.env["BLOB_ROOT"]).rglob("*") if p.is_file()]
+    assert len(files) >= 3, "a search response, a page as received, and its text"
+    for file in files:
+        content = file.read_bytes()
+        file.write_bytes(b"damaged")
+        (fault,) = _stored_files(run)["missing_or_corrupt"]
+        assert fault["sha256"] == file.name
+        file.write_bytes(content)

@@ -85,6 +85,9 @@ authority**. The invariants that bound acquisition are:
   a provider projection may be a coarser non-narrowing superset (`qdr:5d` may
   project to `qdr:w`) or may be left unbounded when no safe provider bound
   exists. Neither case weakens local evidence qualification.
+  A self-hosted Firecrawl that searches with SearXNG drops this window unless it
+  is patched to pass it on as `time_range`, and some search engines ignore it
+  even then. So never read "searched with `tbs`" as "the results are recent".
 - **Candidate admission is response-scoped and immutable.** First execution
   evaluates temporal authority against the exact persisted
   `search_response.responded_at` and persists one
