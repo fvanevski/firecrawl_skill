@@ -77,6 +77,8 @@ class World:
         self.refusals: list[tuple[int, str]] = []
         self.hanging: set[str] = set()
         self.slow: set[str] = set()
+        self.at_once = self.most_at_once = 0
+        self.reads: Counter[str] = Counter()
         self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
         self.failing_search = ""
         self.unreadable: set[str] = set()
@@ -126,7 +128,12 @@ class World:
 
     def firecrawl(self, argv: list[str]) -> dict[str, Any]:
         if argv[0] in self.hanging or argv[1] in self.slow:
+            with self._lock:
+                self.at_once += 1
+                self.most_at_once = max(self.most_at_once, self.at_once)
             time.sleep(3)
+            with self._lock:
+                self.at_once -= 1
         if argv[0] in self.down:
             self.events[f"refused {argv[0]}"] += 1
             return {"error": f"Error: {self.outage}"}
@@ -146,6 +153,7 @@ class World:
         url = argv[1]
         self.seen("scrape")
         self.events[f"scrape {url}"] += 1
+        self.reads[url] += 1
         if url in self.no_reply:
             return {"error": "Error: Request failed with status code 502"}
         if url in self.unreadable:
@@ -593,8 +601,8 @@ def test_a_killed_run_can_be_continued(lab: Any, event: str, count: int) -> None
     world.stop_at(event, count)
     run_id = run.kill(run.start("run", BOTH))
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
-    # Only a page that was being read when the run died may be read again.
-    assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
+    # Only pages that were being read when the run died may be read again.
+    assert max(world.reads.values()) <= 1 + (event == "scrape")
     assert world.events["search"] <= 2 + (event == "search"), world.events
 
 
@@ -630,9 +638,11 @@ def test_a_run_killed_while_saving_can_be_continued(lab: Any, table: str) -> Non
     run = lab(world)
     run_id = run.kill_before_write(["run", BOTH], table)
     _assert_completed(run.run("continue", run_id), world, ANSWER, SECOND_ANSWER)
-    # Killed at "documents", the run was still saving the page it had just read.
-    # That page was not stored, so it alone is read again.
-    assert world.events["scrape"] == len(world.pages) + (table == "documents")
+    # Killed at "documents", the run was still saving the first page it had read.
+    # Neither that page nor the others being read were stored.
+    again = {url for url, times in world.reads.items() if times > 1}
+    assert bool(again) == (table == "documents")
+    assert max(world.reads.values()) <= 2
 
 
 @pytest.mark.parametrize(
@@ -646,8 +656,11 @@ def test_a_run_killed_in_its_second_round_can_be_continued(
     run = lab(world)
     world.stop_at(event, count)
     run_id = run.kill(run.start("run", QUESTION))
+    kept = {url for (url,) in run.sql("SELECT canonical_url FROM sources")}
     _assert_completed(run.run("continue", run_id), world, ANSWER)
-    assert world.events["scrape"] <= len(world.pages) + (event == "scrape")
+    assert all(world.reads[url] == 1 for url in kept), (kept, world.reads)
+    if event == "scrape":
+        assert set(first) <= kept
 
 
 def _frun(run: Lab, command: str, *args: str, **env: str) -> tuple[int, str]:
@@ -1170,7 +1183,7 @@ def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
 def test_a_search_left_hanging_is_run_again(lab: Any, planned: int) -> None:
     rounds = [_pages("other", OTHER), _pages("docs", ANSWER)][-planned:]
     run = lab(World({QUESTION: ANSWER}, rounds))
-    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
     run.world.stop_at("plan", planned)
     process = run.start("run", QUESTION, **env)
     assert run.world.wait_until_stopped()
@@ -1654,7 +1667,7 @@ def test_a_firecrawl_that_hangs_on_every_page_pauses_the_run(
 ) -> None:
     texts = [OTHER, "The console log is kept for a week.", ANSWER][-pages:]
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", *texts)]))
-    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
     run.world.hanging = {"scrape"}
     result = run.run("run", QUESTION, **env)
     _assert_paused(result, "Firecrawl")
@@ -1667,7 +1680,7 @@ def test_pages_that_never_get_a_reply_do_not_pause_a_run_for_ever(
     lab: Any, how: str
 ) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
-    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
     if how == "hang":
         run.world.hanging = {"scrape"}
     else:
@@ -1679,13 +1692,13 @@ def test_pages_that_never_get_a_reply_do_not_pause_a_run_for_ever(
     assert result["lifecycle_state"] == "partial", result
     said = " ".join(result["handoff"]["limitations"])
     assert "2 of the 2 pages chosen could not be read" in said, said
-    assert ("deadline exceeded)" if how == "hang" else "502") in said, said
+    assert ("no result within 1 s)" if how == "hang" else "502") in said, said
     assert "preflight" not in said
 
 
 def test_one_slow_page_does_not_pause_a_run(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
-    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
     run.world.slow = {url for url, text in run.world.pages.items() if text == OTHER}
     _assert_completed(run.run("run", QUESTION, **env), run.world, ANSWER)
 
@@ -1773,15 +1786,40 @@ def test_an_unusable_answer_in_a_later_round_keeps_the_earlier_answers(
 
 def test_a_silent_page_is_read_again_if_firecrawl_then_goes_down(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
-    env = {"FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS": "1"}
-    run.world.hanging = {"scrape"}
-    run.world.stop_at("scrape", 1)
-    process = run.start("run", QUESTION, **env)
-    assert run.world.wait_until_stopped()
+    env = {"FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS": "1"}
+    # One page runs out of time while the other finds Firecrawl gone.
+    run.world.slow = {url for url, text in run.world.pages.items() if text == ANSWER}
     run.world.down = {"scrape"}
-    result = run.finish(process)
-    run.world.release()
+    result = run.run("run", QUESTION, **env)
     _assert_paused(result, "Firecrawl")
     assert run.sql("SELECT count(*) FROM extraction_attempts") == [(0,)]
-    run.world.down = run.world.hanging = set()
+    run.world.down = run.world.slow = set()
     _assert_completed(run.run("continue", result["run_id"]), run.world, ANSWER)
+
+
+def test_a_slow_round_reads_four_pages_at_a_time(lab: Any) -> None:
+    texts = [f"Page {number} says nothing useful." for number in range(7)]
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, *texts)]))
+    run.world.slow = set(run.world.pages)
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.events["scrape"] > 4
+    assert run.world.most_at_once == 4
+
+
+def test_finished_pages_are_kept_if_a_run_is_killed_during_a_slow_one(
+    lab: Any,
+) -> None:
+    texts = [f"Page {number} says nothing useful." for number in range(6)]
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, *texts)])
+    run = lab(world)
+    world.stop_at("scrape", 1)
+    process = run.start("run", QUESTION)
+    assert world.wait_until_stopped()
+    others = len(texts)
+    for _ in range(100):
+        if run.sql("SELECT count(*) FROM extraction_attempts") == [(others,)]:
+            break
+        time.sleep(0.1)
+    run_id = run.kill(process)
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
+    assert sorted(world.reads.values()) == [1] * others + [2], world.reads

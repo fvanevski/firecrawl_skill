@@ -186,7 +186,6 @@ def test_a_raw_fetch_keeps_the_page_people_can_open_as_the_source() -> None:
                 ).encode(),
                 stderr="",
                 elapsed_seconds=0.1,
-                first_byte_seconds=0.1,
             )
 
     result = BoundedFirecrawlSearchAdapter(runner=Runner()).scrape_url(page)

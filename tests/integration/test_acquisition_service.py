@@ -105,7 +105,7 @@ class MockTransportErrorSearchAdapter:
 
 
 def test_firecrawl_search_adapter_transport_error_classification():
-    def failing_runner(cmd):
+    def failing_runner(cmd, **_kwargs):
         return 1, b"", "firecrawl: error: getaddrinfo EAI_AGAIN api.firecrawl.dev"
 
     adapter = FirecrawlSearchAdapter(runner=failing_runner)
@@ -123,7 +123,7 @@ def test_firecrawl_search_adapter_success_runner():
 
     commands = []
 
-    def success_runner(cmd):
+    def success_runner(cmd, **_kwargs):
         commands.append(cmd)
         return 0, payload, ""
 
@@ -150,7 +150,7 @@ def test_firecrawl_direct_scrape_is_wrapped_as_real_candidate():
     ).encode()
     commands = []
 
-    def success_runner(cmd):
+    def success_runner(cmd, **_kwargs):
         commands.append(cmd)
         return 0, payload, ""
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import selectors
 import signal
 import subprocess
 import time
@@ -115,35 +114,27 @@ def _env_int(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class ExtractionDeadlinePolicy:
-    """Bounded candidate extraction policy for issue #216."""
+    """How long one page or search may take, with all its retries together.
 
-    first_byte_timeout_seconds: float = 10.0
-    provider_operation_timeout_seconds: float = 30.0
-    overall_candidate_timeout_seconds: float = 35.0
+    Firecrawl opens a page in its browser first and downloads it plainly if that
+    has not worked after 30 seconds, so a shorter limit loses readable pages.
+    """
+
+    page_timeout_seconds: float = 40.0
     transient_retries: int = 2
     empty_content_retries: int = 0
 
     def __post_init__(self) -> None:
-        if self.first_byte_timeout_seconds <= 0:
-            raise ValueError("first-byte timeout must be positive")
-        if self.provider_operation_timeout_seconds <= 0:
-            raise ValueError("provider-operation timeout must be positive")
-        if self.overall_candidate_timeout_seconds <= 0:
-            raise ValueError("overall-candidate timeout must be positive")
+        if self.page_timeout_seconds <= 0:
+            raise ValueError("page timeout must be positive")
         if self.transient_retries < 0 or self.empty_content_retries < 0:
             raise ValueError("retry counts must be non-negative")
 
     @classmethod
     def from_env(cls) -> ExtractionDeadlinePolicy:
         return cls(
-            first_byte_timeout_seconds=_env_float(
-                "FIRECRAWL_EXTRACTION_FIRST_BYTE_TIMEOUT_SECONDS", 10.0
-            ),
-            provider_operation_timeout_seconds=_env_float(
-                "FIRECRAWL_EXTRACTION_PROVIDER_TIMEOUT_SECONDS", 30.0
-            ),
-            overall_candidate_timeout_seconds=_env_float(
-                "FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS", 35.0
+            page_timeout_seconds=_env_float(
+                "FIRECRAWL_EXTRACTION_CANDIDATE_TIMEOUT_SECONDS", 40.0
             ),
             transient_retries=_env_int("FIRECRAWL_EXTRACTION_TRANSIENT_RETRIES", 2),
             empty_content_retries=_env_int("FIRECRAWL_EXTRACTION_EMPTY_RETRIES", 0),
@@ -151,9 +142,7 @@ class ExtractionDeadlinePolicy:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "first_byte_timeout_seconds": self.first_byte_timeout_seconds,
-            "provider_operation_timeout_seconds": self.provider_operation_timeout_seconds,
-            "overall_candidate_timeout_seconds": self.overall_candidate_timeout_seconds,
+            "page_timeout_seconds": self.page_timeout_seconds,
             "transient_retries": self.transient_retries,
             "empty_content_retries": self.empty_content_retries,
         }
@@ -165,21 +154,14 @@ class ProviderCommandResult:
     stdout: bytes
     stderr: str
     elapsed_seconds: float
-    first_byte_seconds: float | None
     timeout_reason: str | None = None
     cancelled: bool = False
 
 
 class BoundedSubprocessRunner:
-    """Run one provider CLI child with first-byte and operation deadlines."""
+    """Run one Firecrawl command and stop it when its time is up."""
 
-    def run(
-        self,
-        cmd: list[str],
-        *,
-        first_byte_timeout_seconds: float,
-        operation_timeout_seconds: float,
-    ) -> ProviderCommandResult:
+    def run(self, cmd: list[str], *, timeout_seconds: float) -> ProviderCommandResult:
         started = time.monotonic()
         try:
             process = subprocess.Popen(
@@ -194,120 +176,26 @@ class BoundedSubprocessRunner:
                 stdout=b"",
                 stderr=f"Transport error: {type(exc).__name__}: {exc}",
                 elapsed_seconds=time.monotonic() - started,
-                first_byte_seconds=None,
             )
-
-        assert process.stdout is not None
-        assert process.stderr is not None
-        os.set_blocking(process.stdout.fileno(), False)
-        os.set_blocking(process.stderr.fileno(), False)
-        selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
-        selector.register(process.stderr, selectors.EVENT_READ, "stderr")
-        stdout_parts: list[bytes] = []
-        stderr_parts: list[bytes] = []
-        first_byte_seconds: float | None = None
-        timeout_reason: str | None = None
-        cancelled = False
-
+        timed_out = False
         try:
-            while True:
-                now = time.monotonic()
-                elapsed = now - started
-                if first_byte_seconds is None and elapsed >= first_byte_timeout_seconds:
-                    timeout_reason = "first_byte_timeout"
-                    cancelled = True
-                    break
-                if elapsed >= operation_timeout_seconds:
-                    timeout_reason = "provider_operation_timeout"
-                    cancelled = True
-                    break
-
-                if process.poll() is not None and not selector.get_map():
-                    break
-
-                remaining_first = (
-                    first_byte_timeout_seconds - elapsed
-                    if first_byte_seconds is None
-                    else operation_timeout_seconds - elapsed
-                )
-                wait_for = max(
-                    0.0,
-                    min(0.1, operation_timeout_seconds - elapsed, remaining_first),
-                )
-                events = selector.select(wait_for)
-                for key, _mask in events:
-                    try:
-                        chunk = os.read(key.fileobj.fileno(), 65536)
-                    except BlockingIOError:
-                        continue
-                    if not chunk:
-                        with suppress(Exception):
-                            selector.unregister(key.fileobj)
-                        continue
-                    if first_byte_seconds is None:
-                        first_byte_seconds = time.monotonic() - started
-                    if key.data == "stdout":
-                        stdout_parts.append(chunk)
-                    else:
-                        stderr_parts.append(chunk)
-
-                if process.poll() is not None:
-                    for stream, target in (
-                        (process.stdout, stdout_parts),
-                        (process.stderr, stderr_parts),
-                    ):
-                        while True:
-                            try:
-                                chunk = os.read(stream.fileno(), 65536)
-                            except BlockingIOError:
-                                break
-                            if not chunk:
-                                with suppress(Exception):
-                                    selector.unregister(stream)
-                                break
-                            if first_byte_seconds is None:
-                                first_byte_seconds = time.monotonic() - started
-                            target.append(chunk)
-                    if not selector.get_map():
-                        break
-
-            if cancelled:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait(timeout=1.0)
-            else:
-                process.wait(timeout=max(0.1, operation_timeout_seconds))
-        finally:
-            selector.close()
-
-        elapsed_seconds = time.monotonic() - started
-        stderr_text = b"".join(stderr_parts).decode("utf-8", errors="replace")
-        if timeout_reason:
-            marker = (
-                "ETIMEDOUT: first byte deadline exceeded"
-                if timeout_reason == "first_byte_timeout"
-                else "ETIMEDOUT: provider operation deadline exceeded"
-            )
-            stderr_text = f"{marker}; {stderr_text}" if stderr_text else marker
-
+            stdout, stderr = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate()
+        message = stderr.decode("utf-8", errors="replace")
+        if timed_out:
+            marker = f"ETIMEDOUT: no result within {timeout_seconds:.0f} s"
+            message = f"{marker}; {message}" if message else marker
         return ProviderCommandResult(
-            returncode=process.returncode if process.returncode is not None else -1,
-            stdout=b"".join(stdout_parts),
-            stderr=stderr_text,
-            elapsed_seconds=elapsed_seconds,
-            first_byte_seconds=first_byte_seconds,
-            timeout_reason=timeout_reason,
-            cancelled=cancelled,
+            returncode=process.returncode,
+            stdout=stdout,
+            stderr=message,
+            elapsed_seconds=time.monotonic() - started,
+            timeout_reason="page_timeout" if timed_out else None,
+            cancelled=timed_out,
         )
 
 
@@ -320,7 +208,6 @@ class CandidatePreflightResult:
     http_status: int | None = None
     content_type: str | None = None
     elapsed_seconds: float | None = None
-    first_byte_seconds: float | None = None
     provider_operation_seconds: float | None = None
     cancelled: bool = False
     retryable: bool = False
@@ -357,7 +244,6 @@ class CandidatePreflightResult:
             http_status=self.http_status,
             content_type=self.content_type,
             elapsed_seconds=self.elapsed_seconds,
-            first_byte_seconds=self.first_byte_seconds,
             provider_operation_seconds=self.provider_operation_seconds,
             cancelled=False,
             retryable=False,
@@ -373,7 +259,6 @@ class CandidatePreflightResult:
             "http_status": self.http_status,
             "content_type": self.content_type,
             "elapsed_seconds": self.elapsed_seconds,
-            "first_byte_seconds": self.first_byte_seconds,
             "provider_operation_seconds": self.provider_operation_seconds,
             "cancelled": self.cancelled,
             "retryable": self.retryable,
@@ -390,7 +275,6 @@ class CandidatePreflightResult:
             http_status=_optional_int(value.get("http_status")),
             content_type=_optional_str(value.get("content_type")),
             elapsed_seconds=_optional_float(value.get("elapsed_seconds")),
-            first_byte_seconds=_optional_float(value.get("first_byte_seconds")),
             provider_operation_seconds=_optional_float(
                 value.get("provider_operation_seconds")
             ),
@@ -406,17 +290,13 @@ class CandidatePreflightChecker:
     def __init__(
         self,
         *,
-        max_elapsed_seconds: float | None = None,
         min_markdown_length: int = 1,
         anti_bot_patterns: tuple[re.Pattern[str], ...]
         | list[re.Pattern[str]]
         | None = None,
     ) -> None:
-        if max_elapsed_seconds is not None and max_elapsed_seconds <= 0:
-            raise ValueError("max_elapsed_seconds must be positive")
         if min_markdown_length < 0:
             raise ValueError("min_markdown_length must be non-negative")
-        self.max_elapsed_seconds = max_elapsed_seconds
         self.min_markdown_length = min_markdown_length
         self._anti_bot_patterns = tuple(anti_bot_patterns or _ANTI_BOT_PATTERNS)
 
@@ -434,53 +314,20 @@ class CandidatePreflightChecker:
             getattr(result, "elapsed_seconds", None)
             or transport_metadata.get("elapsed_seconds")
         )
-        first_byte = _optional_float(transport_metadata.get("first_byte_seconds"))
         operation = (
             _optional_float(transport_metadata.get("provider_operation_seconds"))
             or elapsed
         )
         content_type = _optional_str(transport_metadata.get("content_type"))
-        timeout_reason = transport_metadata.get("timeout_reason")
-        if timeout_reason in {"first_byte_timeout", "provider_operation_timeout"}:
-            stage = (
-                "first_byte"
-                if timeout_reason == "first_byte_timeout"
-                else "provider_operation"
-            )
+        if transport_metadata.get("timeout_reason"):
             return CandidatePreflightResult(
                 classification="timeout",
-                reason_code=str(timeout_reason),
-                reason=(
-                    f"{stage} deadline exceeded; elapsed_seconds={elapsed!r}; "
-                    f"operation_seconds={operation!r}"
-                ),
-                failure_stage=stage,
+                reason_code="page_timeout",
+                reason=redact_error_text(result.transport_error, max_chars=300),
+                failure_stage="provider_operation",
                 http_status=result.http_status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
-                provider_operation_seconds=operation,
-                cancelled=True,
-                retryable=False,
-                terminal=True,
-            )
-        if (
-            self.max_elapsed_seconds is not None
-            and elapsed is not None
-            and elapsed > self.max_elapsed_seconds
-        ):
-            return CandidatePreflightResult(
-                classification="timeout",
-                reason_code="overall_candidate_timeout",
-                reason=(
-                    f"overall candidate deadline exceeded: {elapsed:.3f}s > "
-                    f"{self.max_elapsed_seconds:.3f}s"
-                ),
-                failure_stage="overall_candidate",
-                http_status=result.http_status,
-                content_type=content_type,
-                elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=True,
                 retryable=False,
@@ -502,7 +349,6 @@ class CandidatePreflightChecker:
                 http_status=result.http_status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=False,
                 retryable=is_transient,
@@ -520,7 +366,6 @@ class CandidatePreflightChecker:
                     http_status=status,
                     content_type=content_type,
                     elapsed_seconds=elapsed,
-                    first_byte_seconds=first_byte,
                     provider_operation_seconds=operation,
                     retryable=True,
                     terminal=False,
@@ -533,7 +378,6 @@ class CandidatePreflightChecker:
                 http_status=status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=True,
                 terminal=True,
@@ -549,7 +393,6 @@ class CandidatePreflightChecker:
                 http_status=status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=True,
                 terminal=True,
@@ -571,7 +414,6 @@ class CandidatePreflightChecker:
                     http_status=status,
                     content_type=content_type,
                     elapsed_seconds=elapsed,
-                    first_byte_seconds=first_byte,
                     provider_operation_seconds=operation,
                     cancelled=True,
                     terminal=True,
@@ -584,7 +426,6 @@ class CandidatePreflightChecker:
                 http_status=status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=True,
                 terminal=True,
@@ -608,7 +449,6 @@ class CandidatePreflightChecker:
                 http_status=status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=True,
                 terminal=True,
@@ -626,7 +466,6 @@ class CandidatePreflightChecker:
                 http_status=status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=True,
                 terminal=True,
@@ -643,7 +482,6 @@ class CandidatePreflightChecker:
                 http_status=status,
                 content_type=content_type,
                 elapsed_seconds=elapsed,
-                first_byte_seconds=first_byte,
                 provider_operation_seconds=operation,
                 cancelled=True,
                 terminal=True,
@@ -657,7 +495,6 @@ class CandidatePreflightChecker:
             http_status=status,
             content_type=content_type,
             elapsed_seconds=elapsed,
-            first_byte_seconds=first_byte,
             provider_operation_seconds=operation,
             cancelled=False,
             retryable=False,

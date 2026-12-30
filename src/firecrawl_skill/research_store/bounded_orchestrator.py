@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -43,6 +45,9 @@ from .stages import ContextKeys, StageResult
 
 logger = logging.getLogger(__name__)
 
+# As many as the local Firecrawl opens in its browser at once. With one at a time, a
+# single slow page would hold up all the others.
+PAGES_AT_ONCE = 4
 _TERMINAL_PREFLIGHT_CLASSES = frozenset(
     {
         "unsuitable_url",
@@ -88,7 +93,6 @@ def _metadata_preflight(metadata: Mapping[str, Any]) -> CandidatePreflightResult
         ),
         content_type=_safe_str(metadata.get("preflight_content_type")),
         elapsed_seconds=_safe_float(metadata.get("preflight_elapsed_seconds")),
-        first_byte_seconds=_safe_float(metadata.get("preflight_first_byte_seconds")),
         provider_operation_seconds=_safe_float(
             metadata.get("preflight_provider_operation_seconds")
         ),
@@ -113,7 +117,6 @@ def _apply_preflight_metadata(
             "preflight_http_status": outcome.http_status,
             "preflight_content_type": outcome.content_type,
             "preflight_elapsed_seconds": outcome.elapsed_seconds,
-            "preflight_first_byte_seconds": outcome.first_byte_seconds,
             "preflight_provider_operation_seconds": (
                 outcome.provider_operation_seconds
             ),
@@ -258,15 +261,25 @@ class BoundedExtractionStage:
             if asset is not None:
                 stored.append(replace(asset, ordinal=len(stored)))
 
-        for item in requests:
-            page = self._read_page(item, adapter)
-            pages.append(page)
-            if page.no_reply:
-                continue
+        # Each page is saved as soon as it has been read, so a run that is killed
+        # loses only the pages it was working on.
+        with ThreadPoolExecutor(PAGES_AT_ONCE) as pool:
+            reads = [
+                pool.submit(copy_context().run, self._read_page, item, adapter)
+                for item in requests
+            ]
             try:
-                save(page)
-            except Exception as exc:  # noqa: BLE001
-                return StageResult.failed("extraction", _not_saved(exc))
+                for read in as_completed(reads):
+                    page = read.result()
+                    pages.append(page)
+                    if page.no_reply:
+                        continue
+                    try:
+                        save(page)
+                    except Exception as exc:  # noqa: BLE001
+                        return StageResult.failed("extraction", _not_saved(exc))
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
         # One page without a reply may be a slow site. If no page of the round got
         # one, Firecrawl is the likely cause, and the pages are worth another try.
         silent = [page for page in pages if page.no_reply]

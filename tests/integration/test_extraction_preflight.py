@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import sys
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -60,7 +60,6 @@ def _wrapped_result(
         http_status=status,
         content_type=content_type,
         elapsed_seconds=elapsed,
-        first_byte_seconds=min(0.005, elapsed),
         provider_operation_seconds=elapsed,
         cancelled=cancelled,
         retryable=False,
@@ -88,7 +87,6 @@ def _wrapped_result(
         http_status=status,
         transport_metadata={
             "elapsed_seconds": elapsed,
-            "first_byte_seconds": min(0.005, elapsed),
             "provider_operation_seconds": elapsed,
             "content_type": content_type,
             "preflight": outcome.to_metadata(),
@@ -179,18 +177,18 @@ class TestSuitabilityPolicy:
         assert "[REDACTED]" in outcome.reason
 
     def test_timeout_is_not_misclassified_as_empty_content(self):
-        checker = CandidatePreflightChecker(max_elapsed_seconds=2.0)
+        checker = CandidatePreflightChecker()
         result = SearchAdapterResult(
             raw_payload=b"{}",
             transport_metadata={
                 "elapsed_seconds": 2.1,
                 "provider_operation_seconds": 2.1,
-                "timeout_reason": "provider_operation_timeout",
+                "timeout_reason": "page_timeout",
             },
         )
         outcome = checker.check(result)
         assert outcome.classification == "timeout"
-        assert outcome.reason_code == "provider_operation_timeout"
+        assert outcome.reason_code == "page_timeout"
         assert outcome.failure_stage == "provider_operation"
 
 
@@ -208,9 +206,7 @@ class TestBoundedProviderExecution:
         adapter = BoundedFirecrawlSearchAdapter(
             runner=runner,
             deadline_policy=ExtractionDeadlinePolicy(
-                first_byte_timeout_seconds=1,
-                provider_operation_timeout_seconds=2,
-                overall_candidate_timeout_seconds=3,
+                page_timeout_seconds=3,
             ),
         )
         result = adapter.search("bounded extraction")
@@ -245,9 +241,7 @@ class TestBoundedProviderExecution:
         adapter = BoundedFirecrawlSearchAdapter(
             runner=runner,
             deadline_policy=ExtractionDeadlinePolicy(
-                first_byte_timeout_seconds=1,
-                provider_operation_timeout_seconds=2,
-                overall_candidate_timeout_seconds=3,
+                page_timeout_seconds=3,
             ),
         )
         result = adapter.scrape_url(
@@ -284,9 +278,7 @@ class TestBoundedProviderExecution:
         adapter = BoundedFirecrawlSearchAdapter(
             runner=runner,
             deadline_policy=ExtractionDeadlinePolicy(
-                first_byte_timeout_seconds=1,
-                provider_operation_timeout_seconds=2,
-                overall_candidate_timeout_seconds=3,
+                page_timeout_seconds=3,
                 transient_retries=2,
                 empty_content_retries=0,
             ),
@@ -321,9 +313,7 @@ class TestBoundedProviderExecution:
         adapter = BoundedFirecrawlSearchAdapter(
             runner=runner,
             deadline_policy=ExtractionDeadlinePolicy(
-                first_byte_timeout_seconds=1,
-                provider_operation_timeout_seconds=2,
-                overall_candidate_timeout_seconds=3,
+                page_timeout_seconds=3,
                 transient_retries=2,
             ),
         )
@@ -331,38 +321,19 @@ class TestBoundedProviderExecution:
         assert result.transport_metadata["attempts"] == 2
         assert result.transport_metadata["preflight"]["classification"] == "suitable"
 
-    def test_first_byte_timeout_reaps_provider_process(self, tmp_path):
+    def test_a_command_that_printed_something_is_stopped_at_the_limit(self, tmp_path):
         pid_path = tmp_path / "provider.pid"
-        command = [
-            "/bin/sh",
-            "-c",
-            f"echo $$ > {pid_path}; exec sleep 5",
-        ]
+        started = time.monotonic()
         result = BoundedSubprocessRunner().run(
-            command,
-            first_byte_timeout_seconds=0.75,
-            operation_timeout_seconds=2.0,
+            ["/bin/sh", "-c", f"echo $$ > {pid_path}; echo part; sleep 9; sleep 9"],
+            timeout_seconds=0.75,
         )
-        assert result.timeout_reason == "first_byte_timeout"
+        assert time.monotonic() - started < 3
+        assert result.timeout_reason == "page_timeout"
         assert result.cancelled
-        assert pid_path.exists()
-        pid = int(pid_path.read_text().strip())
+        assert result.stdout == b"part\n"
         with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
-
-    def test_provider_operation_timeout_after_first_byte(self):
-        result = BoundedSubprocessRunner().run(
-            [
-                sys.executable,
-                "-c",
-                "import sys,time;print('x',flush=True);time.sleep(5)",
-            ],
-            first_byte_timeout_seconds=2.0,
-            operation_timeout_seconds=0.75,
-        )
-        assert result.first_byte_seconds is not None
-        assert result.timeout_reason == "provider_operation_timeout"
-        assert result.cancelled
+            os.kill(int(pid_path.read_text()), 0)
 
 
 class _FakeExtractionService:
@@ -653,12 +624,11 @@ def test_postgres_audit_readback_preserves_class_stage_elapsed_and_redaction(tmp
     status = run_service.status(run_id=status.id)
     rejection = CandidatePreflightResult(
         classification="timeout",
-        reason_code="provider_operation_timeout",
+        reason_code="page_timeout",
         reason="token=secret-value provider operation deadline exceeded",
         failure_stage="provider_operation",
         http_status=None,
         elapsed_seconds=1.25,
-        first_byte_seconds=0.10,
         provider_operation_seconds=1.25,
         cancelled=True,
         terminal=True,
@@ -705,9 +675,7 @@ def test_postgres_audit_readback_preserves_class_stage_elapsed_and_redaction(tmp
     attempt = attempts[0]
     assert attempt["exit_status"] == "cancelled"
     assert attempt["failure_class"] == "timeout"
-    assert attempt["backend_status"] == (
-        "preflight:provider_operation:provider_operation_timeout"
-    )
+    assert attempt["backend_status"] == ("preflight:provider_operation:page_timeout")
     assert "elapsed_seconds=1.250000" in attempt["error_message"]
     assert "stage=provider_operation" in attempt["error_message"]
     assert "secret-value" not in attempt["error_message"]
