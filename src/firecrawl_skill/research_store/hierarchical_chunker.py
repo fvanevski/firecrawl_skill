@@ -350,6 +350,30 @@ def _split_by_parts(
     return result
 
 
+def _slices(word: str, tokenizer: Tokenizer, max_tokens: int) -> list[str]:
+    """Cut a word into the longest pieces that stay within ``max_tokens``."""
+
+    def fits(start: int, end: int) -> bool:
+        return tokenizer.count(word[start:end] + " ") <= max_tokens
+
+    parts = []
+    start = 0
+    while start < len(word):
+        # Double the length until it no longer fits, then halve the difference.
+        fitting, too_long = 1, 2
+        while start + fitting < len(word) and fits(start, start + too_long):
+            fitting, too_long = too_long, too_long * 2
+        while too_long - fitting > 1:
+            middle = (fitting + too_long) // 2
+            if fits(start, start + middle):
+                fitting = middle
+            else:
+                too_long = middle
+        parts.append(word[start : start + fitting])
+        start += fitting
+    return parts
+
+
 def _split_on_whitespace(
     atomic: AtomicBlock,
     tokenizer: Tokenizer,
@@ -391,33 +415,21 @@ def _split_on_whitespace(
                 current_words = []
                 current_tokens = 0
 
-            # Slice the oversized word mechanically
-            remaining_chars = list(word)
-            while remaining_chars:
-                chunk_chars = []
-                for char in remaining_chars:
-                    if tokenizer.count("".join(chunk_chars) + char + " ") <= max_tokens:
-                        chunk_chars.append(char)
-                    else:
-                        if not chunk_chars:
-                            # Fallback if a single char > max_tokens (rare)
-                            chunk_chars.append(char)
-                        break
-                part = "".join(chunk_chars)
-                # If this was the end of the original word, add a trailing space
-                is_end = len(chunk_chars) == len(remaining_chars)
-                result.append(
-                    AtomicBlock(
-                        text=part + " " if is_end else part,
-                        block_type=atomic.block_type,
-                        heading_path=atomic.heading_path,
-                        ordinal=atomic.ordinal,
-                        char_start=atomic.char_start,
-                        char_end=None,
-                        is_atomic=False,
-                    )
+            parts = _slices(word, tokenizer, max_tokens)
+            # The end of the word gets the space that followed it.
+            parts[-1] += " "
+            result.extend(
+                AtomicBlock(
+                    text=part,
+                    block_type=atomic.block_type,
+                    heading_path=atomic.heading_path,
+                    ordinal=atomic.ordinal,
+                    char_start=atomic.char_start,
+                    char_end=None,
+                    is_atomic=False,
                 )
-                remaining_chars = remaining_chars[len(chunk_chars) :]
+                for part in parts
+            )
             continue
 
         if current_words and current_tokens + word_tokens > max_tokens:

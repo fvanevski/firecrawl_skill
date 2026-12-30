@@ -965,6 +965,25 @@ def test_a_half_answered_run_returns_the_answer_and_the_open_question(lab: Any) 
     assert source["source_url"] in world.pages
 
 
+def test_each_of_many_questions_is_searched_for(lab: Any) -> None:
+    things = ("port", "user", "shell", "region", "colour", "page size")
+    answers = {
+        f"What is the default {thing} of Zeddb?": f"The default {thing} is Z{number}."
+        for number, thing in enumerate(things)
+    }
+    pages = {
+        thing: _pages(thing.replace(" ", ""), *([answer] * 4))
+        for thing, answer in zip(things, answers.values())
+    }
+    world = World(
+        answers,
+        [{url: text for found in pages.values() for url, text in found.items()}],
+        only_for={url: thing for thing, found in pages.items() for url in found},
+    )
+    result = lab(world).run("run", " ".join(answers))
+    _assert_completed(result, world, *answers.values())
+
+
 def test_a_curated_run_finished_as_partial_returns_what_it_found(lab: Any) -> None:
     run, run_id = _curated(lab, _half_answered())
     code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
@@ -1884,14 +1903,24 @@ def test_a_corrected_answer_is_checked_again(lab: Any) -> None:
     assert set(_open_questions(result)) == {QUESTION}
 
 
-def test_a_remark_that_changes_nothing_stays_with_the_answer(lab: Any) -> None:
+def test_a_doubt_that_leads_to_no_correction_is_not_shown(lab: Any) -> None:
     world, result = _answer_with_invention(lab, lambda text: text)
     assert result["lifecycle_state"] == "completed", result
     claims = result["handoff"]["citation_ready"]["claims"]
-    assert all("Ada" in claim["uncertainty"] for claim in claims)
-    said = result["handoff"]["limitations"]
-    assert len(said) == 2 and all("do not state all" in text for text in said)
+    assert [claim["uncertainty"] for claim in claims] == ["", ""]
+    assert result["handoff"]["limitations"] == []
     assert world.events["bindings"] == 1
+
+
+def test_the_note_on_a_corrected_answer_names_only_what_was_removed(lab: Any) -> None:
+    kept = INVENTED.replace(" on 19 December 2023", "")
+    _world, result = _answer_with_invention(
+        lab, lambda text: text.replace(INVENTED, kept)
+    )
+    assert result["lifecycle_state"] == "completed", result
+    for claim in result["handoff"]["citation_ready"]["claims"]:
+        assert claim["statement"].endswith(kept)
+        assert claim["uncertainty"].endswith(": on 19 December 2023.")
 
 
 def test_a_state_that_has_ended_does_not_answer_a_question_about_now(lab: Any) -> None:

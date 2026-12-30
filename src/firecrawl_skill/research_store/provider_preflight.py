@@ -55,6 +55,8 @@ _ANTI_BOT_PATTERNS = tuple(
 # A page that only says it could not be shown is short. Longer pages are real
 # documents, even when they discuss CAPTCHAs or "not found" errors.
 _MAX_INTERSTITIAL_CHARS = 1500
+# The longest real page seen has 4.4 million characters.
+_MAX_PAGE_CHARS = 10_000_000
 _NOT_FOUND_RE = re.compile(
     r"\A[\W_]*(?:(?:error\s+)?404\b|page\s+not\s+found\b|not\s+found\s*(?:\n|\Z))",
     re.IGNORECASE,
@@ -433,6 +435,23 @@ class CandidatePreflightChecker:
                 classification="empty_content",
                 reason_code="missing_usable_content",
                 reason="provider response contains no usable markdown/text",
+                failure_stage="content_suitability",
+                http_status=status,
+                content_type=content_type,
+                elapsed_seconds=elapsed,
+                provider_operation_seconds=operation,
+                cancelled=True,
+                terminal=True,
+            )
+
+        if len(markdown) > _MAX_PAGE_CHARS:
+            return CandidatePreflightResult(
+                classification="unsupported_content_type",
+                reason_code="page_too_long",
+                reason=(
+                    f"the page has {len(markdown):,} characters; "
+                    f"the limit is {_MAX_PAGE_CHARS:,}"
+                ),
                 failure_stage="content_suitability",
                 http_status=status,
                 content_type=content_type,

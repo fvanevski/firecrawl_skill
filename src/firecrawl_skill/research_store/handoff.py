@@ -12,7 +12,6 @@ from typing import Any
 
 from firecrawl_skill.research_domain.registry import load_model
 
-from .assessment.binding import UNSTATED
 from .assessment.coverage import summarize_coverage
 from .assessment.validation import bounded_citation_ready_output
 from .completion_provenance import (
@@ -119,25 +118,17 @@ def build_handoff(
 
 
 def _doubts(packet: Mapping[str, Any]) -> list[str]:
-    """Name each answer that its own sources contradict or do not fully state."""
+    """Name each answer that one of its own sources contradicts."""
     contradicted = {
         str(binding["claim_id"])
         for binding in packet.get("claim_evidence_bindings", ())
         if binding["relationship"] == "contradicts"
     }
-    answers = [
-        claim
-        for claim in packet.get("claims", ())
-        if claim["semantic_status"] in ANSWERING_STATUSES
-    ]
     return [
         f"one of the cited sources contradicts this answer: {claim['statement']}"
-        for claim in answers
-        if str(claim["claim_id"]) in contradicted
-    ] + [
-        f"the cited sources do not state all of this answer: {claim['statement']}"
-        for claim in answers
-        if UNSTATED in (claim.get("uncertainty") or "")
+        for claim in packet.get("claims", ())
+        if claim["semantic_status"] in ANSWERING_STATUSES
+        and str(claim["claim_id"]) in contradicted
     ]
 
 

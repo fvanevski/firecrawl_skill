@@ -19,6 +19,8 @@ The canonical agent-facing workflow has one smart entry surface:
 
 The controller searches retained PostgreSQL-backed evidence first, determines whether acquisition is required, performs bounded application-owned progression, persists all decisions, and returns a versioned machine directive/result. The outer agent supplies the objective and genuine human decisions; it is not the workflow engine.
 
+A run reads at most ten pages. Ask at most about three things in one run, and start another run for the rest: with five, one or two often stay open.
+
 Normal commands use public identities only:
 
 ```bash

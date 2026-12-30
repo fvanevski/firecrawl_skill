@@ -507,13 +507,13 @@ class EvidencePreparationService:
         }
 
     def _passage_pool(
-        self, ranked: list[tuple[UUID, UUID]], answering: set[UUID]
+        self, ranked: list[tuple[UUID, UUID]], answering: set[UUID], questions: int
     ) -> list[UUID]:
         """Take what answered before, then the best passages of every page."""
 
         kept = [chunk_id for chunk_id, _ in ranked if chunk_id in answering]
         pool = dict.fromkeys(
-            [*kept[: self.ANSWERING_FIRST], *share_between_pages(ranked)]
+            [*kept[: self.ANSWERING_FIRST], *share_between_pages(ranked, questions)]
         )
         return list(pool)[: self.MAX_POOL_PASSAGES]
 
@@ -575,10 +575,11 @@ class EvidencePreparationService:
 
         temporal_required = has_temporal_obligations(spec)
         temporal_reference = datetime.now(timezone.utc)
+        questions = [str(item.get("text", "")) for item in semantic_items]
         ranked_chunks = self._rank_run_chunks(
             run_id=run_id,
             ordered_assets=ordered_assets,
-            questions=[str(item.get("text", "")) for item in semantic_items],
+            questions=questions,
             spec=spec,
             now=temporal_reference,
         )
@@ -644,6 +645,7 @@ class EvidencePreparationService:
             chunk_ids = self._passage_pool(
                 [(chunk_id, page[chunk_id]) for chunk_id, _ in ranked_chunks],
                 self._answering_passages(run_id),
+                len(questions),
             )
             owner = dict(ranked_chunks)
             chunk_to_candidate = {chunk_id: owner[chunk_id] for chunk_id in chunk_ids}

@@ -850,6 +850,18 @@ def test_provider_date_retrieval_and_first_seen_remain_non_authoritative() -> No
         ("| Release date | October 5, 2021 |", None, None),
         ("Some text.\n\n" * 12 + "Release date: October 5, 2021", None, None),
         ("Redis sensor 1.1.50 is released on 18 August 2025.", None, None),
+        (
+            "# Guide\n\n" + "Some text.\n\n" * 12 + "Published: 3 May 2026",
+            None,
+            None,
+        ),
+        (
+            "# Guide\n\n"
+            + "Some text.\n\n" * 12
+            + "Related\n\nPublished on 3 May 2026",
+            None,
+            None,
+        ),
         ("Change Date: December 30, 2023", None, None),
         ("Released versions 10 11 2026", None, None),
         ("Updated Foo 12, 2026", None, None),

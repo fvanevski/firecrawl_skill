@@ -2,8 +2,10 @@
 
 import json
 import logging
+import re
 from collections.abc import Mapping
 from copy import deepcopy
+from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -29,8 +31,6 @@ _PRESENT = (
     "A page that shows a state as present makes it certain for today, unless a "
     "passage says that it has ended or was due to end by today. "
 )
-# How the uncertainty of a claim starts when its passages lack part of it.
-UNSTATED = "what the passages do not state: "
 
 
 class UnusableBindings(UnusableModelAnswer, ValueError):
@@ -57,6 +57,21 @@ def _overstated(
         and evaluation["semantic_status"] in ANSWERING_STATUSES
         and not evaluation["outdated"]
         and not evaluation["all_stated"]
+    )
+
+
+def _removed(before: str, after: str) -> str:
+    """Return the words a correction took out of an answer."""
+    words = before.split()
+    old, new = (
+        [re.sub(r"\W+", "", word).casefold() or word for word in text.split()]
+        for text in (before, after)
+    )
+    changes = SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    return "; ".join(
+        " ".join(words[start:end]).rstrip(",;")
+        for change, start, end, _, _ in changes
+        if change in {"delete", "replace"}
     )
 
 
@@ -90,7 +105,8 @@ class ClaimBindingService:
         """Check each claim against its passages, and take out what they lack.
 
         A claim that says more than its passages is corrected and checked once
-        more. What a check still finds unstated stays visible with the claim.
+        more. What was taken out is noted with the claim. A doubt about an answer
+        that passes is not: when measured, no such doubt was right.
         """
         packet_record = self.evidence.export_packet(run_id, packet_revision)
         if not packet_record:
@@ -136,11 +152,11 @@ class ClaimBindingService:
                 if not answers[claim_id]:
                     evaluations[claim_id]["answers_question"] = False
                 elif answers[claim_id] != claim["statement"]:
+                    if removed := _removed(claim["statement"], answers[claim_id]):
+                        notes[claim_id] = (
+                            f"left out, as the passages do not state it: {removed}"
+                        )
                     claim["statement"] = answers[claim_id]
-                    notes[claim_id] = (
-                        "left out, as the passages do not state it: "
-                        f"{evaluations[claim_id]['unstated'].strip()}"
-                    )
                     corrected.append(claim)
             if corrected:
                 evaluations |= check(
@@ -440,8 +456,14 @@ class ClaimBindingService:
         for claim_id_value, evaluation in evaluations.items():
             semantic_status = evaluation["semantic_status"]
             said = [notes[claim_id_value]] if claim_id_value in notes else []
-            if not evaluation["all_stated"]:
-                said.append(UNSTATED + str(evaluation.get("unstated") or "").strip())
+            answers = (
+                evaluation["answers_question"]
+                and not evaluation["outdated"]
+                and semantic_status in ANSWERING_STATUSES
+            )
+            if not answers and not evaluation["all_stated"]:
+                unstated = str(evaluation.get("unstated") or "").strip()
+                said.append(f"what the passages do not state: {unstated}")
             if evaluation["outdated"]:
                 semantic_status = SemanticStatus.UNSUPPORTED.value
                 said = ["the passages say that this has changed by today", *said]

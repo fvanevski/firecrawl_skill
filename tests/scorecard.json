@@ -2,7 +2,7 @@
   {"id": "redis", "ask": "What are the default port, the default number of databases, and the default maxmemory-policy of Redis?", "expect": ["6379", "\\b16\\b", "noeviction"]},
   {"id": "postgres", "ask": "What is the default port of PostgreSQL, and what is its default max_connections?", "expect": ["5432", "\\b100\\b"]},
   {"id": "http-421", "ask": "According to https://www.rfc-editor.org/rfc/rfc9110.html, what does the 421 status code mean?", "expect": ["unable or unwilling|misdirected|not able"]},
-  {"id": "isolation", "ask": "What are the default transaction isolation levels of PostgreSQL, MySQL InnoDB, and Microsoft SQL Server?", "expect": ["read committed", "repeatable read"]},
+  {"id": "isolation", "ask": "What are the default transaction isolation levels of PostgreSQL, MySQL InnoDB, and Microsoft SQL Server?", "expect": ["read committed", "repeatable[ -]read"]},
   {"id": "pg-limits", "ask": "What is the maximum size of a single field and of a single table in PostgreSQL?", "expect": ["1 ?GB", "32 ?TB"]},
   {"id": "redis-licence", "ask": "Under which licences is Redis 8 released?", "expect": ["AGPL", "SSPL", "RSAL"]},
   {"id": "light", "ask": "What is the exact speed of light in vacuum, and in which year was it fixed by definition?", "expect": ["299[ ,]?792[ ,]?458", "1983"]},

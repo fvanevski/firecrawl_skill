@@ -464,14 +464,14 @@ def _collect_page_dates(
         match = _PAGE_DATE_LINE.match(text)
         if match and (value := _page_date(match["value"])):
             label = match["label"].lower()
-            # In a table or further down, this is a fact about a product.
-            if label.startswith("release") and (
-                text.startswith("|") or index >= _PAGE_HEAD_LINES
-            ):
-                continue
             kind = (
                 "update" if label.endswith(("updated", "modified")) else "publication"
             )
+            # Further down, this is the date of another article or of a product.
+            if kind == "publication" and index >= _PAGE_HEAD_LINES:
+                continue
+            if label.startswith("release") and text.startswith("|"):
+                continue
             found[kind].append((label, value))
     for kind, target in (("publication", publications), ("update", updates)):
         if found[kind] and not any(item["status"] == "valid" for item in target):
@@ -496,7 +496,7 @@ def _collect_markdown_signals(
     github_context = _github_issue_or_pr_context(source_context)
     signal_lines = _markdown_signal_lines(text)
     if github_context is None:
-        for _line_index, line in signal_lines:
+        for index, (_line_index, line) in enumerate(signal_lines):
             update_match = _MARKDOWN_UPDATE_LINE.fullmatch(line)
             if update_match is not None:
                 _signal_with_context(
@@ -507,7 +507,7 @@ def _collect_markdown_signals(
                     value=update_match.group("value"),
                 )
             publication_match = _MARKDOWN_PUBLICATION_LINE.fullmatch(line)
-            if publication_match is not None:
+            if publication_match is not None and index < _PAGE_HEAD_LINES:
                 _signal_with_context(
                     publications,
                     signal_class="publication",

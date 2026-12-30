@@ -44,11 +44,12 @@ def test_pool_keeps_a_place_for_every_page_behind_one_dominant_page() -> None:
     ranked = [(uuid4(), dominant) for _ in range(200)]
     ranked += [(uuid4(), page) for page in others]
 
-    pool = service._passage_pool(ranked, set())
+    for questions, first in ((1, BEST_FIRST), (2, BEST_FIRST), (5, 10)):
+        pool = service._passage_pool(ranked, set(), questions)
 
-    assert len(pool) == service.MAX_POOL_PASSAGES
-    assert pool[:BEST_FIRST] == [chunk for chunk, _ in ranked[:BEST_FIRST]]
-    assert {chunk for chunk, page in ranked if page in others} <= set(pool)
+        assert len(pool) == service.MAX_POOL_PASSAGES
+        assert pool[:first] == [chunk for chunk, _ in ranked[:first]]
+        assert set(pool[first : first + 5]) == {chunk for chunk, _ in ranked[-5:]}
 
 
 def test_chunks_listed_out_of_page_order_are_put_back_in_order() -> None:

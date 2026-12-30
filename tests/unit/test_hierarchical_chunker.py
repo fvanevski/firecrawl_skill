@@ -24,6 +24,7 @@ from firecrawl_skill.research_store.domain import Block, Chunk
 from firecrawl_skill.research_store.hierarchical_chunker import (
     HierarchicalChunk,
     _classify_block,
+    _slices,
     _validate_chunks,
     hierarchical_chunks,
 )
@@ -209,6 +210,26 @@ class TestHierarchicalChunker:
             assert chunk.token_count <= 100, (
                 f"Chunk {chunk.ordinal} has {chunk.token_count} tokens > 100"
             )
+
+    @pytest.mark.parametrize("letter", ["x", "漢", "😀"])
+    def test_a_huge_word_is_split_without_loss_or_delay(self, letter):
+        word = letter * 200_000
+        counted = 0
+        count = get_tokenizer("cl100k_base").count
+
+        class Counting:
+            def count(self, text):
+                nonlocal counted
+                counted += len(text)
+                return count(text)
+
+        parts = _slices(word, Counting(), 1000)
+        assert "".join(parts) == word
+        assert all(count(part + " ") <= 1000 for part in parts)
+        assert all(count(part + letter + " ") > 1000 for part in parts[:-1]), (
+            "each piece is as long as it can be"
+        )
+        assert counted < 50 * len(word)
 
     def test_token_count_is_accurate(self):
         """Token count matches actual tokenizer count."""

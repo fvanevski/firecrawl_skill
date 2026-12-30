@@ -84,6 +84,14 @@ and returns the HTML, and Firecrawl converts that to text.
 - A page read this way is stored with the method `browser_capable`.
 - It is used by research runs. `fscrape` reads pages with Firecrawl only.
 
+## What is not read
+
+- A page with more than 10 million characters is refused with the reason code
+  `page_too_long`. The longest real page seen so far has 4.4 million.
+- Firecrawl returns the main content of a page. Facts shown only in a side panel, such as
+  the licence on an npm package page, are not stored. Other pages usually state them too.
+  Storing whole pages would make many of them two to four times as long.
+
 ## Failure and retry matrix
 
 | Preflight outcome | Retry policy | Downstream action | Durable extraction failure class |
