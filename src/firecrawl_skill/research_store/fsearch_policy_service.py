@@ -23,8 +23,6 @@ from firecrawl_skill.research_store.acquisition.candidate_ranking import (
     assess_freshness,
     classify_url,
     compute_ranking_score,
-    is_generic_url_type,
-    limit_generic_pages,
     rank_to_base_score,
 )
 from firecrawl_skill.research_store.acquisition.direct_scrape_application import (
@@ -39,7 +37,6 @@ from .candidate_policy_service import (
     BudgetDecision,
     CandidatePolicyError,
     CandidatePolicyService,
-    decision_error_message,
 )
 from .domain import utcnow
 from .read_models import CandidateOccurrenceRecord, CandidateRecord
@@ -263,23 +260,8 @@ class PolicyFSearchService(FSearchService):
             acquisition.candidates,
             stale_after_days=_stale_after_days(request.tbs, self.ranking_policy),
         )
-        try:
-            budget = self.policy_service.effective_budget(
-                searched.run_id, self.candidate_budget
-            )
-        except CandidatePolicyError as exc:
-            raise FSearchError(
-                "ingestion",
-                f"candidate policy persistence failed: {exc}",
-                result=searched,
-            ) from exc
-        kept = limit_generic_pages(
-            [is_generic_url_type(item.url_type) for item in ranked],
-            request.scrape_limit,
-            budget.max_generic_page_share,
-        )
-        selected = [ranked[index] for index in kept]
-        ranking_rows = self._ranking_rows(ranked, request.scrape_limit, kept)
+        selected = ranked[: request.scrape_limit]
+        ranking_rows = self._ranking_rows(ranked, request.scrape_limit)
         try:
             self.policy_service.record_rankings(
                 searched.run_id,
@@ -427,11 +409,10 @@ class PolicyFSearchService(FSearchService):
     def _ranking_rows(
         ranked: Sequence[_RankedCandidate],
         scrape_limit: int,
-        kept: Sequence[int],
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         for index, item in enumerate(ranked):
-            selected_ordinal = kept.index(index) if index in kept else None
+            selected_ordinal = index if index < scrape_limit else None
             if selected_ordinal is not None:
                 decision = "selected"
                 decision_reason = (
@@ -440,11 +421,7 @@ class PolicyFSearchService(FSearchService):
                 )
             else:
                 decision = "rejected"
-                decision_reason = (
-                    "rejected as an extra generic page"
-                    if index < scrape_limit
-                    else f"rejected outside scrape_limit={scrape_limit}"
-                )
+                decision_reason = f"rejected outside scrape_limit={scrape_limit}"
             rows.append(
                 {
                     "candidate_id": item.candidate_id,
@@ -478,9 +455,9 @@ class PolicyFSearchService(FSearchService):
             return
         raise PolicyFSearchError(
             "ingestion",
-            decision_error_message(decision),
+            decision.message,
             result=result,
-            reason_code=decision.reason_code,
+            reason_code="candidate_budget_hard_limit",
             budget_decision=decision,
         )
 

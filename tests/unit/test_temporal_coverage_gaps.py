@@ -7,15 +7,8 @@ from datetime import datetime, timezone
 from uuid import uuid4
 import pytest
 from firecrawl_skill.research_store.selected_pages import PagesToRead
-from firecrawl_skill.research_store.smart_result import (
-    SMART_RESUMABLE_EXIT,
-    OperatorActionOrchestratorResult,
-    format_temporal_disposition,
-    smart_cli_disposition,
-)
 from firecrawl_skill.research_store.temporal_coverage import (
     diagnose_temporal_coverage,
-    temporal_gap_payload,
 )
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +17,6 @@ from firecrawl_skill.research_store.orchestration import resume as resume_module
 from firecrawl_skill.research_store.orchestration.commands import RunResearchCommand
 from firecrawl_skill.research_store.orchestration.ports import ResumeCounts
 from firecrawl_skill.research_store.orchestration.resume import (
-    _temporal_gap_from_authority,
     run_resume,
 )
 from firecrawl_skill.research_store.orchestrator import OrchestratorResult
@@ -47,13 +39,6 @@ from firecrawl_skill.research_store.coverage_seed_service import CompleteCoverag
 from firecrawl_skill.research_store.curated_evidence_service import (
     CuratedEvidenceError,
     CuratedEvidenceService,
-)
-from firecrawl_skill.research_store.research_controller import (
-    ResearchWorkflowController,
-)
-from firecrawl_skill.research_store.research_controller_contract import (
-    DISPOSITION_OPERATOR,
-    ControllerBlockedError,
 )
 
 
@@ -200,62 +185,6 @@ def test_two_nonqualifying_dates_violate_freshness_once(
     assert diagnostics.stale_freshness_authority == 1
 
 
-def test_temporal_summary_labels_every_reason_metric() -> None:
-    """A diagnostic added later must not silently vanish from the summary."""
-
-    totals = {
-        "basis",
-        "examined_passages",
-        "qualifying_passages",
-        "violating_passages",
-        "unresolved_passages",
-    }
-    empty = diagnose_temporal_coverage([], _freshness_spec(), now=CLOCK).to_dict()
-    for metric in empty.keys() - totals:
-        result = OperatorActionOrchestratorResult(
-            run_id=uuid4(),
-            final_state="coverage_review",
-            outcome="operator_action_required",
-            operator_action={
-                "kind": "temporal_coverage_gap",
-                "diagnostics": {**empty, metric: 1},
-            },
-        )
-        summary = format_temporal_disposition(result)
-        assert summary is not None
-        assert "reasons=none-recorded" not in summary, metric
-
-
-def test_temporal_gap_operator_action_is_resumable_and_bounded() -> None:
-    diagnostics = diagnose_temporal_coverage(
-        [{"retrieved_at": CLOCK}],
-        _publication_spec(),
-        now=CLOCK,
-    )
-    action = temporal_gap_payload(diagnostics, coverage_revision=3)
-    result = OperatorActionOrchestratorResult(
-        run_id=uuid4(),
-        final_state="coverage_review",
-        outcome="operator_action_required",
-        coverage_revision=3,
-        wave_count=4,
-        successful_urls=1,
-        operator_action=action,
-    )
-
-    disposition = smart_cli_disposition(result)
-    assert disposition.exit_code == SMART_RESUMABLE_EXIT
-    assert (
-        disposition.next_action == "resolve_temporal_coverage_gap_then_resume_same_run"
-    )
-    summary = format_temporal_disposition(result)
-    assert summary is not None
-    assert "qualifying=0/1" in summary
-    assert "missing_publication=1" in summary
-    assert action["automatic_scope_relaxation"] is False
-    assert action["scope_relaxation_requires"] == "persisted_research_spec_revision"
-
-
 class _State:
     def __init__(self, gap: dict[str, Any] | None, waves: int = 2) -> None:
         self.gap = gap
@@ -289,30 +218,26 @@ class _CoverageReviewOrchestrator:
             max_adaptive_cycles=2,
             execution_mode="autonomous_local",
         )
-        self.executed: list[str] = []
+        self.state = "coverage_review"
+        self.reviewed: list[dict[str, Any]] = []
 
     def _refresh(self, run_id: UUID) -> tuple[str, int]:
-        return "coverage_review", 5
+        return self.state, 5
 
-    def _execute_stage(self, stage_name: str, *_args: Any) -> Any:
-        self.executed.append(stage_name)
-        raise AssertionError(
-            "coverage review must not terminalize an exhausted temporal gap"
-        )
+    def _execute_stage(self, stage_name: str, *args: Any) -> StageResult:
+        assert stage_name == "coverage_review"
+        self.reviewed.append(dict(args[-1]))
+        self.state = "partial"
+        return StageResult.ok("coverage_review", "ended")
 
     def _checkpoint(self, *_args: Any) -> None:
         return None
 
     def _failed_result(self, run_id: UUID, error: str) -> OrchestratorResult:
-        return OrchestratorResult(
-            run_id=run_id,
-            final_state="failed",
-            outcome="failed",
-            error=error,
-        )
+        raise AssertionError(error)
 
 
-def test_persisted_temporal_gap_at_cycle_limit_returns_operator_action(
+def test_persisted_temporal_gap_at_cycle_limit_ends_the_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_id = uuid4()
@@ -348,150 +273,10 @@ def test_persisted_temporal_gap_at_cycle_limit_returns_operator_action(
         state_port=state,
     )
 
-    assert result.outcome == "operator_action_required"
-    assert result.final_state == "coverage_review"
-    assert isinstance(result, OperatorActionOrchestratorResult)
-    assert result.operator_action is not None
-    assert result.operator_action["kind"] == "temporal_coverage_gap"
-    assert orchestrator.executed == []
-    assert smart_cli_disposition(result).exit_code == SMART_RESUMABLE_EXIT
-
-
-class _RecordingCorpus:
-    """Stand-in corpus service that records the chunk ids it receives."""
-
-    def __init__(self) -> None:
-        self.received: list[Any] | None = None
-        self.received_run_id: UUID | None = None
-
-    def select_run_passages(
-        self,
-        run_id: UUID,
-        chunk_ids: list[Any],
-        *,
-        max_tokens: int = 3000,
-        max_passages: int = 20,
-    ) -> tuple[Any, list[dict[str, Any]]]:
-        self.received_run_id = run_id
-        self.received = list(chunk_ids)
-        # A retrieval-only passage: no publication or update authority, so it
-        # can never satisfy a freshness obligation and the gap path is taken.
-        passage = [
-            {
-                "published_at": None,
-                "updated_at": None,
-                "retrieved_at": "2026-08-01T00:00:00+00:00",
-            }
-        ]
-        return SimpleNamespace(), passage
-
-
-class _AssetState:
-    """Resume state port that returns one asset per persisted chunk id.
-
-    Uses the repository row adapter, which owns chunk identifier validation.
-    """
-
-    def __init__(self, chunk_ids: list[Any]) -> None:
-        self._chunk_ids = chunk_ids
-
-    def assets(self, run_id: UUID) -> list[ExtractedAssetRecord]:
-        return [
-            ExtractedAssetRecord.from_repository_row(
-                (
-                    uuid4(),
-                    uuid4(),
-                    uuid4(),
-                    "https://example.test/asset",
-                    [chunk_id],
-                    None,
-                    None,
-                )
-            )
-            for chunk_id in self._chunk_ids
-        ]
-
-    def temporal_coverage_gap(self, run_id: UUID) -> dict[str, Any] | None:
-        return None
-
-    def counts(self, run_id: UUID) -> ResumeCounts:
-        return ResumeCounts(waves=0, attempts=0, assets=0)
-
-    def authorized_queries(self, run_id: UUID) -> list[dict[str, Any]]:
-        return []
-
-    def pages_to_read(self, run_id: UUID) -> PagesToRead:
-        return PagesToRead(requests=[], coverage_items={}, already_stored=1)
-
-    def evidence_is_due(self, run_id: UUID) -> bool:
-        return False
-
-    def packet_revision(self, run_id: UUID) -> int:
-        return 1
-
-
-def test_temporal_gap_from_authority_normalizes_string_chunk_ids() -> None:
-    run_id = uuid4()
-    persisted = [str(uuid4()) for _ in range(3)]
-    corpus = _RecordingCorpus()
-    orchestrator: Any = SimpleNamespace(corpus_service=corpus)
-    state_port = _AssetState(persisted)
-    spec = {"freshness_requirements": [{"max_age_days": 5}]}
-
-    gap = _temporal_gap_from_authority(
-        orchestrator,
-        state_port,
-        run_id,
-        spec,
-        coverage_revision=1,
-    )
-
-    assert corpus.received_run_id == run_id
-    received = corpus.received
-    assert received is not None
-    assert received == [UUID(value) for value in persisted]
-    assert all(isinstance(value, UUID) for value in received)
-    assert gap is not None
-    assert gap["kind"] == "temporal_coverage_gap"
-
-
-def test_temporal_gap_from_authority_accepts_uuid_chunk_ids() -> None:
-    run_id = uuid4()
-    native = [uuid4() for _ in range(2)]
-    corpus = _RecordingCorpus()
-    orchestrator: Any = SimpleNamespace(corpus_service=corpus)
-    state_port = _AssetState(native)
-    spec = {"freshness_requirements": [{"max_age_days": 5}]}
-
-    gap = _temporal_gap_from_authority(
-        orchestrator,
-        state_port,
-        run_id,
-        spec,
-        coverage_revision=1,
-    )
-
-    received = corpus.received
-    assert received is not None
-    assert received == native
-    assert all(isinstance(value, UUID) for value in received)
-    assert gap is not None
-
-
-def test_malformed_persisted_chunk_id_fails_closed_before_classification() -> None:
-    corpus = _RecordingCorpus()
-    orchestrator: Any = SimpleNamespace(corpus_service=corpus)
-
-    with pytest.raises(ValueError, match="chunk_id must be a UUID"):
-        _temporal_gap_from_authority(
-            orchestrator,
-            _AssetState(["not-a-uuid", str(uuid4())]),
-            uuid4(),
-            {"freshness_requirements": [{"max_age_days": 5}]},
-            coverage_revision=1,
-        )
-
-    assert corpus.received is None
+    assert result.final_state == "partial"
+    (review,) = orchestrator.reviewed
+    assert review["_budget_exhausted"] is True
+    assert review["temporal_coverage_gap"] == gap
 
 
 class _State_typed_resume_dispatch:
@@ -564,6 +349,9 @@ class _Orchestrator:
                 "evidence_preparation",
                 "semantic claim extraction failed: malformed structured output",
             )
+        if stage_name == "coverage_review":
+            self.state = "partial"
+            return StageResult.ok("coverage_review", "ended")
         raise AssertionError(f"unexpected stage: {stage_name}")
 
     def _checkpoint(self, *_args: Any) -> None:
@@ -606,19 +394,24 @@ def test_typed_temporal_exception_dispatches_recoverable_gap(
     monkeypatch.setattr(
         resume_module,
         "_persist_coverage_gap",
-        lambda _orchestrator, _run_id, _revision, gap: persisted.append(gap),
+        lambda _orchestrator, _run_id, _revision, gap: (
+            persisted.append(gap),
+            setattr(state, "evidence_due", False),
+        ),
     )
 
     result = run_resume(orchestrator, _command(run_id), state_port=state)
 
-    assert result.outcome == "operator_action_required"
-    assert isinstance(result, OperatorActionOrchestratorResult)
-    assert result.operator_action is not None
-    assert result.operator_action["kind"] == "temporal_coverage_gap"
-    assert result.operator_action["diagnostics"]["missing_freshness_authority"] == 1
-    assert result.operator_action["automatic_scope_relaxation"] is False
-    assert len(persisted) == 1
-    assert orchestrator.executed == ["indexing", "evidence_preparation"]
+    assert result.final_state == "partial"
+    (gap,) = persisted
+    assert gap["kind"] == "temporal_coverage_gap"
+    assert gap["diagnostics"]["missing_freshness_authority"] == 1
+    assert gap["automatic_scope_relaxation"] is False
+    assert orchestrator.executed == [
+        "indexing",
+        "evidence_preparation",
+        "coverage_review",
+    ]
 
 
 def test_budget_exhaustion_persists_missing_exact_source_gap_before_partial(
@@ -659,12 +452,11 @@ def test_budget_exhaustion_persists_missing_exact_source_gap_before_partial(
 
     result = run_resume(orchestrator, command, state_port=state)
 
-    assert result.outcome == "operator_action_required"
-    assert isinstance(result, OperatorActionOrchestratorResult)
-    assert result.operator_action is not None
-    assert result.operator_action["kind"] == "exact_source_coverage_gap"
-    assert result.operator_action["automatic_scope_relaxation"] is False
-    assert result.operator_action["requirements"] == [
+    assert result.final_state == "partial"
+    (gap,) = persisted
+    assert gap["kind"] == "exact_source_coverage_gap"
+    assert gap["automatic_scope_relaxation"] is False
+    assert gap["requirements"] == [
         {
             "requirement_id": str(requirement_id),
             "canonical_url": "https://example.com/required",
@@ -676,8 +468,7 @@ def test_budget_exhaustion_persists_missing_exact_source_gap_before_partial(
             "reason": "required_exact_source_not_acquired",
         }
     ]
-    assert persisted == [result.operator_action]
-    assert orchestrator.executed == []
+    assert orchestrator.executed == ["coverage_review"]
 
 
 def test_generic_evidence_error_is_never_reclassified_as_temporal_gap(
@@ -693,7 +484,7 @@ def test_generic_evidence_error_is_never_reclassified_as_temporal_gap(
     )
     monkeypatch.setattr(
         resume_module,
-        "_temporal_gap_from_authority",
+        "_persist_coverage_gap",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("generic evidence errors must not be reclassified")
         ),
@@ -900,97 +691,3 @@ RUN_ID = "fr_" + "b" * 32
 
 
 ACTION_ID = "oa_" + "c" * 32
-
-
-class _Actions:
-    def __init__(self) -> None:
-        self.budget_context: Any = None
-        self.scope_payload: dict[str, Any] | None = None
-
-    def ensure_budget_action(self, _status: Any, context: Any) -> Any:
-        self.budget_context = context
-        return SimpleNamespace(kind="candidate_budget_override", action_id=ACTION_ID)
-
-    def ensure_coverage_gap_action(self, _status: Any, payload: dict[str, Any]) -> Any:
-        self.scope_payload = dict(payload)
-        return SimpleNamespace(kind="scope_change", action_id=ACTION_ID)
-
-
-def _controller() -> tuple[Any, _Actions]:
-    controller: Any = ResearchWorkflowController.__new__(ResearchWorkflowController)
-    status = SimpleNamespace(
-        id=uuid4(),
-        external_id=RUN_ID,
-        state="coverage_review",
-        lifecycle_revision=7,
-        error=None,
-    )
-    controller.run_service = SimpleNamespace(status=lambda **_kwargs: status)
-    actions = _Actions()
-    controller.operator_actions = actions
-    return controller, actions
-
-
-def test_temporal_gap_becomes_one_durable_public_operator_action() -> None:
-    controller, actions = _controller()
-    internal_gap = {
-        "kind": "temporal_coverage_gap",
-        "automatic_scope_relaxation": False,
-        "required_resolution": "acquire qualifying authority or fork scope",
-        "coverage_revision": 4,
-    }
-    result = SimpleNamespace(
-        outcome="operator_action_required",
-        operator_action=internal_gap,
-        error=None,
-    )
-
-    directive = controller._response_from_orchestrator(RUN_ID, result)
-
-    assert directive.disposition == DISPOSITION_OPERATOR
-    assert directive.action_id == ACTION_ID
-    assert actions.scope_payload == internal_gap
-    public = directive.to_dict()
-    assert "coverage_revision" not in public
-    assert "required_resolution" not in public
-
-
-def test_budget_gap_hides_generated_check_parameters_behind_action_id() -> None:
-    controller, actions = _controller()
-    check_id = uuid4()
-    internal_action = {
-        "kind": "candidate_budget_override_required",
-        "run_id": str(controller.run_service.status().id),
-        "lifecycle_revision": 7,
-        "check_id": str(check_id),
-        "scope": {"subject_ids": [str(uuid4())]},
-        "scope_fingerprint": "a" * 64,
-        "violated_limits": ["max_generic_page_share"],
-    }
-    result = SimpleNamespace(
-        outcome="operator_action_required",
-        operator_action=internal_action,
-        error=None,
-    )
-
-    directive = controller._response_from_orchestrator(RUN_ID, result)
-
-    assert directive.disposition == DISPOSITION_OPERATOR
-    assert directive.action_id == ACTION_ID
-    assert actions.budget_context.check_id == check_id
-    public = directive.to_dict()
-    for internal in ("check_id", "scope_fingerprint", "violated_limits"):
-        assert internal not in public
-
-
-def test_unknown_internal_operator_action_fails_closed() -> None:
-    controller, _actions = _controller()
-    result = SimpleNamespace(
-        outcome="operator_action_required",
-        operator_action={"kind": "future_operator_gate"},
-        error=None,
-    )
-    with pytest.raises(
-        ControllerBlockedError, match="unsupported orchestrator operator action"
-    ):
-        controller._response_from_orchestrator(RUN_ID, result)

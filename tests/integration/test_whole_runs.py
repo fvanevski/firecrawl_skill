@@ -90,6 +90,8 @@ class World:
         self.extra_citations: list[str] = []
         self.unchecked_citations = 0
         self.temporal: dict[str, Any] = {}
+        self.ambiguities: list[str] = []
+        self.named_pages: list[str] = []
         self._lock = threading.Lock()
         self._stop_at: tuple[str, int] | None = None
         self._reached = threading.Event()
@@ -194,36 +196,26 @@ class World:
         raise AssertionError(f"unexpected model step: {sorted(schema)}")
 
     def _intent(self, _prompt: str) -> dict[str, Any]:
-        temporal = dict.fromkeys(
-            (
-                "relative_quantity",
-                "relative_unit",
-                "freshness_basis",
-                "publication_start",
-                "publication_end",
-                "event_start",
-                "event_end",
-                "as_of",
-            )
-        )
         return {
-            "schema_version": "smart-objective-intent-v2",
+            "schema_version": "smart-objective-intent-v3",
             "objective": "__BOUND_BY_CONTROLLER__",
             "research_questions": list(self.answers),
             "entities": [],
             "jurisdictions": [],
             "user_constraints": [],
-            "exact_source_requirements": [],
+            "exact_source_requirements": [
+                {"canonical_url": url} for url in self.named_pages
+            ],
             "temporal": {
-                **temporal,
                 "kind": "none",
-                "temporal_basis": "none",
-                "uncertainty": "none",
-                "rationale": "no dates",
+                "start": None,
+                "end": None,
+                "last_quantity": None,
+                "last_unit": None,
                 **self.temporal,
             },
             "assumptions": [],
-            "ambiguities": [],
+            "ambiguities": self.ambiguities,
         }
 
     def _plan(self, prompt: str) -> dict[str, Any]:
@@ -1910,23 +1902,11 @@ def _today(days_ago: int = 0) -> Any:
     return datetime.now(UTC).date() - timedelta(days=days_ago)
 
 
-CURRENT = {"kind": "current_as_of", "temporal_basis": "current_as_of"}
-EVENT = {"kind": "event_window", "temporal_basis": "event_within"}
-LAST_90_DAYS = {
-    "kind": "relative_freshness",
-    "temporal_basis": "publication_or_update_within",
-    "freshness_basis": "publication_or_update",
-    "relative_quantity": 90,
-    "relative_unit": "day",
-}
-
-
-@pytest.mark.parametrize("invented", ["2025-07-09", None])
-def test_a_question_about_now_uses_the_date_of_the_run(lab: Any, invented: Any) -> None:
+def test_a_question_about_now_uses_the_date_of_the_run(lab: Any) -> None:
     question = "Who is the current keeper of Zeddb?"
     answer = "The keeper of Zeddb is Ada."
     run = lab(World({question: answer}, [_pages("docs", answer)]))
-    run.world.temporal = {**CURRENT, "as_of": invented}
+    run.world.temporal = {"kind": "as_of"}
     before = str(_today())
     _assert_completed(run.run("run", question), run.world, answer)
     basis, start, end = _plan_dates(run)
@@ -1941,7 +1921,7 @@ def test_a_date_named_in_the_question_is_kept(lab: Any) -> None:
     question = "Who was the keeper of Zeddb as of 1 March 2021?"
     answer = "Ada kept Zeddb from 2019 to 2023."
     run = lab(World({question: answer}, [_pages("docs", answer)]))
-    run.world.temporal = {**CURRENT, "as_of": "2021-03-01"}
+    run.world.temporal = {"kind": "as_of", "end": "2021-03-01"}
     _assert_completed(run.run("run", question), run.world, answer)
     assert _plan_dates(run) == ("current_as_of", "2021-03-01", "2021-03-01")
 
@@ -1950,39 +1930,132 @@ def test_a_question_about_an_event_can_be_answered_by_any_page(lab: Any) -> None
     question = "Who won the 2022 Zeddb cup?"
     answer = "Ada won the 2022 Zeddb cup."
     run = lab(World({question: answer}, [_pages("docs", answer)]))
-    run.world.temporal = {
-        **EVENT,
-        "event_start": "2022-01-01",
-        "event_end": "2022-12-31",
-    }
+    run.world.temporal = {"kind": "event", "start": "2022-01-01", "end": "2022-12-31"}
     _assert_completed(run.run("run", question), run.world, answer)
     assert _plan_dates(run) == ("event_within", "2022-01-01", "2022-12-31")
 
 
-def test_an_event_date_the_question_does_not_name_is_dropped(lab: Any) -> None:
-    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
-    run.world.temporal = {
-        **EVENT,
-        "event_start": "2025-01-01",
-        "event_end": "2025-12-31",
-    }
-    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
-    assert _plan_dates(run) == ("none", None, None)
-
-
-@pytest.mark.parametrize("days_ago", [20, 200])
-def test_a_date_stated_on_the_page_decides_a_dated_question(
-    lab: Any, days_ago: int
+@pytest.mark.parametrize("days_ago", [20, 200, None])
+@pytest.mark.parametrize(
+    "period",
+    [
+        {"kind": "published_or_updated", "last_quantity": 3, "last_unit": "month"},
+        {"kind": "published", "last_quantity": 3, "last_unit": "month"},
+        {"kind": "published", "start": str(_today(90)), "end": None},
+    ],
+    ids=["updated", "published", "since"],
+)
+def test_a_period_in_the_question_has_to_be_met(
+    lab: Any, days_ago: int | None, period: dict[str, Any]
 ) -> None:
-    stated = f"**Release date:** {_today(days_ago):%b. %d, %Y}"
-    run = lab(World({QUESTION: ANSWER}, [_pages("docs", f"{stated}\n\n{ANSWER}")]))
-    run.world.temporal = LAST_90_DAYS
+    stated = f"**Release date:** {_today(days_ago):%b. %d, %Y}\n\n" if days_ago else ""
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", f"{stated}{ANSWER}")]))
+    run.world.temporal = period
     result = run.run("run", QUESTION)
-    if days_ago < 90:
+    if days_ago == 20:
         _assert_completed(result, run.world, ANSWER)
-    else:
-        assert result["lifecycle_state"] != "completed"
-        assert _statements(result) == []
+        return
+    _assert_ended_without(result, "the period the question sets")
+
+
+def _assert_ended_without(result: dict[str, Any], reason: str) -> None:
+    """The run ended by itself, says what was missing, and claims nothing."""
+    assert (result["lifecycle_state"], result["exit"]) == ("partial", 0), result
+    assert result["action_id"] is None
+    assert result["objective_satisfied"] is False
+    limitations = json.dumps(result["handoff"]["limitations"])
+    assert reason in limitations
+    assert "before any evidence was checked" not in limitations
+
+
+def test_a_named_page_that_cannot_be_read_ends_the_run(lab: Any) -> None:
+    pages = _pages("docs", ANSWER, OTHER)
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    run.world.named_pages = ["https://docs2.example.org/manual/settings"]
+    run.world.unreadable = set(run.world.named_pages)
+    _assert_ended_without(run.run("run", QUESTION), "the exact page the question names")
+
+
+OLD_PAGE = f"**Release date:** Jan. 5, 2020\n\n{ANSWER}"
+RECENTLY = {"kind": "published", "last_quantity": 3, "last_unit": "month"}
+
+
+@pytest.mark.parametrize(
+    ("table", "when", "write"),
+    [
+        (
+            "research_events",
+            "NEW.event_type = 'evidence.temporal_coverage_gap'",
+            "INSERT",
+        ),
+        ("research_runs", "NEW.state = 'partial'", "UPDATE"),
+    ],
+    ids=["noting the gap", "ending"],
+)
+def test_a_run_killed_while_it_ends_without_a_dated_page_ends_the_same(
+    lab: Any, table: str, when: str, write: str
+) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", OLD_PAGE)]))
+    run.world.temporal = RECENTLY
+    run_id = run.kill_before_write(["run", QUESTION], table, when, write)
+    both = [run.start("continue", run_id) for _ in range(2)]
+    results = [run.finish(process) for process in both]
+    if not any(item["lifecycle_state"] == "partial" for item in results):
+        results = [run.run("continue", run_id)]
+    ended = [item for item in results if item["lifecycle_state"] == "partial"]
+    for result in [*ended, run.run("continue", run_id)]:
+        _assert_ended_without(result, "the period the question sets")
+    assert run.world.events["scrape"] == 1
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "candidate_budget_authorization",
+        "material_scope_change_required",
+        "semantic_resolution_required",
+    ],
+)
+def test_a_run_an_older_version_left_waiting_goes_on(lab: Any, kind: str) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.stop_at("scrape")
+    run_id = run.kill(run.start("run", QUESTION))
+    with connect(run.dsn) as connection:
+        connection.execute(
+            """INSERT INTO operator_actions(
+                   id,external_action_id,run_id,lifecycle_revision,action_kind,status,
+                   policy_version,authority_fingerprint,creation_payload,creation_sha256)
+               SELECT gen_random_uuid(),'oa_'||repeat('a',32),id,lifecycle_revision,%s,
+                      'pending','operator-action-policy-v1',repeat('a',64),
+                      '{"internal": {}, "public": {}}',repeat('b',64)
+                 FROM research_runs""",
+            (kind,),
+        )
+    _assert_completed(run.run("continue", run_id), run.world, ANSWER)
+    assert run.sql("SELECT status FROM operator_actions") == [("superseded",)]
+
+
+def test_unclear_wording_does_not_stop_a_run(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.ambiguities = ["Zeddb may be the database or the band."]
+    result = run.run("run", QUESTION)
+    _assert_completed(result, run.world, ANSWER)
+    seen = result["handoff"]["objective_authority"]["ambiguities"]
+    assert seen == run.world.ambiguities
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_home_and_reference_pages_can_answer(lab: Any, saved: bool) -> None:
+    pages = {
+        "https://zeddb.example.org/": ANSWER,
+        "https://en.wikipedia.org/wiki/Zeddb": f"{ANSWER} It is small.",
+        **_pages("rice", *(f"What rice needs is water. Tip {n}." for n in range(3))),
+    }
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    if saved:
+        _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+        assert run.world.events["search"] == 1
 
 
 @pytest.mark.parametrize("killed", [False, True])

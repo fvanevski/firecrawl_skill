@@ -17,10 +17,7 @@ from uuid import UUID, uuid4
 
 from .acquisition.candidate_ranking import (
     CandidateBudget,
-    UrlType,
     classify_url,
-    is_generic_url_type,
-    limit_generic_pages,
 )
 from ..outage import report_outage
 from .acquisition.adapters.bounded_firecrawl import search_got_no_reply
@@ -36,7 +33,6 @@ from .budget_policy import ResourceCaps
 from .candidate_budget_outcomes import (
     CandidateBudgetAdmissionContext,
     CandidateBudgetHardRejected,
-    CandidateBudgetOverrideRequired,
 )
 from .candidate_policy_service import (
     CandidatePolicyError,
@@ -725,45 +721,6 @@ class DeterministicPlannedAcquisitionStage:
                 candidate_targets[str(selected_id)]
             )
 
-        if replay is None and planned_selected_candidate_ids:
-            kept = limit_generic_pages(
-                [
-                    is_generic_url_type(
-                        UrlType(policy_rankings_by_candidate[str(item)]["url_type"])
-                    )
-                    for item in planned_selected_candidate_ids
-                ],
-                len(planned_selected_candidate_ids),
-                authority.candidate_budget.max_generic_page_share,
-                protected={
-                    index
-                    for index, item in enumerate(planned_selected_candidate_ids)
-                    if item in exact_source_candidate_ids
-                },
-            )
-            dropped = {
-                str(item)
-                for index, item in enumerate(planned_selected_candidate_ids)
-                if index not in kept
-            }
-            if dropped:
-                logger.info("dropped %d extra generic pages", len(dropped))
-                for cid_str in dropped:
-                    row = policy_rankings_by_candidate[cid_str]
-                    row["decision"] = "rejected"
-                    row["selected_ordinal"] = None
-                    row["decision_reason"] = "extra generic page"
-                    candidate_targets.pop(cid_str, None)
-                planned_selected_candidate_ids = [
-                    planned_selected_candidate_ids[index] for index in kept
-                ]
-                for ordinal, kept_id in enumerate(planned_selected_candidate_ids):
-                    policy_rankings_by_candidate[str(kept_id)]["selected_ordinal"] = (
-                        ordinal
-                    )
-                candidate_ids = [item for item in candidate_ids if item not in dropped]
-                extraction_attempt_count -= len(dropped)
-
         if policy_rankings_by_candidate:
             policy_rankings = list(policy_rankings_by_candidate.values())
             policy_scope = pre_extraction_scope(
@@ -785,9 +742,7 @@ class DeterministicPlannedAcquisitionStage:
                     f"candidate pre-extraction policy failed: {exc}",
                 )
             hard_limits = tuple(
-                sorted(
-                    item.limit_name for item in pre_extraction.result.hard_violations
-                )
+                sorted(item.limit_name for item in pre_extraction.result.violations)
             )
             if hard_limits:
                 raise CandidateBudgetHardRejected(
@@ -798,24 +753,6 @@ class DeterministicPlannedAcquisitionStage:
                         scope=policy_scope,
                         scope_fingerprint=pre_extraction.content_sha256,
                         violated_limits=hard_limits,
-                    )
-                )
-            unresolved_soft_limits = tuple(
-                sorted(
-                    item.limit_name
-                    for item in pre_extraction.result.soft_violations
-                    if item.limit_name not in pre_extraction.overridden_limits
-                )
-            )
-            if unresolved_soft_limits:
-                raise CandidateBudgetOverrideRequired(
-                    CandidateBudgetAdmissionContext(
-                        run_id=run_id,
-                        lifecycle_revision=run_revision,
-                        check_id=pre_extraction.check_id,
-                        scope=policy_scope,
-                        scope_fingerprint=pre_extraction.content_sha256,
-                        violated_limits=unresolved_soft_limits,
                     )
                 )
 

@@ -157,38 +157,6 @@ def _in_window(
     )
 
 
-def publication_in_window(
-    published_at: Any,
-    time_window: Mapping[str, Any] | None,
-    *,
-    now: datetime | None = None,
-) -> bool:
-    """Return whether authoritative publication time lies in the bounded interval."""
-
-    start, end = _window_bounds(time_window)
-    if start is None and end is None:
-        return True
-    publication = normalize_temporal(published_at)
-    return publication is not None and _in_window(publication, time_window, now=now)
-
-
-def freshness_satisfied(
-    *,
-    published_at: Any,
-    updated_at: Any,
-    max_age_days: int,
-    now: datetime | None = None,
-) -> bool:
-    """Require fresh authority to be neither stale nor future-dated."""
-    reference = _reference(now)
-    cutoff = reference - timedelta(days=int(max_age_days))
-    values = (
-        normalize_temporal(published_at),
-        normalize_temporal(updated_at),
-    )
-    return any(value is not None and cutoff <= value <= reference for value in values)
-
-
 def _provenance(passage: Mapping[str, Any]) -> Mapping[str, Any]:
     value = passage.get("temporal_provenance")
     return value if isinstance(value, Mapping) else {}
@@ -376,12 +344,10 @@ def passage_temporally_qualifies(
 
 __all__ = [
     "TemporalQualification",
-    "freshness_satisfied",
     "has_temporal_obligations",
     "normalize_temporal",
     "parse_bound",
     "passage_temporal_qualification",
     "passage_temporally_qualifies",
-    "publication_in_window",
     "resolved_temporal_basis",
 ]

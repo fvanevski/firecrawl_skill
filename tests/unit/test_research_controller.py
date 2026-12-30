@@ -237,41 +237,6 @@ def test_partial_result_is_terminal_but_not_objective_satisfied() -> None:
     assert result["objective_satisfied"] is False
 
 
-@pytest.mark.parametrize(
-    "forbidden_parameter",
-    ["check_id", "violated_limits", "scope_fingerprint"],
-)
-def test_operator_actions_hide_generated_internal_parameters(
-    forbidden_parameter: str,
-) -> None:
-    status = _status("coverage_review", 3)
-    controller: Any = object.__new__(ResearchWorkflowController)
-    controller.run_service = _OperatorRunService()
-    controller.operator_actions = _OperatorActions()
-    action = {
-        "kind": "candidate_budget_override_required",
-        "run_id": str(status.id),
-        "lifecycle_revision": status.lifecycle_revision,
-        "check_id": "00000000-0000-0000-0000-000000000002",
-        "scope": {"phase": "completion_admission"},
-        "scope_fingerprint": "f" * 64,
-        "violated_limits": ["max_chunks"],
-    }
-    result = SimpleNamespace(
-        outcome="operator_action_required",
-        operator_action=action,
-        error=None,
-    )
-
-    directive = controller._response_from_orchestrator(PUBLIC_ID, result).to_dict()
-
-    assert directive["action_kind"] == "candidate_budget_authorization"
-    assert forbidden_parameter not in directive
-    assert forbidden_parameter not in repr(directive)
-    if "action_id" in directive:
-        assert directive["action_id"] == "oa_00000000000000000000000000000001"
-
-
 class _RetainedCorpus:
     def __init__(self) -> None:
         self.calls: list[tuple[str, int]] = []

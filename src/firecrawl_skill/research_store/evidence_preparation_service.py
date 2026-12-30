@@ -50,9 +50,7 @@ from .temporal_coverage import (
     diagnose_temporal_coverage,
 )
 from .temporal_policy import (
-    freshness_satisfied,
     has_temporal_obligations,
-    normalize_temporal,
     passage_temporal_qualification,
 )
 
@@ -954,7 +952,10 @@ class EvidencePreparationService:
                 "source_passage_ids=[] and an empty statement, and say in gap what "
                 "information is missing. Never write a statement saying that the answer "
                 "is unavailable: that is answered=false. A passage that is merely on the "
-                "same topic is not an answer. Classify source authority and freshness. "
+                "same topic is not an answer. The statement must be about exactly what "
+                "the item names. Passages about another version, product, person, place "
+                "or year than the one named do not answer it, however similar: then set "
+                "answered=false. Classify source authority and freshness. "
                 "Do not invent facts, identifiers, sources, or missing coverage."
             ),
             user_prompt=json.dumps(prompt_payload, indent=2, default=str),
@@ -1230,7 +1231,7 @@ class EvidencePreparationService:
             source_requirements=spec.get("required_source_classes", []),
             exact_source_requirements=exact_requirements,
             exact_candidate_groups=exact_groups,
-            freshness_requirements=spec.get("freshness_requirements", []),
+            spec=spec,
             corpus_passages={UUID(str(p["chunk_id"])): p for p in passages},
         )
 
@@ -1347,7 +1348,7 @@ class EvidencePreparationService:
         source_requirements: list[dict[str, Any]],
         exact_source_requirements: list[dict[str, Any]],
         exact_candidate_groups: dict[str, frozenset[UUID]],
-        freshness_requirements: list[dict[str, Any]],
+        spec: dict[str, Any],
         corpus_passages: dict[UUID, dict[str, Any]],
     ) -> tuple[UUID, ...]:
         """Record what the evidence settled and return the questions it did not.
@@ -1558,40 +1559,15 @@ class EvidencePreparationService:
             if item.get("item_type") != "freshness_requirement":
                 continue
             item_id = UUID(str(item["coverage_item_id"]))
-            requirement = next(
-                (
-                    candidate
-                    for candidate in freshness_requirements
-                    if str(candidate.get("requirement_id"))
-                    == str(item.get("subject_id"))
-                ),
-                None,
-            )
-            if requirement is None:
-                raise EvidencePreparationError(
-                    f"freshness coverage item {item_id} has no spec requirement"
-                )
-            max_age = requirement.get("max_age_days")
-            if max_age is None:
-                continue
             qualifying: list[UUID] = []
             has_temporal_signal = False
             for passage_id in supported_passage_ids:
                 temporal = corpus_passages.get(passage_id)
                 if temporal is None:
                     continue
-                publication = normalize_temporal(temporal.get("published_at"))
-                update = normalize_temporal(
-                    temporal.get("updated_at") or temporal.get("last_modified")
-                )
-                has_temporal_signal = (
-                    has_temporal_signal or publication is not None or update is not None
-                )
-                if freshness_satisfied(
-                    published_at=publication,
-                    updated_at=update,
-                    max_age_days=int(max_age),
-                ):
+                judged = passage_temporal_qualification(temporal, spec)
+                has_temporal_signal |= judged.status == "violates"
+                if judged.status == "satisfies":
                     qualifying.append(passage_id)
             freshness_status = (
                 "satisfied"
@@ -1609,7 +1585,7 @@ class EvidencePreparationService:
                 ),
             )
             if not qualifying:
-                unmet(item_id, f"no cited page is shown to be under {max_age} days old")
+                unmet(item_id, "no cited page is shown to have such a date")
                 continue
             snapshots = {
                 passages[passage_id].snapshot_id
@@ -1630,7 +1606,6 @@ class EvidencePreparationService:
                     ],
                     "confidence": 1.0,
                     "remaining_gap": "",
-                    "max_age_days": int(max_age),
                     "temporal_authority": "publication_or_explicit_update",
                 },
                 idempotency_key=(

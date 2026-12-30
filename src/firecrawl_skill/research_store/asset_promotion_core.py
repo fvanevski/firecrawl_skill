@@ -13,10 +13,7 @@ from .asset_promotion_models import (
 )
 from .candidate_budget_outcomes import classify_persisted_completion_admission
 from .candidate_policy_service import (
-    GENERIC_PAGE_SHARE_LIMIT,
-    BudgetDecision,
     CandidatePolicyError,
-    decision_error_message,
 )
 
 DEFAULT_POLICY_VERSION = "completion-membership-v1"
@@ -325,42 +322,6 @@ class _AssetPromotionCoreMixin:
             reason=reason,
         )
 
-    def _drop_extra_generic_pages(
-        self,
-        run_id: UUID,
-        decision: BudgetDecision,
-        *,
-        lifecycle_revision: int,
-        actor_type: str,
-        actor_identifier: str | None,
-        policy_version: str,
-    ) -> BudgetDecision:
-        """Reject extra generic pages and check again, if that is all it takes."""
-        unresolved = {
-            item.limit_name for item in decision.result.soft_violations
-        } - decision.overridden_limits
-        if GENERIC_PAGE_SHARE_LIMIT not in unresolved:
-            return decision
-        extra = self.candidate_policy_service.extra_generic_subjects(
-            run_id, lifecycle_revision, self.candidate_budget
-        )
-        if not extra:
-            return decision
-        for subject_id in extra:
-            self.reject(
-                subject_id,
-                expected_lifecycle_revision=lifecycle_revision,
-                expected_run_id=run_id,
-                actor_type=actor_type,
-                actor_identifier=actor_identifier,
-                policy_version=policy_version,
-                reason_code="generic_page_share_exceeded",
-                reason="Extra generic page dropped to keep the share within its limit",
-            )
-        return self.candidate_policy_service.evaluate_completion_admission(
-            run_id, lifecycle_revision, self.candidate_budget
-        )
-
     def prepare_for_indexing(
         self,
         run_id: UUID,
@@ -369,16 +330,13 @@ class _AssetPromotionCoreMixin:
         actor_type: str = "orchestrator",
         actor_identifier: str | None = "AssetPromotionService",
         policy_version: str = DEFAULT_POLICY_VERSION,
-        completion_admission_preview_id: UUID | None = None,
     ) -> AssetMembershipSeal:
         """Admit retained assets only after an auditable full-set budget check.
 
         Retained assets first become ``evidence_eligible``. The exact proposed
-        evidence set is then checked and persisted. Extra generic pages are
-        dropped unless a person chose the sources. Hard-limit violations fail
-        closed. Soft-limit violations remain blocked until an override tied to
-        that exact check is recorded. Only an accepted check permits promotion
-        to ``completion_critical`` and sealing.
+        evidence set is then checked and persisted. A set over a limit fails.
+        Only an accepted check permits promotion to ``completion_critical`` and
+        sealing.
         """
         self._assert_no_unknown_run_assets(run_id)
         sealed = self.get_active_seal(run_id)
@@ -427,24 +385,6 @@ class _AssetPromotionCoreMixin:
                 lifecycle_revision,
                 self.candidate_budget,
             )
-            if completion_admission_preview_id is not None:
-                decision = (
-                    self.candidate_policy_service.rebind_completion_admission_override(
-                        run_id,
-                        decision.check_id,
-                        completion_admission_preview_id,
-                        lifecycle_revision,
-                    )
-                )
-            else:
-                decision = self._drop_extra_generic_pages(
-                    run_id,
-                    decision,
-                    lifecycle_revision=lifecycle_revision,
-                    actor_type=actor_type,
-                    actor_identifier=actor_identifier,
-                    policy_version=policy_version,
-                )
         except CandidatePolicyError as exc:
             raise AssetPromotionError(str(exc)) from exc
         if not decision.accepted:
@@ -456,7 +396,7 @@ class _AssetPromotionCoreMixin:
             )
             if boundary is not None:
                 raise boundary
-            raise AssetPromotionError(decision_error_message(decision))
+            raise AssetPromotionError(decision.message)
 
         while True:
             evidence = next(

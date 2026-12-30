@@ -111,9 +111,8 @@ projects already persisted PostgreSQL acquisition authority.
 
 Before `seal-acquisition` advances `acquiring -> extracting -> indexing`, it
 persists and revalidates the completion-admission preview against the exact
-retained set while holding the authoritative run lock. Hard-limit violations
-are never overrideable. Any soft override is bound to the exact persisted
-preview and predecessor revision.
+retained set while holding the authoritative run lock. A set of pages over a
+limit is not sealed: reject pages and try again.
 
 `seal-acquisition` then promotes admitted assets through evidence eligibility,
 locks exact PostgreSQL completion membership, and moves the run to

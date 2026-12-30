@@ -46,19 +46,14 @@ After argument parsing, runtime failures that cannot be bound to an existing per
 
 ## Human decisions
 
-Human-only boundaries use durable public operator actions:
+Only a run started with `--curated` waits for a person, who chooses the pages it may use:
 
 ```bash
 <skill-root>/scripts/fresearch action oa_<uuid>
-<skill-root>/scripts/fresearch approve oa_<uuid> --reason "<reason>" --authorized-by "<human>"
-<skill-root>/scripts/fresearch resolve oa_<uuid> --accept-proposed-intent --reason "<reason>" --authorized-by "<human>"
 <skill-root>/scripts/fresearch curate oa_<uuid> --retain <subject-uuid> --reject-rest --reason "<reason>" --authorized-by "<human>"
-<skill-root>/scripts/fresearch fork oa_<uuid> "<revised objective>" --reason "<reason>" --authorized-by "<human>"
 ```
 
-A representable ambiguous smart objective pauses the exact same public run at a durable `semantic_resolution_required` action. Inspect the `oa_` record before resolving it. `resolve --accept-proposed-intent` authorizes only the exact bounded semantic proposal persisted by the controller; callers never submit a raw `ResearchSpec`, internal IDs, model prompts, or generated planner parameters. If the human intends a materially different objective or scope, use `fork` so the change receives a child `fr_` run with explicit lineage. Truly unsupported/unrepresentable semantic intent remains fail-closed rather than becoming an operator override.
-
-A soft budget exception requires the human authorization represented by its `oa_` action; hard budget violations remain non-approvable. Explicit curated mode requires one bounded authoritative selection. A material scope relaxation/change creates a child run with explicit lineage; never silently mutate the parent run's evidence meaning.
+Any other run decides for itself or ends. Before you use a result, read `handoff.limitations` (for example, no page had a date in the period the question sets) and the `ambiguities` and `assumptions` under `handoff.objective_authority`: they say how unclear wording was understood. If that is not what was meant, start a new run with clearer words.
 
 For explicitly constrained research, start through the same controller:
 

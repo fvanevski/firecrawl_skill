@@ -119,8 +119,8 @@ class _Policy:
         return SimpleNamespace(
             check_id=uuid4(),
             content_sha256="f" * 64,
-            overridden_limits=frozenset(),
-            result=SimpleNamespace(hard_violations=(), soft_violations=()),
+            accepted=True,
+            result=SimpleNamespace(violations=()),
         )
 
 

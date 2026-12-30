@@ -36,7 +36,7 @@ from firecrawl_skill.research_store.acquisition.ports import AcquisitionExecutor
 
 from .assessment.coverage import CoverageService
 from .asset_promotion_service import AssetPromotionError, AssetPromotionService
-from .candidate_budget_outcomes import CandidateBudgetAdmissionBoundaryError
+from .candidate_budget_outcomes import CandidateBudgetHardRejected
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
 from .evidence_lock import lock_evidence
@@ -353,8 +353,8 @@ class IndexingStage:
                 actor_type="orchestrator",
                 actor_identifier="IndexingStage",
             )
-        except CandidateBudgetAdmissionBoundaryError:
-            # The resume layer turns this into a question for the operator.
+        except CandidateBudgetHardRejected:
+            # The resume layer ends the run with this reason.
             raise
         except AssetPromotionError as exc:
             return StageResult.failed("indexing", f"evidence lock failed: {exc}")

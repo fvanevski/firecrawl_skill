@@ -15,9 +15,7 @@ from ..outage import ServiceUnavailable, stop_on_outage
 from .assessment.coverage import CoverageService
 from .asset_promotion_models import AssetPromotionError
 from .candidate_budget_outcomes import (
-    CandidateBudgetAdmissionContext,
     CandidateBudgetHardRejected,
-    CandidateBudgetOverrideRequired,
 )
 from .completion_provenance import (
     CompletionProvenanceError,
@@ -32,11 +30,8 @@ from .handoff import build_handoff
 from .invocation_service import InvocationError, InvocationRecord, InvocationService
 from .postgres import one_transaction
 from .operator_action_service import (
-    ACTION_BUDGET,
     ACTION_CURATION,
-    ACTION_SEMANTIC,
     OperatorActionError,
-    OperatorActionRecord,
     OperatorActionService,
 )
 from .orchestrator import OrchestratorConfig, OrchestratorResult
@@ -74,9 +69,7 @@ from .run_service import (
 )
 from .semantic_service import SemanticCallService
 from .smart_objective_intent import (
-    SmartObjectiveAmbiguityError,
     interpret_smart_objective,
-    materialize_resolved_smart_objective_intent,
     materialize_smart_objective_intent,
 )
 from .smart_orchestrator import (
@@ -236,23 +229,7 @@ class ResearchWorkflowController:
                         DISPOSITION_OPERATOR,
                         action_kind=active_action.kind,
                         action_id=active_action.action_id,
-                        diagnostics=[
-                            "a genuine human authorization boundary was reached"
-                        ],
-                    )
-                forked_child = self.operator_actions.semantic_fork_child_for_run(status)
-                if forked_child is not None:
-                    self._terminalize_semantic_fork_planning_invocation(
-                        status, forked_child
-                    )
-                    return self._directive(
-                        status,
-                        DISPOSITION_BLOCKED,
-                        action_kind="follow_forked_child",
-                        diagnostics=[
-                            "material semantic scope moved to child public run "
-                            f"{forked_child}; the parent remains unchanged"
-                        ],
+                        diagnostics=["the run waits for someone to choose its pages"],
                     )
                 bundle = load_planning_bundle(self.run_service, status.id)
                 if bundle is not None:
@@ -266,41 +243,7 @@ class ResearchWorkflowController:
 
                 if status.state in {"created", "planning"}:
                     if bundle is None:
-                        planning = self._initialize_planning(status, policy)
-                        if isinstance(planning, OperatorActionRecord):
-                            if planning.status == "pending":
-                                return self._directive(
-                                    status,
-                                    DISPOSITION_OPERATOR,
-                                    action_kind=ACTION_SEMANTIC,
-                                    action_id=planning.action_id,
-                                    diagnostics=[
-                                        "semantic objective ambiguity requires explicit human resolution"
-                                    ],
-                                )
-                            if planning.status == "resolved":
-                                forked_child = (
-                                    self.operator_actions.semantic_fork_child_for_run(
-                                        status
-                                    )
-                                )
-                                if forked_child is not None:
-                                    self._terminalize_semantic_fork_planning_invocation(
-                                        status, forked_child
-                                    )
-                                    return self._directive(
-                                        status,
-                                        DISPOSITION_BLOCKED,
-                                        action_kind="follow_forked_child",
-                                        diagnostics=[
-                                            "material semantic scope moved to child public run "
-                                            f"{forked_child}; the parent remains unchanged"
-                                        ],
-                                    )
-                            raise ControllerBlockedError(
-                                "semantic planning returned contradictory operator-action authority"
-                            )
-                        bundle = planning
+                        bundle = self._initialize_planning(status, policy)
                         self._tighten_guard_to_budget(guard, bundle)
                     status = self._advance_planning(status)
                     continue
@@ -501,20 +444,8 @@ class ResearchWorkflowController:
                     DISPOSITION_OPERATOR,
                     action_kind=operator_action.kind,
                     action_id=operator_action.action_id,
-                    diagnostics=["a genuine human authorization boundary was reached"],
+                    diagnostics=["the run waits for someone to choose its pages"],
                 )
-            forked_child = self.operator_actions.semantic_fork_child_for_run(status)
-            if forked_child is not None:
-                return self._directive(
-                    status,
-                    DISPOSITION_BLOCKED,
-                    action_kind="follow_forked_child",
-                    diagnostics=[
-                        "material semantic scope moved to child public run "
-                        f"{forked_child}; the parent remains unchanged"
-                    ],
-                )
-
             evaluation = self.retained_review.load_evaluation(status.id)
             if evaluation is not None and evaluation.outcome == "blocked":
                 return self._directive(
@@ -635,36 +566,6 @@ class ResearchWorkflowController:
         """Return one sanitized public operator-action record."""
         return self.operator_actions.describe(action_id).to_public_dict()
 
-    def approve(
-        self,
-        action_id: str,
-        *,
-        reason: str,
-        authorized_by: str,
-    ) -> WorkflowDirective | ResearchResult:
-        action = self.operator_actions.approve(
-            action_id,
-            reason=reason,
-            authorized_by=authorized_by,
-        )
-        return self.continue_run(action.public_run_id)
-
-    def resolve(
-        self,
-        action_id: str,
-        *,
-        accept_proposed_intent: bool,
-        reason: str,
-        authorized_by: str,
-    ) -> WorkflowDirective | ResearchResult:
-        action = self.operator_actions.resolve_semantic(
-            action_id,
-            accept_proposed_intent=accept_proposed_intent,
-            reason=reason,
-            authorized_by=authorized_by,
-        )
-        return self.continue_run(action.public_run_id)
-
     def curate(
         self,
         action_id: str,
@@ -682,25 +583,6 @@ class ResearchWorkflowController:
             authorized_by=authorized_by,
         )
         return self.continue_run(action.public_run_id)
-
-    def fork(
-        self,
-        action_id: str,
-        revised_objective: str,
-        *,
-        reason: str,
-        authorized_by: str,
-    ) -> WorkflowDirective | ResearchResult:
-        action, child_run_id = self.operator_actions.fork(
-            action_id,
-            revised_objective,
-            reason=reason,
-            authorized_by=authorized_by,
-        )
-        if action.kind == ACTION_SEMANTIC:
-            parent = self.run_service.status(run_id=action.run_id)
-            self._terminalize_semantic_fork_planning_invocation(parent, child_run_id)
-        return self.continue_run(child_run_id)
 
     @staticmethod
     def _planning_external_invocation_id(run_id: UUID) -> str:
@@ -766,90 +648,39 @@ class ResearchWorkflowController:
         status: RunStatus,
         policy: ControllerPolicy,
         invocation: InvocationRecord,
-    ) -> PlanningBundle | OperatorActionRecord:
+    ) -> PlanningBundle:
         external_invocation_id = invocation.external_invocation_id
         if not external_invocation_id:
             raise ControllerBlockedError(
                 "authoritative planning invocation has no external identity"
             )
 
-        resolved_action = self.operator_actions.semantic_resolution_for_run(status)
-        if resolved_action is not None:
-            internal = dict(resolved_action.creation_payload.get("internal") or {})
-            intent = internal.get("intent")
-            semantic_provenance = internal.get("semantic_provenance")
-            if not isinstance(intent, Mapping) or not isinstance(
-                semantic_provenance, Mapping
-            ):
-                raise ControllerBlockedError(
-                    "resolved semantic action has malformed persisted authority"
-                )
-            if internal.get("planning_invocation_id") != external_invocation_id:
-                raise ControllerBlockedError(
-                    "resolved semantic action belongs to another planning invocation"
-                )
-            materialized = materialize_resolved_smart_objective_intent(
-                intent,
-                execution_mode=status.execution_mode,
-                evaluated_at=policy.evaluated_at,
+        interpreted = interpret_smart_objective(
+            semantic_service=self.semantic_service,
+            status=status,
+            objective=status.objective,
+            invocation_id=str(invocation.id),
+            evaluated_at=policy.evaluated_at,
+        )
+        if interpreted.error or not interpreted.value:
+            raise ControllerBlockedError(
+                "semantic objective interpretation failed: "
+                f"{bounded_text(interpreted.error or 'empty structured artifact')}"
             )
-            provenance = {
-                **dict(semantic_provenance),
-                "operator_resolution": {
-                    "action_id": resolved_action.action_id,
-                    "decision": dict(resolved_action.resolution_payload or {}).get(
-                        "decision"
-                    ),
-                    "authorized_by": resolved_action.resolution_actor,
-                    "reason": resolved_action.resolution_reason,
-                },
-            }
-        else:
-            interpreted = interpret_smart_objective(
-                semantic_service=self.semantic_service,
-                status=status,
-                objective=status.objective,
-                invocation_id=str(invocation.id),
-                evaluated_at=policy.evaluated_at,
-            )
-            if interpreted.error or not interpreted.value:
-                raise ControllerBlockedError(
-                    "semantic objective interpretation failed: "
-                    f"{bounded_text(interpreted.error or 'empty structured artifact')}"
-                )
-            provenance = {
-                **dict(interpreted.provenance),
-                "semantic_call_id": (
-                    str(interpreted.semantic_call_id)
-                    if interpreted.semantic_call_id is not None
-                    else None
-                ),
-                "artifact_ids": [str(value) for value in interpreted.artifact_ids],
-            }
-            try:
-                materialized = materialize_smart_objective_intent(
-                    interpreted.value,
-                    execution_mode=status.execution_mode,
-                    evaluated_at=policy.evaluated_at,
-                )
-            except SmartObjectiveAmbiguityError:
-                action = self.operator_actions.ensure_semantic_resolution_action(
-                    status,
-                    intent=interpreted.value,
-                    semantic_provenance=provenance,
-                    planning_invocation_id=external_invocation_id,
-                )
-                if action.status == "pending":
-                    return action
-                if action.status == "resolved":
-                    decision = dict(action.resolution_payload or {}).get("decision")
-                    if decision == "accepted_proposed_intent":
-                        return self._persist_planning(status, policy, invocation)
-                    if decision == "forked":
-                        return action
-                raise ControllerBlockedError(
-                    "semantic resolution authority has contradictory persisted semantics"
-                )
+        provenance = {
+            **dict(interpreted.provenance),
+            "semantic_call_id": (
+                str(interpreted.semantic_call_id)
+                if interpreted.semantic_call_id is not None
+                else None
+            ),
+            "artifact_ids": [str(value) for value in interpreted.artifact_ids],
+        }
+        materialized = materialize_smart_objective_intent(
+            interpreted.value,
+            execution_mode=status.execution_mode,
+            evaluated_at=policy.evaluated_at,
+        )
 
         return initialize_planning_bundle(
             self.run_service,
@@ -927,93 +758,11 @@ class ResearchWorkflowController:
                 "failed planning invocation could not be terminalized authoritatively"
             ) from exc
 
-    def _terminalize_semantic_fork_planning_invocation(
-        self,
-        status: RunStatus,
-        child_run_id: str,
-    ) -> InvocationRecord:
-        external_invocation_id = self._planning_external_invocation_id(status.id)
-        try:
-            invocation = self.invocation_service.status(
-                external_invocation_id=external_invocation_id
-            )
-        except (InvocationError, KeyError, TypeError, ValueError) as exc:
-            raise ControllerBlockedError(
-                "semantic-fork planning invocation could not be re-read authoritatively"
-            ) from exc
-        if invocation.run_id != status.id:
-            raise ControllerBlockedError(
-                "semantic-fork planning invocation belongs to another research run"
-            )
-        if invocation.operation != _PLANNING_OPERATION:
-            raise ControllerBlockedError(
-                "semantic-fork planning invocation has a contradictory operation"
-            )
-        if invocation.external_invocation_id != external_invocation_id:
-            raise ControllerBlockedError(
-                "semantic-fork planning invocation has a contradictory external identity"
-            )
-        if invocation.lifecycle_revision != status.lifecycle_revision:
-            raise ControllerBlockedError(
-                "semantic-fork planning invocation belongs to another lifecycle revision"
-            )
-        reason = (
-            "semantic planning superseded by authorized fork to child run "
-            f"{child_run_id}"
-        )
-        expected_output = {
-            "schema_version": _PLANNING_OUTPUT_SCHEMA,
-            "forked_child_run_id": child_run_id,
-        }
-        if invocation.status == "failed":
-            if invocation.output != expected_output or invocation.error != reason:
-                raise ControllerBlockedError(
-                    "failed semantic-fork planning invocation has contradictory fork provenance"
-                )
-            return invocation
-        if invocation.status != "running":
-            raise ControllerBlockedError(
-                "semantic-fork planning invocation became terminal with contradictory "
-                f"status {invocation.status}"
-            )
-        try:
-            return self.invocation_service.complete(
-                status.id,
-                invocation.id,
-                "failed",
-                output=expected_output,
-                error=reason,
-                actor_type="controller",
-            )
-        except (InvocationError, KeyError, TypeError, ValueError) as exc:
-            try:
-                latest = self.invocation_service.status(invocation_id=invocation.id)
-            except (KeyError, TypeError, ValueError) as status_exc:
-                raise ControllerBlockedError(
-                    "semantic-fork planning invocation terminalization could not be verified"
-                ) from status_exc
-            if (
-                latest.run_id == status.id
-                and latest.operation == _PLANNING_OPERATION
-                and latest.external_invocation_id == external_invocation_id
-                and latest.lifecycle_revision == status.lifecycle_revision
-                and latest.status == "failed"
-            ):
-                if latest.output != expected_output or latest.error != reason:
-                    raise ControllerBlockedError(
-                        "failed semantic-fork planning invocation has contradictory fork provenance"
-                    ) from exc
-                return latest
-            raise ControllerBlockedError(
-                "semantic-fork planning invocation could not be terminalized "
-                f"authoritatively: {bounded_text(exc)}"
-            ) from exc
-
     def _initialize_planning(
         self,
         status: RunStatus,
         policy: ControllerPolicy,
-    ) -> PlanningBundle | OperatorActionRecord:
+    ) -> PlanningBundle:
         invocation = self._begin_planning_invocation(status, policy)
         try:
             planning = self._persist_planning(status, policy, invocation)
@@ -1025,8 +774,6 @@ class ResearchWorkflowController:
             raise ControllerBlockedError(
                 f"controller planning failed: {bounded_text(exc)}"
             ) from exc
-        if isinstance(planning, OperatorActionRecord):
-            return planning
         self._complete_planning_invocation(status, invocation, planning)
         return planning
 
@@ -1175,9 +922,7 @@ class ResearchWorkflowController:
 
         if evaluation.outcome == "sufficient":
             if status.state == "coverage_review":
-                boundary = self._prepare_retained_completion_membership(status)
-                if boundary is not None:
-                    return boundary
+                self._prepare_retained_completion_membership(status)
                 return self._transition(
                     status,
                     "synthesizing",
@@ -1207,7 +952,7 @@ class ResearchWorkflowController:
     def _prepare_retained_completion_membership(
         self,
         status: RunStatus,
-    ) -> WorkflowDirective | None:
+    ) -> None:
         try:
             seal = self.retained_completion.prepare_for_indexing(
                 status.id,
@@ -1215,17 +960,6 @@ class ResearchWorkflowController:
                 actor_type="controller",
                 actor_identifier="ResearchWorkflowController",
                 policy_version="research-controller-v1",
-            )
-        except CandidateBudgetOverrideRequired as exc:
-            action = self.operator_actions.ensure_budget_action(status, exc.context)
-            return self._directive(
-                status,
-                DISPOSITION_OPERATOR,
-                action_kind=ACTION_BUDGET,
-                action_id=action.action_id,
-                diagnostics=[
-                    "retained completion membership requires explicit candidate-budget authorization"
-                ],
             )
         except CandidateBudgetHardRejected as exc:
             raise ControllerBlockedError(
@@ -1246,7 +980,6 @@ class ResearchWorkflowController:
             raise ControllerBlockedError(
                 "retained completion membership returned contradictory authority"
             )
-        return None
 
     def _terminalize_retained_only(self, status: RunStatus) -> RunStatus:
         if status.state == "retrieving":
@@ -1358,48 +1091,6 @@ class ResearchWorkflowController:
         if status.state in TERMINAL_STATES:
             return self.result(external_id)
 
-        action = getattr(result, "operator_action", None)
-        if str(result.outcome) == "operator_action_required":
-            if not isinstance(action, Mapping):
-                raise ControllerBlockedError(
-                    "orchestrator returned an untyped operator action"
-                )
-            kind = str(action.get("kind") or "")
-            if kind == "candidate_budget_override_required":
-                try:
-                    context = CandidateBudgetAdmissionContext(
-                        run_id=UUID(str(action["run_id"])),
-                        lifecycle_revision=int(action["lifecycle_revision"]),
-                        check_id=UUID(str(action["check_id"])),
-                        scope=dict(action.get("scope") or {}),
-                        scope_fingerprint=str(action["scope_fingerprint"]),
-                        violated_limits=tuple(
-                            sorted(
-                                str(item)
-                                for item in action.get("violated_limits") or ()
-                            )
-                        ),
-                    )
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise ControllerBlockedError(
-                        "orchestrator candidate-budget action is malformed"
-                    ) from exc
-                durable = self.operator_actions.ensure_budget_action(status, context)
-            elif kind in {"temporal_coverage_gap", "exact_source_coverage_gap"}:
-                durable = self.operator_actions.ensure_coverage_gap_action(
-                    status, action
-                )
-            else:
-                raise ControllerBlockedError(
-                    f"unsupported orchestrator operator action: {kind!r}"
-                )
-            return self._directive(
-                status,
-                DISPOSITION_OPERATOR,
-                action_kind=durable.kind,
-                action_id=durable.action_id,
-                diagnostics=["a genuine human authorization boundary was reached"],
-            )
         if result.error:
             return self._directive(
                 status,

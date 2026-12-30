@@ -18,6 +18,7 @@ from .completion_provenance import (
     json_sha256,
     check_ended_run,
 )
+from .coverage_gap_authority import COVERAGE_GAP_AUTHORITIES, active_coverage_gap
 from .coverage_target_authority import coverage_target_text
 from .research_controller_contract import HANDOFF_SCHEMA_VERSION
 from .run_service import RunStatus
@@ -59,6 +60,11 @@ def build_handoff(
         )
         completion = check_ended_run(uow, status.id)
         chosen, unread = uow.snapshots.unread_pages(status.id)
+        unmet = [
+            contract.limitation
+            for contract in COVERAGE_GAP_AUTHORITIES.values()
+            if active_coverage_gap(uow, status.id, contract.kind)
+        ]
 
     authority: dict[str, Any] = {}
     if record is not None:
@@ -74,14 +80,14 @@ def build_handoff(
 
     evidence = packet or {}
     unresolved = _unresolved_items(spec, ledger)
-    limitations = [str(item) for item in evidence.get("limitations", ())]
+    limitations = [str(item) for item in evidence.get("limitations", ())] + unmet
     if unread and unresolved:
         # What is missing may be on one of these pages.
         limitations.append(
             f"{len(unread)} of the {chosen} pages chosen could not be read: "
             + "; ".join(f"{url} ({_in_short(error)})" for url, error in unread)
         )
-    elif packet is None:
+    elif packet is None and not unmet:
         limitations.append("the run ended before any evidence was checked")
     if status.state == "partial" and status.error:
         limitations.append(status.error)

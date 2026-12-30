@@ -8,7 +8,6 @@ from typing import Any
 from uuid import UUID
 
 from .temporal_policy import (
-    freshness_satisfied,
     has_temporal_obligations,
     passage_temporal_qualification,
 )
@@ -270,9 +269,6 @@ def assert_temporal_evidence_satisfied(
     for requirement in spec.get("freshness_requirements", ()):
         if not isinstance(requirement, Mapping):
             continue
-        max_age = requirement.get("max_age_days")
-        if max_age is None:
-            continue
         requirement_id = str(requirement.get("requirement_id") or "")
         if not requirement_id:
             raise TemporalEvidenceError("freshness requirement has no requirement_id")
@@ -294,27 +290,9 @@ def assert_temporal_evidence_satisfied(
                 f"freshness requirement {requirement_id} references passages not bound "
                 f"by the current EvidencePacket: {sorted(map(str, outside))}"
             )
-        item_rows = {
-            passage_id: temporal_rows[passage_id] for passage_id in item_passages
-        }
-        satisfied = any(
-            freshness_satisfied(
-                published_at=row.get("published_at"),
-                updated_at=row.get("updated_at"),
-                max_age_days=int(max_age),
-                now=now,
-            )
-            for row in item_rows.values()
-        )
-        if not satisfied:
-            raise TemporalEvidenceError(
-                f"freshness requirement {requirement_id} has no qualifying publication "
-                "or explicit update within its max-age bound"
-            )
         obligations.append(
             {
                 "requirement_id": requirement_id,
-                "max_age_days": int(max_age),
                 "passage_ids": sorted(map(str, item_passages)),
             }
         )

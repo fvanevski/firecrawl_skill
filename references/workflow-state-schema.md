@@ -47,16 +47,14 @@ A completed lifecycle whose exact canonical handoff cannot be verified is not re
 
 ## Human-decision boundary
 
-Only genuine human decisions cross the controller boundary:
+Only a run started with `--curated` waits for a person:
 
 ```bash
 scripts/fresearch action 'oa_<uuid>'
-scripts/fresearch approve 'oa_<uuid>' --reason '<reason>' --authorized-by '<human>'
 scripts/fresearch curate 'oa_<uuid>' --retain '<subject-uuid>' --reject-rest --reason '<reason>' --authorized-by '<human>'
-scripts/fresearch fork 'oa_<uuid>' '<revised objective>' --reason '<reason>' --authorized-by '<human>'
 ```
 
-Soft candidate-budget exceptions require explicit durable authorization; hard violations are not approvable. Curated mode requires one bounded authoritative selection. A material scope change creates a child run with explicit lineage rather than mutating the parent run's legal evidence meaning.
+Limits on pages, bytes and passages have no exceptions. To change an objective, start a new run.
 
 ## State machine
 

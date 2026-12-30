@@ -1,13 +1,13 @@
 """Candidate ranking and the coverage it scores against."""
 
 from __future__ import annotations
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import pytest
 from firecrawl_skill.research_domain.models import FreshnessStatus
 from firecrawl_skill.research_store.acquisition.candidate_ranking import (
     CandidateBudget,
-    OverrideJustification,
     RankingPolicy,
     UrlType,
     assess_freshness,
@@ -15,8 +15,6 @@ from firecrawl_skill.research_store.acquisition.candidate_ranking import (
     classify_url,
     compute_ranking_score,
     rank_to_base_score,
-    validate_override_justification,
-    limit_generic_pages,
 )
 from firecrawl_skill.research_store.acquisition.classifier import classify_url_type
 from uuid import uuid4
@@ -170,73 +168,30 @@ def test_normal_article_size_is_not_treated_as_extreme():
     assert score.size_penalty == 0.0
 
 
-def test_budget_hard_limit_fails_closed_and_cannot_be_overridden():
-    budget = CandidateBudget(max_candidates=1)
-    result = check_corpus_budget(
-        ["a", "b"],
-        0,
-        0,
-        0,
-        0,
-        {},
-        budget=budget,
-    )
-    assert not result.accepted
-    assert not result.accepted_with_overrides(["max_candidates"])
-    assert [item.limit_name for item in result.hard_violations] == ["max_candidates"]
+@pytest.mark.parametrize(
+    ("limit", "position"),
+    [
+        ("max_candidates", 0),
+        ("max_bytes", 1),
+        ("max_chunks", 2),
+        ("max_exploratory_extraction_attempts", 3),
+    ],
+)
+def test_a_limit_holds_up_to_its_value_and_not_beyond(limit: str, position: int):
+    budget = replace(CandidateBudget(), **{limit: 5})
+    for used, accepted in ((5, True), (6, False)):
+        amounts = [0, 0, 0, 0]
+        amounts[position] = used
+        result = check_corpus_budget(*amounts, budget=budget)
+        assert result.accepted is accepted
+        assert [item.limit_name for item in result.violations] == (
+            [] if accepted else [limit]
+        )
 
 
-def test_soft_generic_share_is_blocked_until_explicit_override():
-    result = check_corpus_budget(
-        ["hub", "article"],
-        0,
-        0,
-        1,
-        0,
-        {},
-        budget=CandidateBudget(max_generic_page_share=0.25),
-    )
-    assert not result.accepted
-    assert result.requires_override
-    assert not result.accepted_with_overrides([])
-    assert result.accepted_with_overrides(["max_generic_page_share"])
-
-
-def test_single_asset_cannot_silently_dominate_chunks():
-    result = check_corpus_budget(
-        ["asset-a", "asset-b"],
-        1000,
-        100,
-        0,
-        2,
-        {"asset-a": 90, "asset-b": 10},
-        budget=CandidateBudget(max_per_asset_contribution_chunks=50),
-    )
-    assert not result.accepted
-    assert any(
-        item.limit_name == "max_per_asset_contribution_chunks"
-        for item in result.soft_violations
-    )
-
-
-def test_budget_is_deterministic_and_environment_configurable(monkeypatch):
+def test_budget_is_environment_configurable(monkeypatch):
     monkeypatch.setenv("FIRECRAWL_BUDGET_MAX_CANDIDATES", "3")
-    monkeypatch.setenv("FIRECRAWL_BUDGET_MAX_GENERIC_PAGE_SHARE", "0.5")
-    budget = CandidateBudget.from_env()
-    assert budget.max_candidates == 3
-    assert budget.max_generic_page_share == 0.5
-    args = {
-        "candidates": ["a", "b"],
-        "total_bytes": 100,
-        "total_chunks": 2,
-        "generic_page_count": 0,
-        "extraction_attempts": 1,
-        "per_asset_chunk_counts": {"a": 1, "b": 1},
-        "budget": budget,
-    }
-    assert (
-        check_corpus_budget(**args).to_dict() == check_corpus_budget(**args).to_dict()
-    )
+    assert CandidateBudget.from_env().max_candidates == 3
 
 
 def test_ranking_policy_is_environment_configurable(monkeypatch):
@@ -245,26 +200,6 @@ def test_ranking_policy_is_environment_configurable(monkeypatch):
     policy = RankingPolicy.from_env()
     assert policy.reference_page_penalty == 0.45
     assert policy.stale_after_days == 14
-
-
-def test_override_justification_validation_has_one_authoritative_check():
-    justification = OverrideJustification(
-        limit_name="max_generic_page_share",
-        reason="The narrow objective requires this explicitly retained hub.",
-        author="reviewer",
-        created_at=datetime.now(timezone.utc),
-        run_id="fr_test",
-        budget_check_id="00000000-0000-0000-0000-000000000001",
-    )
-    validate_override_justification(
-        justification,
-        allowed_limits=["max_generic_page_share"],
-    )
-    with pytest.raises(ValueError, match="not in allowed limits"):
-        validate_override_justification(
-            justification,
-            allowed_limits=["max_per_asset_contribution_chunks"],
-        )
 
 
 class _Coverage:
@@ -358,32 +293,3 @@ def test_missing_snapshot_or_repository_conservatively_keeps_questions_open() ->
         uuid4(),
         spec,
     ) == (question_id,)
-
-
-@pytest.mark.parametrize(
-    ("generic", "count", "protected", "expected"),
-    [
-        # 3 of 10 is over 25%: the last generic page goes, leaving 2 of 9.
-        ([0, 1, 0, 0, 1, 0, 0, 1, 0, 0], 10, (), (0, 1, 2, 3, 4, 5, 6, 8, 9)),
-        # A dropped page is replaced by the next ordinary result.
-        ([1, 0, 1, 0], 1, (), (1,)),
-        # Exactly at the limit nothing changes.
-        ([1, 0, 0, 0], 4, (), (0, 1, 2, 3)),
-        # A page the objective names stays; another generic page goes instead.
-        ([1, 0, 0, 0, 1], 5, (4,), (1, 2, 3, 4)),
-        # Dropping cannot help, so the selection is left for a person to judge.
-        ([1, 1], 2, (), (0, 1)),
-        ([1, 1, 0], 3, (0, 1), (0, 1, 2)),
-        ([], 5, (), ()),
-        ([1, 0], 0, (), ()),
-    ],
-)
-def test_extra_generic_pages_are_dropped_lowest_ranked_first(
-    generic, count, protected, expected
-):
-    assert (
-        limit_generic_pages(
-            [bool(item) for item in generic], count, 0.25, protected=protected
-        )
-        == expected
-    )

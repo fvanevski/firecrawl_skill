@@ -644,26 +644,6 @@ def test_explicit_research_spec_cannot_silently_disagree_with_topic(
         )
 
 
-def test_persisted_research_spec_cannot_silently_disagree_with_topic() -> None:
-    from firecrawl_skill.research_store.research_controller_cli import build_parser
-
-    action_id = "oa_" + "a" * 32
-    parsed = build_parser().parse_args(
-        [
-            "fork",
-            action_id,
-            "revised authoritative objective",
-            "--reason",
-            "material scope change",
-            "--authorized-by",
-            "human",
-        ]
-    )
-    assert parsed.command == "fork"
-    assert parsed.action_id == action_id
-    assert "run_id" not in vars(parsed)
-
-
 def test_legacy_triage_batch_bound_is_invariant_to_candidate_input_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

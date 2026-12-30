@@ -17,7 +17,6 @@ def lock_evidence(
     actor_type: str,
     actor_identifier: str,
     policy_version: str = AssetPromotionService.DEFAULT_POLICY_VERSION,
-    completion_admission_preview_id: UUID | None = None,
 ) -> AssetMembershipSeal:
     """Lock the run's pages and advance it from ``indexing`` to ``coverage_review``.
 
@@ -32,7 +31,6 @@ def lock_evidence(
         actor_type=actor_type,
         actor_identifier=actor_identifier,
         policy_version=policy_version,
-        completion_admission_preview_id=completion_admission_preview_id,
     )
     run_service.transition(
         run_id,

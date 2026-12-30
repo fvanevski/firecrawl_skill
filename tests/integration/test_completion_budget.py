@@ -7,20 +7,10 @@ import pytest
 from asset_promotion_test_support import TEST_DSN
 from firecrawl_skill.research_store.acquisition.candidate_ranking import (
     CandidateBudget,
-    classify_url,
-    is_generic_url_type,
 )
 from firecrawl_skill.research_store.acquisition.models import ScrapeTransportResult
 from firecrawl_skill.research_store.asset_promotion_service import AssetPromotionService
-from firecrawl_skill.research_store.operator_action_service import (
-    OperatorActionService,
-)
-from firecrawl_skill.research_store.resume_state_repository import (
-    PostgresResumeStateReader,
-)
-from firecrawl_skill.research_store.domain import IngestRequest
 from firecrawl_skill.research_store.composition import (
-    build_service,
     build_fscrape_service,
     build_run_service,
     build_workflow_operation_service,
@@ -31,21 +21,13 @@ from firecrawl_skill.research_store.curated_run_service import (
     CuratedRunService,
 )
 from firecrawl_skill.research_store.fscrape_contract import FScrapeRequest
-from firecrawl_skill.research_store.postgres import connect
 from pathlib import Path
 import asset_promotion_test_support as _promotion_support
 from asset_promotion_test_support import _seed_retained_assets
 from firecrawl_skill.research_store.asset_promotion_models import AssetPromotionError
-from firecrawl_skill.research_store.candidate_policy_service import CandidatePolicyError
 from dataclasses import replace
 from firecrawl_skill.research_store.candidate_budget_outcomes import (
     CandidateBudgetHardRejected,
-    CandidateBudgetOverrideRequired,
-)
-from firecrawl_skill.research_store.smart_result import (
-    SMART_RESUMABLE_EXIT,
-    OperatorActionOrchestratorResult,
-    smart_cli_disposition,
 )
 
 
@@ -122,21 +104,6 @@ def _drive_to_retained(
     return runs, promotions, curated, external_id, run_id, acquiring_revision
 
 
-def _subject_urls(run_id: UUID) -> dict[str, str]:
-    """Map subject id to the URL the budget gate classifies (candidate, else source)."""
-    with connect(_test_dsn()) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            """SELECT subject.id, COALESCE(candidate.canonical_url, source.canonical_url)
-                 FROM run_asset_promotion_subjects subject
-                 JOIN asset_snapshots snapshot ON snapshot.id=subject.snapshot_id
-                 JOIN sources source ON source.id=snapshot.source_id
-                 LEFT JOIN search_candidates candidate ON candidate.id=subject.candidate_id
-                WHERE subject.run_id=%s""",
-            (run_id,),
-        )
-        return {str(row[0]): str(row[1]) for row in cursor.fetchall()}
-
-
 def _completion_checks(promotions, run_id: UUID) -> list[dict[str, Any]]:
     return [
         item
@@ -145,11 +112,10 @@ def _completion_checks(promotions, run_id: UUID) -> list[dict[str, Any]]:
     ]
 
 
-def test_soft_preview_failure_stays_acquiring_until_re_curation(
+def test_chosen_home_and_reference_pages_are_sealed(
     promotion_config: StoreConfig,
 ) -> None:
     urls = (
-        f"https://apnews.com/article/curated-297-{uuid4().hex}",
         "https://example.com/",
         "https://example.com/topics/ai/",
         "https://en.wikipedia.org/wiki/Topic",
@@ -157,31 +123,11 @@ def test_soft_preview_failure_stays_acquiring_until_re_curation(
     runs, promotions, curated, external_id, run_id, _revision = _drive_to_retained(
         promotion_config, CandidateBudget(), urls
     )
-    url_by_subject = _subject_urls(run_id)
-    generic_ids = [
-        subject_id
-        for subject_id, url in url_by_subject.items()
-        if is_generic_url_type(classify_url(url))
-    ]
-    article_ids = [
-        subject_id
-        for subject_id, url in url_by_subject.items()
-        if not is_generic_url_type(classify_url(url))
-    ]
-    assert len(generic_ids) == 3
-    assert len(article_ids) == 1
-
-    with pytest.raises(CuratedRunError, match="override required"):
-        curated.seal_acquisition(external_id)
-    assert runs.status(run_id=run_id).state == "acquiring"
-    assert promotions.get_active_seal(run_id) is None
-
-    for subject_id in generic_ids:
-        curated.reject(external_id, UUID(subject_id), reason="generic page dropped")
 
     seal = curated.seal_acquisition(external_id)
+
     assert seal["state"] == "coverage_review"
-    assert seal["expected_asset_count"] == 1
+    assert seal["expected_asset_count"] == 3
     assert runs.status(run_id=run_id).state == "coverage_review"
     assert promotions.get_active_seal(run_id) is not None
 
@@ -194,15 +140,14 @@ def test_hard_preview_failure_stays_acquiring(promotion_config: StoreConfig) -> 
         promotion_config, CandidateBudget(max_candidates=2), urls
     )
 
-    with pytest.raises(CuratedRunError, match="hard limit rejected"):
+    with pytest.raises(
+        CuratedRunError, match="max_candidates observed=4 exceeds limit=2"
+    ):
         curated.seal_acquisition(external_id)
 
     assert runs.status(run_id=run_id).state == "acquiring"
     assert promotions.get_active_seal(run_id) is None
-    assert _completion_checks(promotions, run_id) == [] or all(
-        not item["accepted_without_override"]
-        for item in _completion_checks(promotions, run_id)
-    )
+    assert all(item["violations"] for item in _completion_checks(promotions, run_id))
 
 
 def test_accepted_preview_is_revalidated_before_first_transition(
@@ -258,73 +203,12 @@ def test_accepted_preview_is_revalidated_before_first_transition(
     )
 
 
-def test_soft_override_rebinds_onto_authoritative_check(
-    promotion_config: StoreConfig,
-) -> None:
-    urls = (f"https://apnews.com/article/override-297-{uuid4().hex}",)
-    budget = CandidateBudget(
-        max_per_asset_contribution_chunks=0, max_generic_page_share=1.0
-    )
-    runs, promotions, curated, external_id, run_id, acquiring_revision = (
-        _drive_to_retained(promotion_config, budget, urls)
-    )
-    policy = promotions.candidate_policy_service
-
-    with pytest.raises(CuratedRunError, match="override required"):
-        curated.seal_acquisition(external_id)
-
-    preview = next(
-        item
-        for item in _completion_checks(promotions, run_id)
-        if int(item["lifecycle_revision"]) == int(acquiring_revision)
-    )
-    policy.record_override(
-        run_id,
-        UUID(str(preview["id"])),
-        "max_per_asset_contribution_chunks",
-        reason="single curated asset expected to contribute many chunks",
-        author="operator-297",
-    )
-
-    seal = curated.seal_acquisition(external_id)
-    assert seal["state"] == "coverage_review"
-
-    indexed_checks = [
-        item
-        for item in _completion_checks(promotions, run_id)
-        if int(item["lifecycle_revision"]) > int(acquiring_revision)
-    ]
-    assert len(indexed_checks) == 1
-    assert "max_per_asset_contribution_chunks" in indexed_checks[0]["overridden_limits"]
-    assert int(indexed_checks[0]["lifecycle_revision"]) == acquiring_revision + 2
-    assert runs.status(run_id=run_id).state == "coverage_review"
-
-
-def test_interrupted_soft_override_recovers_exact_predecessor_preview(
+def test_a_seal_interrupted_between_pages_can_be_repeated(
     promotion_config: StoreConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     urls = (f"https://apnews.com/article/recover-297-{uuid4().hex}",)
-    budget = CandidateBudget(
-        max_per_asset_contribution_chunks=0, max_generic_page_share=1.0
-    )
     runs, promotions, curated, external_id, run_id, acquiring_revision = (
-        _drive_to_retained(promotion_config, budget, urls)
-    )
-    policy = promotions.candidate_policy_service
-
-    with pytest.raises(CuratedRunError, match="override required"):
-        curated.seal_acquisition(external_id)
-    preview = next(
-        item
-        for item in _completion_checks(promotions, run_id)
-        if int(item["lifecycle_revision"]) == acquiring_revision
-    )
-    policy.record_override(
-        run_id,
-        UUID(str(preview["id"])),
-        "max_per_asset_contribution_chunks",
-        reason="curated single-asset recovery test",
-        author="operator-297-recovery",
+        _drive_to_retained(promotion_config, CandidateBudget(), urls)
     )
 
     original_after_step = promotions._after_promotion_step
@@ -354,34 +238,15 @@ def test_interrupted_soft_override_recovers_exact_predecessor_preview(
         if int(item["lifecycle_revision"]) == acquiring_revision + 2
     ]
     assert len(indexed) == 1
-    assert "max_per_asset_contribution_chunks" in indexed[0]["overridden_limits"]
+    assert indexed[0]["violations"] == []
 
 
-def test_interrupted_between_seal_transitions_recovers_soft_override(
+def test_a_seal_interrupted_between_states_can_be_repeated(
     promotion_config: StoreConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     urls = (f"https://apnews.com/article/extracting-recover-297-{uuid4().hex}",)
-    budget = CandidateBudget(
-        max_per_asset_contribution_chunks=0, max_generic_page_share=1.0
-    )
     runs, promotions, curated, external_id, run_id, acquiring_revision = (
-        _drive_to_retained(promotion_config, budget, urls)
-    )
-    policy = promotions.candidate_policy_service
-
-    with pytest.raises(CuratedRunError, match="override required"):
-        curated.seal_acquisition(external_id)
-    preview = next(
-        item
-        for item in _completion_checks(promotions, run_id)
-        if int(item["lifecycle_revision"]) == acquiring_revision
-    )
-    policy.record_override(
-        run_id,
-        UUID(str(preview["id"])),
-        "max_per_asset_contribution_chunks",
-        reason="curated extracting-state recovery test",
-        author="operator-297-extracting-recovery",
+        _drive_to_retained(promotion_config, CandidateBudget(), urls)
     )
 
     workflow = curated.workflow_service
@@ -422,7 +287,7 @@ def test_interrupted_between_seal_transitions_recovers_soft_override(
         if int(item["lifecycle_revision"]) == acquiring_revision + 2
     ]
     assert len(indexed) == 1
-    assert "max_per_asset_contribution_chunks" in indexed[0]["overridden_limits"]
+    assert indexed[0]["violations"] == []
 
 
 def test_reseal_is_idempotent_and_creates_no_extra_admission_rows(
@@ -453,80 +318,6 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
 promotion_config = _promotion_support.promotion_config
-
-
-def test_completion_admission_requires_explicit_soft_override(promotion_config):
-    _corpus, runs, status, _manifest = _seed_retained_assets(promotion_config, count=1)
-    service = AssetPromotionService(runs.uow_factory)
-    service.candidate_budget = CandidateBudget(
-        max_per_asset_contribution_chunks=0,
-        max_generic_page_share=1.0,
-    )
-
-    with pytest.raises(AssetPromotionError, match="override required"):
-        service.prepare_for_indexing(
-            status.id,
-            lifecycle_revision=status.lifecycle_revision,
-            actor_type="integration-test",
-        )
-
-    checks = service.candidate_policy_service.list_checks(status.id)
-    completion = [item for item in checks if item["phase"] == "completion_admission"]
-    assert len(completion) == 1
-    check = completion[0]
-    assert check["overridden_limits"] == []
-    assert any(
-        item["limit_name"] == "max_per_asset_contribution_chunks"
-        for item in check["soft_violations"]
-    )
-
-    service.candidate_policy_service.record_override(
-        status.id,
-        check_id=UUID(check["id"]),
-        limit_name="max_per_asset_contribution_chunks",
-        reason="Explicitly retain this single authoritative asset for the narrow run.",
-        author="integration-test",
-    )
-    seal = service.prepare_for_indexing(
-        status.id,
-        lifecycle_revision=status.lifecycle_revision,
-        actor_type="integration-test",
-    )
-    assert seal.status == "sealed"
-    assert seal.expected_asset_count == 1
-
-
-def test_completion_hard_limit_rejects_and_cannot_be_overridden(promotion_config):
-    _corpus, runs, status, _manifest = _seed_retained_assets(promotion_config, count=1)
-    service = AssetPromotionService(runs.uow_factory)
-    service.candidate_budget = CandidateBudget(
-        max_chunks=0,
-        max_generic_page_share=1.0,
-    )
-
-    with pytest.raises(AssetPromotionError, match="hard limit"):
-        service.prepare_for_indexing(
-            status.id,
-            lifecycle_revision=status.lifecycle_revision,
-            actor_type="integration-test",
-        )
-    check = next(
-        item
-        for item in service.candidate_policy_service.list_checks(status.id)
-        if item["phase"] == "completion_admission"
-    )
-    with pytest.raises(
-        CandidatePolicyError,
-        match="hard candidate-budget violations cannot be overridden",
-    ):
-        service.candidate_policy_service.record_override(
-            status.id,
-            check_id=UUID(check["id"]),
-            limit_name="max_chunks",
-            reason="hard limit must not be bypassed",
-            author="integration-test",
-        )
-    assert service.get_active_seal(status.id) is None
 
 
 def test_direct_completion_promotion_cannot_bypass_missing_budget_check(
@@ -570,61 +361,7 @@ def _completion_check(service: AssetPromotionService, run_id: UUID) -> dict:
     return checks[0]
 
 
-def test_exact_soft_override_resumes_same_run_and_seals_membership(
-    promotion_config: StoreConfig,
-) -> None:
-    _corpus, runs, status, _manifest = _seed_retained_assets(promotion_config)
-    run_id = status.id
-    revision = status.lifecycle_revision
-    budget = replace(CandidateBudget(), max_per_asset_contribution_chunks=0)
-    service = AssetPromotionService(runs.uow_factory, candidate_budget=budget)
-
-    with pytest.raises(CandidateBudgetOverrideRequired) as exc_info:
-        service.prepare_for_indexing(run_id, lifecycle_revision=revision)
-
-    assert runs.status(run_id=run_id).state == "indexing"
-    assert runs.status(run_id=run_id).lifecycle_revision == revision
-    assert service.get_active_seal(run_id) is None
-    check = _completion_check(service, run_id)
-    boundary = exc_info.value
-    assert boundary.context.run_id == run_id
-    assert boundary.context.lifecycle_revision == revision
-    assert boundary.context.check_id == UUID(check["id"])
-    assert boundary.context.scope_fingerprint == check["content_sha256"]
-    assert boundary.context.violated_limits == ("max_per_asset_contribution_chunks",)
-    cli_result = OperatorActionOrchestratorResult(
-        run_id=run_id,
-        final_state="indexing",
-        outcome="operator_action_required",
-        operator_action=boundary.to_dict(),
-    )
-    assert smart_cli_disposition(cli_result).exit_code == SMART_RESUMABLE_EXIT
-
-    override_id = service.candidate_policy_service.record_override(
-        run_id,
-        boundary.context.check_id,
-        "max_per_asset_contribution_chunks",
-        reason="issue 305 exact-scope recovery regression",
-        author="integration-test",
-    )
-    assert isinstance(override_id, UUID)
-
-    seal = service.prepare_for_indexing(run_id, lifecycle_revision=revision)
-
-    assert seal.run_id == run_id
-    assert seal.lifecycle_revision == revision
-    assert seal.status == "sealed"
-    assert seal.expected_asset_count == 1
-    assert seal.expected_chunk_count == len(seal.chunk_ids)
-    assert service.get_active_seal(run_id) == seal
-    assert runs.status(run_id=run_id).state == "indexing"
-    check_after = _completion_check(service, run_id)
-    assert check_after["id"] == check["id"]
-    assert check_after["content_sha256"] == check["content_sha256"]
-    assert check_after["overridden_limits"] == ["max_per_asset_contribution_chunks"]
-
-
-def test_hard_completion_violation_cannot_be_overridden_or_sealed(
+def test_pages_over_a_limit_are_not_sealed(
     promotion_config: StoreConfig,
 ) -> None:
     _corpus, runs, status, _manifest = _seed_retained_assets(promotion_config)
@@ -639,126 +376,8 @@ def test_hard_completion_violation_cannot_be_overridden_or_sealed(
     assert service.get_active_seal(run_id) is None
     check = _completion_check(service, run_id)
     assert exc_info.value.context.check_id == UUID(check["id"])
-    assert [item["limit_name"] for item in check["hard_violations"]] == ["max_chunks"]
-    assert check["soft_violations"] == []
-
-    with pytest.raises(
-        CandidatePolicyError,
-        match="hard candidate-budget violations cannot be overridden",
-    ):
-        service.candidate_policy_service.record_override(
-            run_id,
-            UUID(check["id"]),
-            "max_chunks",
-            reason="must remain forbidden",
-            author="integration-test",
-        )
+    assert [item["limit_name"] for item in check["violations"]] == ["max_chunks"]
 
     assert service.get_active_seal(run_id) is None
     assert runs.status(run_id=run_id).state == "indexing"
     assert runs.status(run_id=run_id).lifecycle_revision == revision
-
-
-def _seed_mixed_run(config: StoreConfig, *, articles: int, hubs: int, metadata=None):
-    runs = build_run_service(config)
-    external_id = f"fr_{uuid4().hex}"
-    status = runs.create(
-        "generic page share at sealing", external_id, metadata=metadata or {}
-    )
-    urls = [
-        *(f"https://promotion.example/article/{uuid4().hex}" for _ in range(articles)),
-        *(f"https://promotion.example/hub/{uuid4().hex}" for _ in range(hubs)),
-    ]
-    manifest = build_service(config).ingest_batch(
-        f"fc_{uuid4().hex}",
-        "scrape",
-        [IngestRequest(url, f"# Page\n\nEvidence {url}.".encode()) for url in urls],
-        research_run_external_id=external_id,
-    )
-    assert manifest["failure_count"] == 0
-    return runs, _promotion_support._advance_to_indexing(runs, status), urls
-
-
-def test_sealing_drops_extra_generic_pages_and_continues(
-    promotion_config: StoreConfig,
-) -> None:
-    runs, status, _urls = _seed_mixed_run(promotion_config, articles=6, hubs=3)
-    promotion = AssetPromotionService(runs.uow_factory)
-
-    seal = promotion.prepare_for_indexing(
-        status.id, lifecycle_revision=status.lifecycle_revision
-    )
-
-    assert seal.expected_asset_count == 8
-    rejected = [
-        item
-        for item in promotion.list_assets(status.id)
-        if item["current_stage"] == "rejected"
-    ]
-    assert [item["reason_code"] for item in rejected] == ["generic_page_share_exceeded"]
-    assert "/hub/" in _subject_urls(status.id)[str(rejected[0]["id"])]
-    evidence = PostgresResumeStateReader(runs.uow_factory).assets(status.id)
-    assert str(rejected[0]["snapshot_id"]) not in {
-        str(item.snapshot_id) for item in evidence
-    }
-
-
-@pytest.mark.parametrize("case", ["curated", "only_generic", "named_by_objective"])
-def test_sealing_asks_with_the_numbers_when_dropping_is_not_its_call(
-    promotion_config: StoreConfig, case: str
-) -> None:
-    articles, hubs = {
-        "curated": (1, 1),
-        "only_generic": (0, 2),
-        "named_by_objective": (1, 1),
-    }[case]
-    runs, status, urls = _seed_mixed_run(
-        promotion_config,
-        articles=articles,
-        hubs=hubs,
-        metadata={"run_mode": "curated"} if case == "curated" else None,
-    )
-    if case == "named_by_objective":
-        with runs.uow_factory() as uow:
-            uow.runs.record_research_spec(
-                status.id,
-                spec_revision=1,
-                schema_name="research_spec",
-                schema_version=1,
-                payload={
-                    "exact_source_requirements": [
-                        {"requirement_id": str(uuid4()), "canonical_url": urls[-1]}
-                    ]
-                },
-                idempotency_key=f"spec:{status.id}",
-            )
-            uow.commit()
-    promotion = AssetPromotionService(runs.uow_factory)
-
-    with pytest.raises(CandidateBudgetOverrideRequired) as stopped:
-        promotion.prepare_for_indexing(
-            status.id, lifecycle_revision=status.lifecycle_revision
-        )
-
-    assert all(
-        item["current_stage"] == "evidence_eligible"
-        for item in promotion.list_assets(status.id)
-    )
-    action = OperatorActionService(
-        runs.uow_factory,
-        candidate_policy=promotion.candidate_policy_service,
-        promotion_service=promotion,
-    ).ensure_budget_action(status, stopped.value.context)
-    public = action.to_public_dict()["public_payload"]
-    share = hubs / (articles + hubs)
-    assert public["exceeded_limits"] == [
-        {
-            "limit": "max_generic_page_share",
-            "observed": share,
-            "allowed": 0.25,
-            "generic_pages": hubs,
-            "pages": articles + hubs,
-        }
-    ]
-    assert f"{hubs} of 2 pages ({share:.0%}) are generic" in public["reason"]
-    assert "the limit is 25%" in public["reason"]

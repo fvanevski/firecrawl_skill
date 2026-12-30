@@ -16,7 +16,6 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from firecrawl_skill.research_store.acquisition.candidate_ranking import CandidateBudget
-from firecrawl_skill.research_store.candidate_policy_service import CandidatePolicyError
 from firecrawl_skill.research_store.composition import build_policy_fsearch_service
 from firecrawl_skill.research_store.config import StoreConfig
 from firecrawl_skill.research_store.domain import SearchAdapterResult, utcnow
@@ -120,7 +119,6 @@ def test_fsearch_persists_selected_and_rejected_ranking_provenance(
         policy_store,
         search_adapter_factory=lambda: adapter,
     )
-    service.candidate_budget = CandidateBudget(max_generic_page_share=1.0)
 
     result = service.execute(
         FSearchRequest(
@@ -153,7 +151,7 @@ def test_fsearch_persists_selected_and_rejected_ranking_provenance(
 
 
 def test_pre_extraction_hard_budget_blocks_before_direct_scrape(policy_store):
-    _runs, status, external_id = _prepared_run(policy_store)
+    _runs, _status, external_id = _prepared_run(policy_store)
     adapter = _StaticSearchAdapter(
         [
             {"url": "https://example.org/a", "title": "A"},
@@ -166,7 +164,6 @@ def test_pre_extraction_hard_budget_blocks_before_direct_scrape(policy_store):
     )
     service.candidate_budget = CandidateBudget(
         max_candidates=1,
-        max_generic_page_share=1.0,
     )
     direct_constructed = False
 
@@ -189,142 +186,12 @@ def test_pre_extraction_hard_budget_blocks_before_direct_scrape(policy_store):
     assert caught.value.reason_code == "candidate_budget_hard_limit"
     assert direct_constructed is False
     assert caught.value.budget_decision is not None
-    check_id = caught.value.budget_decision.check_id
-    with pytest.raises(
-        CandidatePolicyError,
-        match="hard candidate-budget violations cannot be overridden",
-    ):
-        service.policy_service.record_override(
-            status.id,
-            check_id,
-            "max_candidates",
-            reason="attempted bypass",
-            author="integration-test",
-        )
+    assert not caught.value.budget_decision.accepted
 
 
-def test_soft_override_is_exact_auditable_and_reusable_on_identical_retry(policy_store):
+def test_the_best_ranked_results_are_read_overview_pages_included(policy_store):
     _runs, status, external_id = _prepared_run(policy_store)
-    items = [
-        {"url": f"https://apnews.com/hub/topic-{index}", "title": f"Hub {index}"}
-        for index in range(4)
-    ]
-    adapter = _StaticSearchAdapter(items)
-    service = build_policy_fsearch_service(
-        policy_store,
-        search_adapter_factory=lambda: adapter,
-    )
-
-    request = {
-        "query": "generic hub audit",
-        "research_run_id": external_id,
-        "scrape_limit": 0,
-        "idempotency_key": "issue-215-soft-budget",
-    }
-    with pytest.raises(PolicyFSearchError) as first:
-        service.execute(
-            FSearchRequest(
-                **request,
-                external_invocation_id=f"fc_{uuid4().hex}",
-            )
-        )
-    decision = first.value.budget_decision
-    assert decision is not None
-    assert decision.reason_code == "candidate_budget_override_required"
-    assert not decision.accepted
-
-    override_id = service.policy_service.record_override(
-        status.id,
-        decision.check_id,
-        "max_generic_page_share",
-        reason="The operator explicitly accepts these hubs for this exact retained scope.",
-        author="integration-test",
-    )
-    assert override_id
-
-    replay = service.execute(
-        FSearchRequest(
-            **request,
-            external_invocation_id=f"fc_{uuid4().hex}",
-        )
-    )
-    assert replay.status == "complete"
-    assert replay.search_replayed is True
-    assert adapter.calls == 1
-
-    checks = service.policy_service.list_checks(status.id)
-    pre = [item for item in checks if item["phase"] == "pre_extraction"]
-    assert len(pre) == 1
-    assert pre[0]["overridden_limits"] == ["max_generic_page_share"]
-    with connect(TEST_DSN) as connection, connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT count(*) FROM budget_override_justifications WHERE run_id=%s",
-            (status.id,),
-        )
-        row = cursor.fetchone()
-        assert row is not None
-        assert row[0] == 1
-        cursor.execute(
-            "SELECT count(*) FROM candidate_rankings WHERE run_id=%s",
-            (status.id,),
-        )
-        row0 = cursor.fetchone()
-        assert row0 is not None
-        assert row0[0] == 8
-
-
-def test_changed_candidate_scope_does_not_reuse_prior_override(policy_store):
-    _runs, status, external_id = _prepared_run(policy_store)
-    adapter = _StaticSearchAdapter(
-        [
-            {"url": "https://apnews.com/hub/one"},
-            {"url": "https://apnews.com/hub/two"},
-        ]
-    )
-    service = build_policy_fsearch_service(
-        policy_store,
-        search_adapter_factory=lambda: adapter,
-    )
-    with pytest.raises(PolicyFSearchError) as first:
-        service.execute(
-            FSearchRequest(
-                "scope one",
-                external_id,
-                scrape_limit=0,
-                idempotency_key="scope-one",
-                external_invocation_id=f"fc_{uuid4().hex}",
-            )
-        )
-    decision = first.value.budget_decision
-    assert decision is not None
-    service.policy_service.record_override(
-        status.id,
-        decision.check_id,
-        "max_generic_page_share",
-        reason="scope one only",
-        author="integration-test",
-    )
-
-    adapter.items.append({"url": "https://apnews.com/hub/three"})
-    with pytest.raises(PolicyFSearchError) as changed:
-        service.execute(
-            FSearchRequest(
-                "scope two",
-                external_id,
-                scrape_limit=0,
-                idempotency_key="scope-two",
-                external_invocation_id=f"fc_{uuid4().hex}",
-            )
-        )
-    changed_decision = changed.value.budget_decision
-    assert changed_decision is not None
-    assert changed_decision.check_id != decision.check_id
-    assert not changed_decision.accepted
-
-
-def test_extra_generic_results_are_replaced_by_the_next_ordinary_page(policy_store):
-    _runs, status, external_id = _prepared_run(policy_store)
-    # With no hub penalty the hub ranks third, so rank alone would fetch it.
+    # With no hub penalty the hub ranks third, so rank alone decides that it is read.
     adapter = _StaticSearchAdapter(
         [
             {"url": "https://example.org/2026/first-story", "title": "First"},
@@ -366,9 +233,7 @@ def test_extra_generic_results_are_replaced_by_the_next_ordinary_page(policy_sto
         )
         rows = {row[0]: row[1:] for row in cursor.fetchall()}
     assert [rows[item][0] for item in fetched] == [
-        f"https://example.org/2026/{name}-story"
-        for name in ("first", "second", "third")
+        "https://example.org/2026/first-story",
+        "https://example.org/2026/second-story",
+        "https://apnews.com/hub/one",
     ]
-    (hub,) = [row for row in rows.values() if "/hub/" in row[0]]
-    assert hub[1] == "rejected"
-    assert "rejected as an extra generic page" in hub[2]

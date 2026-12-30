@@ -12,7 +12,7 @@ from uuid import UUID
 from firecrawl_skill.research_domain.registry import serialize_model
 
 from .asset_promotion_service import AssetMembershipSeal, AssetPromotionService
-from .candidate_policy_service import CandidatePolicyError, decision_error_message
+from .candidate_policy_service import CandidatePolicyError
 from .curated_evidence_service import CuratedEvidenceError, CuratedEvidenceNotNow
 from .evidence_lock import lock_evidence
 from .fallback_temporal_spec import (
@@ -274,7 +274,6 @@ class CuratedRunService:
                 f"'fscrape <url> --research-run-id {external_run_id}' or retain one "
                 f"that 'frun assets {external_run_id}' lists"
             )
-        preview_check_id: UUID | None = None
         if status.state == "acquiring":
             preview = self.promotion_service.candidate_policy_service.evaluate_completion_admission_preview(
                 status.id,
@@ -282,28 +281,17 @@ class CuratedRunService:
                 self.promotion_service.candidate_budget,
             )
             if not preview.accepted:
-                raise CuratedRunError(decision_error_message(preview))
-            preview_check_id = preview.check_id
+                raise CuratedRunError(preview.message)
             status = self._commit_preview_guarded_extracting(
                 external_run_id,
                 status,
-                preview_check_id,
+                preview.check_id,
             )
 
         status = self.workflow_service.seal_acquisition(
             external_run_id,
             idempotency_key=f"curated:seal-acquisition:{external_run_id}",
         )
-        if preview_check_id is None and status.state == "indexing":
-            try:
-                preview_check_id = self.promotion_service.candidate_policy_service.find_matching_completion_admission_preview(
-                    status.id,
-                    status.lifecycle_revision,
-                    self.promotion_service.candidate_budget,
-                )
-            except CandidatePolicyError as exc:
-                raise CuratedRunError(str(exc)) from exc
-
         seal = lock_evidence(
             self.run_service,
             self.promotion_service,
@@ -312,7 +300,6 @@ class CuratedRunService:
             actor_type="operator",
             actor_identifier="frun",
             policy_version="curated-run-v1",
-            completion_admission_preview_id=preview_check_id,
         )
         return self._seal_result(self.run_service.status(run_id=status.id), seal)
 

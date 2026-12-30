@@ -171,19 +171,10 @@ def temporal_gap_payload(
     }
 
 
-def should_classify_temporal_gap(
-    passages: Sequence[Mapping[str, Any]], spec: Mapping[str, Any]
-) -> bool:
-    """Cheap predicate used only by bounded diagnostic/inspection helpers."""
-
-    return bool(passages) and has_temporal_obligations(spec)
-
-
 __all__ = [
     "TemporalCoverageDiagnostics",
     "TemporalCoverageUnsatisfied",
     "diagnose_temporal_coverage",
-    "should_classify_temporal_gap",
     "temporal_basis",
     "temporal_gap_payload",
 ]

@@ -37,6 +37,9 @@ def test_a_requirement_without_evidence_is_recorded_as_unmet(
         "exact_source_requirement": "exact_source_requirements",
         "freshness_requirement": "freshness_requirements",
     }
+    requirements: dict[str, Any] = {
+        name: wanted if kind == item_type else [] for kind, name in kinds.items()
+    }
     unresolved = service._apply_coverage(
         run_id=uuid4(),
         coverage_revision=1,
@@ -55,7 +58,8 @@ def test_a_requirement_without_evidence_is_recorded_as_unmet(
         ],
         exact_candidate_groups={requirement_id: frozenset()},
         corpus_passages={},
-        **{name: wanted if kind == item_type else [] for kind, name in kinds.items()},
+        spec={"freshness_requirements": requirements.pop("freshness_requirements")},
+        **requirements,
     )
     assert recorded == [(item_id, "acquired", [])]
     assert unresolved == ()

@@ -210,25 +210,6 @@ SUBJECT_ID = "00000000-0000-0000-0000-000000000001"
 def test_fresearch_operator_surface_accepts_only_high_level_human_inputs() -> None:
     parser = build_parser()
 
-    approve = vars(
-        parser.parse_args(
-            [
-                "approve",
-                ACTION_ID,
-                "--reason",
-                "human approval",
-                "--authorized-by",
-                "operator@example.test",
-            ]
-        )
-    )
-    assert approve == {
-        "command": "approve",
-        "action_id": ACTION_ID,
-        "reason": "human approval",
-        "authorized_by": "operator@example.test",
-    }
-
     curate = vars(
         parser.parse_args(
             [
@@ -253,49 +234,6 @@ def test_fresearch_operator_surface_accepts_only_high_level_human_inputs() -> No
         "authorized_by": "operator@example.test",
     }
 
-    resolve = vars(
-        parser.parse_args(
-            [
-                "resolve",
-                ACTION_ID,
-                "--accept-proposed-intent",
-                "--reason",
-                "human accepts the exact proposed interpretation",
-                "--authorized-by",
-                "operator@example.test",
-            ]
-        )
-    )
-    assert resolve == {
-        "command": "resolve",
-        "action_id": ACTION_ID,
-        "accept_proposed_intent": True,
-        "reason": "human accepts the exact proposed interpretation",
-        "authorized_by": "operator@example.test",
-    }
-
-    fork = vars(
-        parser.parse_args(
-            [
-                "fork",
-                ACTION_ID,
-                "revised",
-                "objective",
-                "--reason",
-                "human scope change",
-                "--authorized-by",
-                "operator@example.test",
-            ]
-        )
-    )
-    assert fork == {
-        "command": "fork",
-        "action_id": ACTION_ID,
-        "revised_objective": ["revised", "objective"],
-        "reason": "human scope change",
-        "authorized_by": "operator@example.test",
-    }
-
     forbidden_generated_parameters = (
         "--check-id",
         "--limit-name",
@@ -307,8 +245,11 @@ def test_fresearch_operator_surface_accepts_only_high_level_human_inputs() -> No
         with pytest.raises(SystemExit):
             parser.parse_args(
                 [
-                    "approve",
+                    "curate",
                     ACTION_ID,
+                    "--retain",
+                    SUBJECT_ID,
+                    "--reject-rest",
                     "--reason",
                     "approval",
                     "--authorized-by",
@@ -406,28 +347,7 @@ def test_fresearch_public_surface_is_high_level_and_version_appropriate() -> Non
         assert parser.parse_args([command, run_id]).command == command
     assert parser.parse_args(["run", "research", "objective"]).command == "run"
 
-    if (SCHEMA_ROOT / "research-result-v4.json").is_file():
-        assert parser.parse_args(["action", action_id]).command == "action"
-        assert (
-            parser.parse_args(
-                ["approve", action_id, "--reason", "ok", "--authorized-by", "human"]
-            ).command
-            == "approve"
-        )
-        assert (
-            parser.parse_args(
-                [
-                    "fork",
-                    action_id,
-                    "revised objective",
-                    "--reason",
-                    "scope changed",
-                    "--authorized-by",
-                    "human",
-                ]
-            ).command
-            == "fork"
-        )
+    assert parser.parse_args(["action", action_id]).command == "action"
 
     parsed = parser.parse_args(["continue", run_id])
     assert vars(parsed) == {"command": "continue", "run_id": run_id}

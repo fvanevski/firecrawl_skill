@@ -107,18 +107,20 @@ When the directive is `operator_action_required`, inspect the returned public ac
 scripts/fresearch action oa_<uuid>
 ```
 
-Resolve only the human decision represented by that action. Examples:
+Only a run started with `--curated` asks for one: a person chooses the pages it may use.
 
 ```bash
-scripts/fresearch approve oa_<uuid> --reason "approved bounded soft exception" --authorized-by "operator"
-scripts/fresearch resolve oa_<uuid> --accept-proposed-intent --reason "accept the exact proposed semantic interpretation" --authorized-by "operator"
 scripts/fresearch curate oa_<uuid> --retain <subject-uuid> --reject-rest --reason "curated evidence" --authorized-by "operator"
-scripts/fresearch fork oa_<uuid> "Revised research objective" --reason "material scope change" --authorized-by "operator"
 ```
 
-A `semantic_resolution_required` action is emitted only when the semantic artifact is otherwise representable but still marks ambiguity. Its public payload describes the exact proposed interpretation and bounded ambiguity diagnostics. `resolve --accept-proposed-intent` is a human authorization of that exact persisted proposal; controller code deterministically materializes the resulting ResearchSpec and resumes the same `fr_` run. There is no raw ResearchSpec submission path. Unsupported/unrepresentable intent remains fail-closed. If the human wants a materially different objective or scope, use `fork` so the existing durable child-run lineage boundary applies.
+Then continue the run. Nothing else waits for a person:
 
-Then continue the public run returned by the controller. Hard budget violations are not approvable. Material scope change creates a child run; there is no canonical in-place mutation of the parent ResearchSpec meaning.
+- **Unclear wording.** The model takes the most likely meaning. What it assumed is listed under `objective_authority` in the handoff.
+- **Dates.** The model copies the period from the question and the program works out the dates from today's date. Dates in a question are one of: published in a period, published or updated in a period, an event in a period, or the state on a day. Only the first two limit which pages count. A question cannot ask for a publication period and a separate update period at once; use two questions.
+- **No page with a date in the period, or a named page that cannot be used.** The run ends `partial` after its last round, and the handoff's `limitations` give the reason.
+- **Limits on pages, bytes and passages.** Going over one fails; there is no exception to approve.
+
+To change an objective, start a new run. A question that an older version left waiting is closed as `superseded` by the next `continue`, and the run goes on.
 
 ## Continuing after an interruption
 

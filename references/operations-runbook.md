@@ -351,7 +351,7 @@ python3 scripts/drain_index_jobs.py --batch-size 64
 scripts/research-db run-status 'fr_<uuid>'
 ```
 
-A run that has ended cannot be put back to work; start a new one. Material objective/scope change uses the durable `fresearch fork oa_<uuid> ...` child-run boundary.
+A run that has ended cannot be put back to work; start a new one. The same goes for a changed objective.
 
 Cancel explicitly:
 

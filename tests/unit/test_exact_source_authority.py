@@ -167,23 +167,16 @@ def _candidate_record(
 def _temporal_none() -> dict[str, Any]:
     return {
         "kind": "none",
-        "relative_quantity": None,
-        "relative_unit": None,
-        "freshness_basis": None,
-        "temporal_basis": "none",
-        "publication_start": None,
-        "publication_end": None,
-        "event_start": None,
-        "event_end": None,
-        "as_of": None,
-        "uncertainty": "none",
-        "rationale": "no temporal restriction",
+        "start": None,
+        "end": None,
+        "last_quantity": None,
+        "last_unit": None,
     }
 
 
 def _intent(*, exact_url: str | None) -> dict[str, Any]:
     return {
-        "schema_version": "smart-objective-intent-v2",
+        "schema_version": "smart-objective-intent-v3",
         "objective": "Use the required canonical page as evidentiary authority",
         "research_questions": ["What does the required page establish?"],
         "entities": [],
@@ -264,23 +257,19 @@ def test_explicit_research_spec_rejects_more_than_sixteen_exact_sources() -> Non
         replace(materialized.spec, exact_source_requirements=requirements)
 
 
-def test_objective_interpreter_projects_oneof_out_of_provider_schema(
+def test_dates_that_contradict_each_other_are_refused_and_exact_pages_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     objective = "Use exactly https://example.com/canonical as evidentiary authority"
-    captured: dict[str, Any] = {}
 
     def fake_call_authorized_structured(**kwargs: Any):
-        captured["schema"] = kwargs["schema"]
         invalid = _intent(exact_url="https://example.com/canonical")
         invalid["objective"] = objective
         invalid["temporal"] = {
             **invalid["temporal"],
-            "kind": "relative_freshness",
-            "relative_quantity": 7,
-            "relative_unit": "day",
-            "freshness_basis": "publication_or_update",
-            "temporal_basis": "none",
+            "kind": "published",
+            "start": "2026-09-01",
+            "end": "2026-08-01",
         }
         with pytest.raises(SmartObjectiveIntentError):
             kwargs["post_validate"](invalid)
@@ -310,8 +299,6 @@ def test_objective_interpreter_projects_oneof_out_of_provider_schema(
         evaluated_at=datetime(2026, 9, 13, tzinfo=timezone.utc),
     )
 
-    temporal_schema = captured["schema"]["properties"]["temporal"]
-    assert "oneOf" not in temporal_schema
     assert result.error is None
     assert result.value["exact_source_requirements"] == [
         {"canonical_url": "https://example.com/canonical"}

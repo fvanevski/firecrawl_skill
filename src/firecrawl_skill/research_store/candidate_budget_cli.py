@@ -1,4 +1,4 @@
-"""Operator CLI implementation for candidate-budget checks and soft overrides.
+"""Operator CLI implementation for candidate-budget checks.
 
 Operator execution is routed through ``scripts/candidate-budget`` so
 ``scripts/research-env`` establishes exact-checkout runtime provenance before
@@ -34,15 +34,6 @@ def build_parser() -> argparse.ArgumentParser:
     checks = sub.add_parser("checks", help="list persisted budget checks")
     checks.add_argument("research_run_id")
 
-    override = sub.add_parser(
-        "override", help="record an explicit justification for one soft violation"
-    )
-    override.add_argument("research_run_id")
-    override.add_argument("budget_check_id")
-    override.add_argument("limit_name")
-    override.add_argument("--reason", required=True)
-    override.add_argument("--author", required=True)
-
     config = sub.add_parser("config", help="show effective candidate budget")
     config.add_argument("--json", action="store_true", dest="json_output")
     return parser
@@ -61,27 +52,6 @@ def main(argv: list[str] | None = None) -> int:
     run_id = _run_id(run_service, args.research_run_id)
     if args.command == "checks":
         print(json.dumps(policy.list_checks(run_id), default=str, sort_keys=True))
-        return 0
-    if args.command == "override":
-        override_id = policy.record_override(
-            run_id,
-            UUID(args.budget_check_id),
-            args.limit_name,
-            reason=args.reason,
-            author=args.author,
-        )
-        print(
-            json.dumps(
-                {
-                    "schema_version": "candidate-budget-override-v1",
-                    "run_id": str(run_id),
-                    "budget_check_id": args.budget_check_id,
-                    "override_id": str(override_id),
-                    "limit_name": args.limit_name,
-                },
-                sort_keys=True,
-            )
-        )
         return 0
     raise AssertionError(args.command)
 
