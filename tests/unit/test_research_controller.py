@@ -379,9 +379,9 @@ def test_retained_selection_allocates_global_cap_across_all_queries() -> None:
 
     selection = service._select(_status("retrieving"), bundle)
 
-    assert corpus.calls == [
-        ("first retained facet", 1),
-        ("second retained facet", 1),
+    assert [query for query, _limit in corpus.calls] == [
+        "first retained facet",
+        "second retained facet",
     ]
     assert len(selection) == 2
     assert [item["query_index"] for item in selection] == ["0", "1"]

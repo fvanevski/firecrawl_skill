@@ -725,7 +725,7 @@ class _Corpus:
 def _service(passages):
     return EvidencePreparationService(
         corpus_service=cast(CorpusService, _Corpus(passages)),
-        evidence_service=object(),
+        evidence_service=SimpleNamespace(export_packet=lambda *_args: None),
         coverage_service=cast(CoverageService, object()),
         semantic_service=cast(SemanticCallService, object()),
         config=SimpleNamespace(),

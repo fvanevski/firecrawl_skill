@@ -16,6 +16,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -84,7 +85,9 @@ class World:
         self.unreadable: set[str] = set()
         self.verdict = ("supported", "supports")
         self.extra_citations: list[str] = []
+        self.extra_citations: list[str] = []
         self.unchecked_citations = 0
+        self.temporal: dict[str, Any] = {}
         self._lock = threading.Lock()
         self._stop_at: tuple[str, int] | None = None
         self._reached = threading.Event()
@@ -215,6 +218,7 @@ class World:
                 "temporal_basis": "none",
                 "uncertainty": "none",
                 "rationale": "no dates",
+                **self.temporal,
             },
             "assumptions": [],
             "ambiguities": [],
@@ -1884,3 +1888,132 @@ def test_a_run_goes_on_when_one_cited_passage_was_not_checked(lab: Any) -> None:
     assert paused["exit"] == 75
     assert "the model gave" in json.dumps(paused["diagnostics"])
     _assert_completed(run.run("continue", paused["run_id"]), run.world, ANSWER)
+
+
+def _plan_dates(run: Lab) -> tuple[Any, ...]:
+    return run.sql(
+        "SELECT payload->>'temporal_basis', payload->'time_window'->>'start', "
+        "payload->'time_window'->>'end' FROM research_specs"
+    )[0]
+
+
+def _today(days_ago: int = 0) -> Any:
+    return datetime.now(UTC).date() - timedelta(days=days_ago)
+
+
+CURRENT = {"kind": "current_as_of", "temporal_basis": "current_as_of"}
+EVENT = {"kind": "event_window", "temporal_basis": "event_within"}
+LAST_90_DAYS = {
+    "kind": "relative_freshness",
+    "temporal_basis": "publication_or_update_within",
+    "freshness_basis": "publication_or_update",
+    "relative_quantity": 90,
+    "relative_unit": "day",
+}
+
+
+@pytest.mark.parametrize("invented", ["2025-07-09", None])
+def test_a_question_about_now_uses_the_date_of_the_run(lab: Any, invented: Any) -> None:
+    question = "Who is the current keeper of Zeddb?"
+    answer = "The keeper of Zeddb is Ada."
+    run = lab(World({question: answer}, [_pages("docs", answer)]))
+    run.world.temporal = {**CURRENT, "as_of": invented}
+    before = str(_today())
+    _assert_completed(run.run("run", question), run.world, answer)
+    basis, start, end = _plan_dates(run)
+    assert basis == "current_as_of"
+    assert start == end
+    assert before <= start <= str(_today())
+    (sent,) = [p for _, p in run.world.prompts if '"coverage_items"' in p]
+    assert before <= _json_after(sent)["today"] <= str(_today())
+
+
+def test_a_date_named_in_the_question_is_kept(lab: Any) -> None:
+    question = "Who was the keeper of Zeddb as of 1 March 2021?"
+    answer = "Ada kept Zeddb from 2019 to 2023."
+    run = lab(World({question: answer}, [_pages("docs", answer)]))
+    run.world.temporal = {**CURRENT, "as_of": "2021-03-01"}
+    _assert_completed(run.run("run", question), run.world, answer)
+    assert _plan_dates(run) == ("current_as_of", "2021-03-01", "2021-03-01")
+
+
+def test_a_question_about_an_event_can_be_answered_by_any_page(lab: Any) -> None:
+    question = "Who won the 2022 Zeddb cup?"
+    answer = "Ada won the 2022 Zeddb cup."
+    run = lab(World({question: answer}, [_pages("docs", answer)]))
+    run.world.temporal = {
+        **EVENT,
+        "event_start": "2022-01-01",
+        "event_end": "2022-12-31",
+    }
+    _assert_completed(run.run("run", question), run.world, answer)
+    assert _plan_dates(run) == ("event_within", "2022-01-01", "2022-12-31")
+
+
+def test_an_event_date_the_question_does_not_name_is_dropped(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.temporal = {
+        **EVENT,
+        "event_start": "2025-01-01",
+        "event_end": "2025-12-31",
+    }
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert _plan_dates(run) == ("none", None, None)
+
+
+@pytest.mark.parametrize("days_ago", [20, 200])
+def test_a_date_stated_on_the_page_decides_a_dated_question(
+    lab: Any, days_ago: int
+) -> None:
+    stated = f"**Release date:** {_today(days_ago):%b. %d, %Y}"
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", f"{stated}\n\n{ANSWER}")]))
+    run.world.temporal = LAST_90_DAYS
+    result = run.run("run", QUESTION)
+    if days_ago < 90:
+        _assert_completed(result, run.world, ANSWER)
+    else:
+        assert result["lifecycle_state"] != "completed"
+        assert _statements(result) == []
+
+
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_later_round_does_not_lose_an_earlier_answer(lab: Any, killed: bool) -> None:
+    """New pages that match the words better may not push out what answered."""
+    chatter = f"{QUESTION} The default port of Zeddb is what everyone asks. " * 40
+    sections = "\n\n".join(f"## Part {n}\n\n{n} {chatter}" for n in range(60))
+    talk = "\n\n".join(f"## Talk {n}\n\n{n} {chatter}" for n in range(4))
+    first = f"{talk}\n\n## Facts\n\n{ANSWER} {FILLER * 12}"
+    answers = {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER}
+    run = lab(
+        World(
+            answers,
+            [
+                _pages("docs", first),
+                _pages("late", f"{SECOND_ANSWER}\n\n{sections}"),
+            ],
+        )
+    )
+    if killed:
+        run.world.stop_at("bindings", 2)
+        run_id = run.kill(run.start("run", BOTH))
+        result = run.run("continue", run_id)
+    else:
+        result = run.run("run", BOTH)
+    _assert_completed(result, run.world, ANSWER, SECOND_ANSWER)
+
+
+def test_one_long_page_does_not_hide_what_the_others_say(lab: Any) -> None:
+    """Neither when the pages are new, nor when a later run finds them saved."""
+    chatter = f"{QUESTION} {SECOND_QUESTION} Everyone asks. " * 40
+    sections = "\n\n".join(f"## Part {n}\n\n{n} {chatter}" for n in range(130))
+    facts = f"{ANSWER} {SECOND_ANSWER} {FILLER * 3}"
+    run = lab(
+        World(
+            {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER},
+            [{**_pages("long", sections), **_pages("docs", facts)}],
+        )
+    )
+    _assert_completed(run.run("run", BOTH), run.world, ANSWER, SECOND_ANSWER)
+    searches = run.world.events["search"]
+    _assert_completed(run.run("run", BOTH), run.world, ANSWER, SECOND_ANSWER)
+    assert run.world.events["search"] == searches, "the saved pages hold the answer"

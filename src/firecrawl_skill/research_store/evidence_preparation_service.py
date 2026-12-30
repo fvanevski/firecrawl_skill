@@ -38,7 +38,7 @@ from .exact_source_authority import (
     exact_source_binding_is_authoritative,
     requirement_candidate_groups,
 )
-from .passage_ranking import rank_passages
+from .passage_ranking import rank_passages, share_between_pages
 from .read_models import ExtractedAssetRecord
 from .semantic_service import (
     SemanticCallService,
@@ -140,11 +140,11 @@ class EvidencePreparationService:
 
     PROMPT_VERSION = "claim-extraction-v3"
 
-    # Passages offered to the model for the whole run, and how many of those are
-    # chosen purely on relevance before every page is given one place.
+    # Passages offered to the model for the whole run, and how many of those may be
+    # kept from the round before. About 16 fit the token limit.
     MAX_POOL_PASSAGES = 50
     MAX_POOL_TOKENS = 16000
-    RELEVANCE_FIRST = 24
+    ANSWERING_FIRST = 8
 
     # Uncited passages kept in the packet as context.
     MAX_CONTEXT_PASSAGES = 20
@@ -482,18 +482,40 @@ class EvidencePreparationService:
                 ranked.append((chunk_id, owner[chunk_id]))
         return ranked
 
-    def _passage_pool(self, ranked: list[tuple[UUID, UUID]]) -> list[UUID]:
-        """Take the best passages, then each page's best, then the remainder."""
+    def _answering_passages(self, run_id: UUID) -> set[UUID]:
+        """Return the passages that supported an answer in the round before.
 
-        best_of_page: dict[UUID, UUID] = {}
-        for chunk_id, candidate_id in ranked:
-            best_of_page.setdefault(candidate_id, chunk_id)
+        Every round answers all questions again, so without them a page found
+        later could replace a good answer with a worse one.
+        """
+        packet = self.evidence.export_packet(run_id)
+        while packet and not packet["payload"]["claim_evidence_bindings"]:
+            # A round that was cut short, or that found nothing, answers nothing.
+            earlier = int(packet["packet_revision"]) - 1
+            packet = self.evidence.export_packet(run_id, earlier) if earlier else None
+        if not packet:
+            return set()
+        status = {
+            claim["claim_id"]: claim["semantic_status"]
+            for claim in packet["payload"]["claims"]
+        }
+        return {
+            UUID(str(passage_id))
+            for binding in packet["payload"]["claim_evidence_bindings"]
+            if exact_source_binding_is_authoritative(
+                status[binding["claim_id"]], binding["relationship"]
+            )
+            for passage_id in binding["passage_ids"]
+        }
+
+    def _passage_pool(
+        self, ranked: list[tuple[UUID, UUID]], answering: set[UUID]
+    ) -> list[UUID]:
+        """Take what answered before, then the best passages of every page."""
+
+        kept = [chunk_id for chunk_id, _ in ranked if chunk_id in answering]
         pool = dict.fromkeys(
-            [
-                *(chunk_id for chunk_id, _ in ranked[: self.RELEVANCE_FIRST]),
-                *best_of_page.values(),
-                *(chunk_id for chunk_id, _ in ranked),
-            ]
+            [*kept[: self.ANSWERING_FIRST], *share_between_pages(ranked)]
         )
         return list(pool)[: self.MAX_POOL_PASSAGES]
 
@@ -614,7 +636,17 @@ class EvidencePreparationService:
                     chunk_ids.append(chunk_id)
                     chunk_to_candidate[chunk_id] = candidate_id
         else:
-            chunk_ids = self._passage_pool(ranked_chunks)
+            # A saved passage has its own candidate, so only the snapshot says
+            # which passages belong to one page.
+            page = {
+                chunk_id: asset.snapshot_id
+                for asset in ordered_assets
+                for chunk_id in asset.chunk_ids
+            }
+            chunk_ids = self._passage_pool(
+                [(chunk_id, page[chunk_id]) for chunk_id, _ in ranked_chunks],
+                self._answering_passages(run_id),
+            )
             owner = dict(ranked_chunks)
             chunk_to_candidate = {chunk_id: owner[chunk_id] for chunk_id in chunk_ids}
         if not chunk_ids:
@@ -813,6 +845,7 @@ class EvidencePreparationService:
         schema["properties"]["claims"]["maxItems"] = len(allowed_item_ids)
         prompt_payload = {
             "objective": spec.get("objective", ""),
+            "today": temporal_reference.date().isoformat(),
             "coverage_items": [
                 {
                     **item,
@@ -831,7 +864,9 @@ class EvidencePreparationService:
             "required_source_classes": spec.get("required_source_classes", []),
             "temporal_policy": {
                 "bounded": temporal_required,
-                "publication_window": spec.get("time_window", {}),
+                "publication_window": (
+                    spec.get("time_window", {}) if temporal_required else {}
+                ),
                 "freshness_requirements": spec.get("freshness_requirements", []),
                 "retrieval_time_is_not_publication": True,
             },
@@ -908,7 +943,9 @@ class EvidencePreparationService:
                 "at least part of the statement, and every part of the statement must "
                 "be stated in a cited passage. Answer as precisely as the item asks: "
                 "for a latest version or a current figure, give the most specific and "
-                "most recent one that any passage states. When the item asks for a "
+                "most recent one that any passage states. Words such as current mean "
+                "as of today, which is given. When the item names a date or a period, "
+                "answer for that. When the item asks for a "
                 "comparison, reasons or trade-offs, use passages from different sources "
                 "where they agree, and leave out a point on which they contradict each "
                 "other. For a single fact, cite one passage, or two from different "

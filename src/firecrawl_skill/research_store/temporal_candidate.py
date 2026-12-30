@@ -73,6 +73,18 @@ _MARKDOWN_UPDATE_LINE = re.compile(
     r"^(?:last\s+updated|updated)(?:\s+on\s+|\s*:\s*|\s+-\s+)(?P<value>.{1,80})$",
     re.IGNORECASE,
 )
+_PAGE_LABEL = "page_text_label"
+_PAGE_DATE_LINE = re.compile(
+    r"^[\W_]*(?:this page was |page |date )?"
+    r"(?P<label>last updated|last modified|updated|modified"
+    r"|release date|released|published)\b(?: on\b)?\W{0,4}"
+    r"(?P<value>\d{4}-\d{2}-\d{2}"
+    r"|[a-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [a-z]{3,9}\.?,? \d{4})(?!\d)",
+    re.IGNORECASE,
+)
+_PAGE_DATE_LABEL = re.compile(
+    r"^(?:date |last )?(?:updated|modified|published)\W*$", re.I
+)
 _GITHUB_OPENED_LINE = re.compile(
     r"^(?:(?:\[[^\]\r\n]{1,64}\]\([^\r\n)]{1,256}\)|@?[A-Za-z0-9_.-]{1,64})\s+)?"
     r"opened\s+on\s+(?P<value>.{1,80})$",
@@ -422,6 +434,52 @@ def _github_header_opened_value(
     return None
 
 
+def only_page_labels(signals: Sequence[Mapping[str, Any]]) -> bool:
+    """Say whether a labelled line of text is all that dates the page."""
+    return bool(signals) and all(item["source"] == _PAGE_LABEL for item in signals)
+
+
+def _page_date(value: str) -> str | None:
+    """Return a written date such as ``Dec. 8, 2026`` in ISO form."""
+    words = value.replace(".", "").replace(",", "")
+    for pattern in ("%Y-%m-%d", "%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y"):
+        try:
+            return datetime.strptime(words, pattern).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def _collect_page_dates(
+    lines: Sequence[tuple[int, str]],
+    publications: list[dict[str, Any]],
+    updates: list[dict[str, Any]],
+) -> None:
+    """Read a page's own labelled dates if it gives none in a stricter form."""
+    found: dict[str, list[tuple[str, str]]] = {"publication": [], "update": []}
+    for index, (_line, text) in enumerate(lines):
+        if _PAGE_DATE_LABEL.match(text) and index + 1 < len(lines):
+            text = f"{text} {lines[index + 1][1]}"
+        match = _PAGE_DATE_LINE.match(text)
+        if match and (value := _page_date(match["value"])):
+            label = match["label"].lower()
+            kind = (
+                "update" if label.endswith(("updated", "modified")) else "publication"
+            )
+            found[kind].append((label, value))
+    for kind, target in (("publication", publications), ("update", updates)):
+        if found[kind] and not any(item["status"] == "valid" for item in target):
+            target.clear()
+            for label, value in dict.fromkeys(found[kind]):
+                _signal_with_context(
+                    target,
+                    signal_class=kind,
+                    source=_PAGE_LABEL,
+                    field=label,
+                    value=value,
+                )
+
+
 def _collect_markdown_signals(
     text: str,
     *,
@@ -451,6 +509,7 @@ def _collect_markdown_signals(
                     field="published",
                     value=publication_match.group("value"),
                 )
+        _collect_page_dates(signal_lines, publications, updates)
     opened_value = _github_header_opened_value(signal_lines, github_context)
     if opened_value is not None:
         _signal_with_context(
@@ -791,6 +850,8 @@ def extract_document_temporal_signals(
                     value=value,
                 )
 
+    if not only_page_labels(updates):
+        updates = [item for item in updates if item["source"] != _PAGE_LABEL]
     publication, publication_status = _canonical_signal(publications)
     update, update_status = _canonical_signal(updates)
     source_semantics = _github_issue_or_pr_context(source_context)
@@ -817,6 +878,7 @@ __all__ = [
     "canonical_candidate_temporal",
     "canonical_temporal_signal_precision",
     "extract_document_temporal_signals",
+    "only_page_labels",
     "parse_provider_datetime",
     "ranking_safe_raw_item",
     "resolve_consistent_temporal_values",

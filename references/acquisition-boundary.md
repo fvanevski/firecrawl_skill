@@ -97,6 +97,12 @@ authority**. The invariants that bound acquisition are:
   updated` markers, and HTTP `Last-Modified` are retained as update/modification
   signals, never publication signals. `Last-Modified` remains identified as an
   HTTP-header signal rather than being upgraded to stronger page metadata.
+- **A date written on the page counts when it has a label.** If a page gives no
+  date in a stricter form, a line that starts with `Published`, `Released`,
+  `Release date`, `Updated`, `Last updated`, `Last modified` or `Date modified`
+  and a full date is read (source `page_text_label`). Two different dates under
+  the same kind of label leave the page undated, and so does a date inside a
+  sentence. A labelled date gives way to any other date for the page.
 - **Cross-source disagreement fails closed by instant, not text.** Candidate,
   request, and document publication/update observations are reconciled without
   precedence guessing. Equivalent aware timestamp strings with different UTC

@@ -14,7 +14,7 @@ import re
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -42,8 +42,18 @@ _SCHEMA_PATH = (
     / "smart-objective-intent-v2.json"
 )
 SMART_OBJECTIVE_INTENT_SCHEMA = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
-SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v7"
+SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v10"
 _MAX_EXACT_SOURCE_REQUIREMENTS = 16
+_DATE_FIELDS = (
+    "relative_quantity",
+    "relative_unit",
+    "freshness_basis",
+    "publication_start",
+    "publication_end",
+    "event_start",
+    "event_end",
+    "as_of",
+)
 
 
 def _provider_compatible_schema() -> dict[str, Any]:
@@ -784,6 +794,25 @@ def degraded_intent_fixture(
     }
 
 
+def _set_dates(temporal: dict[str, Any], *, objective: str, today: date) -> None:
+    """Replace dates that the question does not name.
+
+    The model does not know today's date, and gives one from its memory.
+    """
+
+    def named(value: Any) -> bool:
+        return isinstance(value, str) and value[:4] in objective
+
+    if temporal.get("kind") == "current_as_of" and not named(temporal.get("as_of")):
+        temporal["as_of"] = today.isoformat()
+    elif temporal.get("kind") == "event_window" and not (
+        named(temporal.get("event_start")) and named(temporal.get("event_end"))
+    ):
+        temporal.update(kind="none", temporal_basis="none")
+        for name in _DATE_FIELDS:
+            temporal[name] = None
+
+
 def interpret_smart_objective(
     *,
     semantic_service: Any,
@@ -830,6 +859,12 @@ def interpret_smart_objective(
 
     def post_validate(payload: dict[str, Any]) -> None:
         payload["objective"] = objective
+        if isinstance(payload.get("temporal"), dict):
+            _set_dates(
+                payload["temporal"],
+                objective=objective,
+                today=_clock(evaluated_at).date(),
+            )
         validate_smart_objective_intent_proposal(payload, objective=objective)
 
     return call_authorized_structured(
@@ -873,7 +908,9 @@ def interpret_smart_objective(
             "within the last N days'. An event that occurred during an "
             "explicit interval is event_within and must use event_start/event_end, not publication fields. "
             "'Status/state as of <date>' is current_as_of and must use as_of without inventing publication "
-            "semantics. Use conjunctive only when publication-window and freshness obligations are both "
+            "semantics. When the objective itself says 'current', 'latest', 'now' or 'today', that is "
+            "current_as_of too and is not ambiguous: set as_of to null, and the controller fills in today's "
+            "date. Without such a word or a date, kind is none. Use conjunctive only when publication-window and freshness obligations are both "
             "explicit. Ambiguous wording must remain ambiguous rather than selecting a narrower basis. "
             "Never emit provider qdr/tbs parameters, never compute dates from the current clock, and never "
             "invent missing dates. Always emit all temporal fields: kind, relative_quantity, relative_unit, "
@@ -883,7 +920,9 @@ def interpret_smart_objective(
             "field to null, set uncertainty to none when unambiguous, and provide a rationale. "
             "For every other temporal kind, populate only the fields authorized by that kind and set "
             "forbidden temporal fields to null. Put unresolved ambiguity in ambiguities and mark uncertainty "
-            "ambiguous or unsupported."
+            "ambiguous or unsupported. In research_questions, list only what the objective itself asks, "
+            "one question per separate thing asked, each understandable without the others. Do not add "
+            "questions about sources, dates, methods or verification that the objective does not ask for."
         ),
         user_prompt=json.dumps({"objective": objective}, ensure_ascii=False),
         prompt_version=SMART_OBJECTIVE_INTENT_PROMPT_VERSION,

@@ -110,7 +110,10 @@ class RetrievalService:
 
             t2 = time.time()
             fused_candidates = reciprocal_rank_fusion([lexical, semantic])
-            candidates = fused_candidates[: self.config.reranker_candidate_limit]
+            # A word search is not reranked, so the reranker's limit is not its own.
+            candidates = fused_candidates
+            if requested_mode != "lexical":
+                candidates = candidates[: self.config.reranker_candidate_limit]
             timing["fusion"] = time.time() - t2
 
             t3 = time.time()

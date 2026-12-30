@@ -9,7 +9,7 @@ from firecrawl_skill.research_store.corpus_service import CorpusService
 from firecrawl_skill.research_store.evidence_preparation_service import (
     EvidencePreparationService,
 )
-from firecrawl_skill.research_store.passage_ranking import rank_passages
+from firecrawl_skill.research_store.passage_ranking import BEST_FIRST, rank_passages
 from firecrawl_skill.research_store.read_models import ExtractedAssetRecord
 
 PAGE = [
@@ -44,12 +44,10 @@ def test_pool_keeps_a_place_for_every_page_behind_one_dominant_page() -> None:
     ranked = [(uuid4(), dominant) for _ in range(200)]
     ranked += [(uuid4(), page) for page in others]
 
-    pool = service._passage_pool(ranked)
+    pool = service._passage_pool(ranked, set())
 
     assert len(pool) == service.MAX_POOL_PASSAGES
-    assert pool[: service.RELEVANCE_FIRST] == [
-        chunk for chunk, _ in ranked[: service.RELEVANCE_FIRST]
-    ]
+    assert pool[:BEST_FIRST] == [chunk for chunk, _ in ranked[:BEST_FIRST]]
     assert {chunk for chunk, page in ranked if page in others} <= set(pool)
 
 

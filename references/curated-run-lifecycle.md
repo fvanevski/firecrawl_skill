@@ -157,11 +157,14 @@ outcome.
 ## Curated EvidencePacket preparation
 
 Every passage of the retained pages is ranked against the research questions, and
-the best ones (at most 50 passages or 16,000 tokens, with a place for each page
-where space allows) are offered to the model. For each question the model either
+the best ones (at most 50 passages or 16,000 tokens) are offered to the model: the
+four best, then the best of each page, then the rest, so that one long page cannot
+hide what the others say. `fresearch` shares out the places in the same way when it
+picks up to 40 saved passages from earlier runs. For each question the model either
 answers and cites up to four passages, each of which must state part of the answer, or
 reports that no passage answers it. A separate check then judges every cited passage
-on its own. A question counts as satisfied only when it was answered and that check
+on its own. Passages that supported an answer keep their place in the next round (at
+most eight). A question counts as satisfied only when it was answered and that check
 agrees with the answer; only passages that support it count as its sources. If the
 check skips a cited passage, its reply is unusable and is asked for again. Otherwise
 the question stays `acquired`, its `remaining_gap` says what is missing, and it is
@@ -239,6 +242,13 @@ update/modification timestamps are therefore `UNSATISFIED`, not fresh. Retrieval
 time cannot satisfy either rule. An old publication with a recent, non-future
 update can satisfy a max-age freshness obligation while still failing a recent
 publication-window obligation.
+
+Only a limit on the sources, such as "published in 2024" or "updated within 90
+days", restricts which pages count. An event ("the 2022 final") or an "as of" date
+is part of the question: a page of any date can answer it, and the answer is judged
+by what the page says. For "current" and "latest", the controller sets the date to
+the day of the run, and it drops event dates that the question does not name,
+because the model does not know today's date.
 
 ## Background evidence versus temporal satisfaction
 

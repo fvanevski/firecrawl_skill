@@ -175,12 +175,7 @@ def format_temporal_disposition(result: OrchestratorResult) -> str | None:
         ("missing_freshness", "missing_freshness_authority"),
         ("publication_out_of_window", "publication_out_of_window"),
         ("stale_freshness", "stale_freshness_authority"),
-        ("event_time_unresolved", "event_time_unresolved"),
-        ("event_out_of_window", "event_out_of_window"),
-        ("as_of_state_unresolved", "as_of_state_unresolved"),
-        ("as_of_state_out_of_window", "as_of_state_out_of_window"),
         ("invalid_or_conflicting", "invalid_or_conflicting_authority"),
-        ("resolution_exhausted", "provenance_resolution_exhausted"),
         ("retrieval_only", "retrieval_only_passages"),
     )
     for label, metric in reason_fields:

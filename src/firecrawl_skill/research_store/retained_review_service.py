@@ -14,6 +14,8 @@ from firecrawl_skill.research_domain import serialize_model
 from firecrawl_skill.research_domain.models import MechanicalStatus, ResearchSpec
 
 from .assessment.coverage import CoverageService
+from .passage_ranking import share_between_pages
+from .postgres_corpus_queries import RANKED_PASSAGES
 from .evidence_preparation_service import (
     EvidencePreparationError,
     EvidencePreparationService,
@@ -302,7 +304,7 @@ class RetainedReviewService:
             execution, candidates = self.corpus_service.search_assets(
                 query,
                 filters={"retrieved_since": retrieved_since.isoformat()},
-                candidate_limit=query_limit,
+                candidate_limit=RANKED_PASSAGES,
                 run_id=status.id,
                 requested_mode="lexical",
             )
@@ -310,9 +312,12 @@ class RetainedReviewService:
                 raise ControllerBlockedError(
                     "PostgreSQL retained-corpus retrieval failed mechanically"
                 )
-            for rank, candidate in enumerate(candidates, 1):
-                if rank > query_limit:
-                    break
+            found = {str(item["candidate_id"]): item for item in candidates}
+            shared = share_between_pages(
+                [(key, str(item["snapshot_id"])) for key, item in found.items()]
+            )
+            for rank, key in enumerate(shared[:query_limit], 1):
+                candidate = found[key]
                 item = _selection_item(candidate, query_index=query_index, rank=rank)
                 if item["chunk_id"] in seen_chunks:
                     continue

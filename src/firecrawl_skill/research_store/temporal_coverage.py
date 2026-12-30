@@ -33,12 +33,7 @@ class TemporalCoverageDiagnostics:
     missing_freshness_authority: int = 0
     publication_out_of_window: int = 0
     stale_freshness_authority: int = 0
-    event_time_unresolved: int = 0
-    event_out_of_window: int = 0
-    as_of_state_unresolved: int = 0
-    as_of_state_out_of_window: int = 0
     invalid_or_conflicting_authority: int = 0
-    provenance_resolution_exhausted: int = 0
     retrieval_only_passages: int = 0
 
     def to_dict(self) -> dict[str, Any]:
@@ -71,14 +66,6 @@ def temporal_basis(spec: Mapping[str, Any]) -> str:
     }.get(basis, basis)
 
 
-def _resolution_exhausted(passage: Mapping[str, Any]) -> bool:
-    provenance = passage.get("temporal_provenance")
-    if not isinstance(provenance, Mapping):
-        return False
-    resolution = provenance.get("resolution")
-    return isinstance(resolution, Mapping) and resolution.get("exhausted") is True
-
-
 def diagnose_temporal_coverage(
     passages: Sequence[Mapping[str, Any]],
     spec: Mapping[str, Any],
@@ -91,7 +78,7 @@ def diagnose_temporal_coverage(
     if reference.tzinfo is None:
         reference = reference.replace(tzinfo=timezone.utc)
     basis = temporal_basis(spec)
-    if basis == "none":
+    if not has_temporal_obligations(spec):
         return TemporalCoverageDiagnostics(
             basis=basis,
             examined_passages=len(passages),
@@ -107,12 +94,7 @@ def diagnose_temporal_coverage(
         "missing_freshness_authority": 0,
         "publication_out_of_window": 0,
         "stale_freshness_authority": 0,
-        "event_time_unresolved": 0,
-        "event_out_of_window": 0,
-        "as_of_state_unresolved": 0,
-        "as_of_state_out_of_window": 0,
         "invalid_or_conflicting_authority": 0,
-        "provenance_resolution_exhausted": 0,
         "retrieval_only_passages": 0,
     }
 
@@ -143,29 +125,14 @@ def diagnose_temporal_coverage(
             "authoritative_publication_and_update_out_of_window",
         }:
             counts["stale_freshness_authority"] += 1
-        elif reason == "event_time_unresolved":
-            counts["event_time_unresolved"] += 1
-        elif reason == "authoritative_event_out_of_window":
-            counts["event_out_of_window"] += 1
-        elif reason == "as_of_state_unresolved":
-            counts["as_of_state_unresolved"] += 1
-        elif reason == "authoritative_state_interval_excludes_as_of":
-            counts["as_of_state_out_of_window"] += 1
         if "invalid_or_conflicting" in reason:
             counts["invalid_or_conflicting_authority"] += 1
 
-        if _resolution_exhausted(passage):
-            counts["provenance_resolution_exhausted"] += 1
-        provenance = passage.get("temporal_provenance")
         published = passage.get("published_at")
         updated = passage.get("updated_at") or passage.get("last_modified")
-        event_at = (
-            provenance.get("event_at") if isinstance(provenance, Mapping) else None
-        )
         if (
             published in (None, "")
             and updated in (None, "")
-            and event_at in (None, "")
             and passage.get("retrieved_at") not in (None, "")
         ):
             counts["retrieval_only_passages"] += 1
