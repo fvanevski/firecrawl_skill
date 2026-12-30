@@ -92,6 +92,9 @@ class World:
         self.extra_citations: list[str] = []
         self.beside_the_question = False
         self.last_disagrees = False
+        self.invented = ""
+        self.no_answers: set[str] = set()
+        self.corrected: Any = lambda answer: answer
         self.other_browser_says: Any = None
         self.unchecked_citations = 0
         self.temporal: dict[str, Any] = {}
@@ -209,6 +212,7 @@ class World:
             ("selections", self._selections),
             ("claims", self._claims),
             ("evaluations", self._bindings),
+            ("corrections", self._corrections),
         ):
             if field in schema:
                 self.seen(step.__name__.strip("_"))
@@ -325,12 +329,23 @@ class World:
                     "answered": bool(cited),
                     "source_passage_ids": cited + self.extra_citations * bool(cited),
                     "gap": "" if cited else "no page states it",
-                    "statement": answer if cited else "",
+                    "statement": f"{answer}{self.invented}" if cited else "",
                     "authority_class": (classes or ["unclassified"])[0],
                     "freshness_status": "not_applicable",
                 }
             )
         return {"claims": claims}
+
+    def _corrections(self, prompt: str) -> dict[str, Any]:
+        return {
+            "corrections": [
+                {
+                    "claim_id": claim["claim_id"],
+                    "answer": self.corrected(claim["answer"]),
+                }
+                for claim in _json_after(prompt)["claims"]
+            ]
+        }
 
     def _bindings(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
@@ -340,8 +355,13 @@ class World:
             "evaluations": [
                 {
                     "claim_id": claim["claim_id"],
-                    "unstated": "the date" if self.beside_the_question else "",
-                    "answers_question": not self.beside_the_question,
+                    "unstated": (
+                        "the date"
+                        if self.beside_the_question
+                        else self.invented * (self.invented in claim["statement"])
+                    ),
+                    "answers_question": not self.beside_the_question
+                    and claim["statement"] not in self.no_answers,
                     "semantic_status": self.verdict[0],
                     "bindings": [
                         {
@@ -1803,6 +1823,84 @@ def test_a_true_statement_beside_the_question_is_no_answer(lab: Any) -> None:
     assert asked and all(QUESTION in prompt for prompt in asked), asked[0][:700]
     code = run.start("integrity", result["run_id"], script="research-db")
     assert code.wait(timeout=RUN_SECONDS) == 0
+
+
+INVENTED = " It was chosen by Ada on 19 December 2023."
+
+
+def _without_invention(answer: str) -> str:
+    return answer.replace(INVENTED, "")
+
+
+def _answer_with_invention(lab: Any, corrected: Any) -> tuple[Any, dict[str, Any]]:
+    """Ask two questions; the answer to each says more than its page."""
+    second = "Who wrote Zeddb?"
+    answers = {QUESTION: ANSWER, second: "Zeddb was written by Mo."}
+    world = World(answers, [_pages("docs", *answers.values())])
+    world.invented = INVENTED
+    world.corrected = corrected
+    run = lab(world)
+    result = run.run("run", f"{QUESTION} {second}")
+    code = run.start("integrity", result["run_id"], script="research-db")
+    assert code.wait(timeout=RUN_SECONDS) == 0
+    return world, result
+
+
+def test_what_no_source_states_is_taken_out_of_an_answer(lab: Any) -> None:
+    world, result = _answer_with_invention(lab, _without_invention)
+    _assert_completed(result, world, *world.answers.values())
+    claims = result["handoff"]["citation_ready"]["claims"]
+    assert {claim["statement"] for claim in claims} == set(world.answers.values())
+    assert all("left out" in claim["uncertainty"] for claim in claims)
+    assert world.events["corrections"] == 1
+    assert world.events["bindings"] == 2
+
+
+def test_an_answer_that_is_itself_unstated_is_refused(lab: Any) -> None:
+    _world, result = _answer_with_invention(
+        lab, lambda text: _without_invention(text) if ANSWER in text else ""
+    )
+    assert result["lifecycle_state"] == "partial", result
+    (gap,) = _open_questions(result).values()
+    assert "Ada" in gap
+    (claim,) = [
+        claim
+        for claim in result["handoff"]["citation_ready"]["claims"]
+        if claim["semantic_status"] == "supported"
+    ]
+    assert claim["statement"] == ANSWER
+
+
+def test_a_corrected_answer_is_checked_again(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.invented = INVENTED
+    world.corrected = lambda _text: "Zeddb has a port."
+    world.no_answers = {"Zeddb has a port."}
+    result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    assert set(_open_questions(result)) == {QUESTION}
+
+
+def test_a_remark_that_changes_nothing_stays_with_the_answer(lab: Any) -> None:
+    world, result = _answer_with_invention(lab, lambda text: text)
+    assert result["lifecycle_state"] == "completed", result
+    claims = result["handoff"]["citation_ready"]["claims"]
+    assert all("Ada" in claim["uncertainty"] for claim in claims)
+    assert world.events["bindings"] == 1
+
+
+def test_a_run_goes_on_after_trouble_with_a_correction(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.invented = INVENTED
+    world.corrected = _without_invention
+    world.nonsense = {"corrections"}
+    run = lab(world)
+    result = run.run("run", QUESTION)
+    assert result["disposition"] == "blocked", result
+    world.nonsense = set()
+    world.stop_at("corrections")
+    run_id = run.kill(run.start("continue", result["run_id"]))
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
 
 
 def test_a_source_that_disagrees_with_the_answer_is_mentioned(lab: Any) -> None:

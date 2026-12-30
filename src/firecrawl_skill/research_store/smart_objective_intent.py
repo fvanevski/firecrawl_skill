@@ -41,7 +41,7 @@ _SCHEMA_PATH = (
     / "smart-objective-intent-v3.json"
 )
 SMART_OBJECTIVE_INTENT_SCHEMA = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
-SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v11"
+SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v12"
 _MAX_EXACT_SOURCE_REQUIREMENTS = 16
 _KINDS = frozenset({"none", "published", "published_or_updated", "event", "as_of"})
 _SCHEMA_VERSION = "smart-objective-intent-v3"
@@ -473,7 +473,9 @@ def interpret_smart_objective(
             "a stated date in end, otherwise null. Never add a date or period that the objective does not "
             "state. If wording has more than one meaning, choose the most likely one and state your choice "
             "in assumptions. In research_questions, list only what the objective itself asks, "
-            "one question per separate thing asked, each understandable without the others. Do not add "
+            "one question per separate thing asked, each understandable without the others. Copy names, "
+            "versions, numbers and dates into them exactly as the objective writes them, even if they "
+            "look wrong or do not exist. Do not add "
             "questions about sources, dates, methods or verification that the objective does not ask for."
         ),
         user_prompt=json.dumps(

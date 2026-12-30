@@ -4,9 +4,12 @@ import json
 import logging
 from collections.abc import Mapping
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
+from firecrawl_skill.research_domain.models import SemanticStatus
 from firecrawl_skill.research_domain.registry import load_model
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
@@ -19,9 +22,23 @@ from ..semantic_service import (
 
 logger = logging.getLogger(__name__)
 
+BINDING_SCHEMA_VERSION = 2
+
 
 class UnusableBindings(UnusableModelAnswer, ValueError):
     """The checking model left out or made up part of its answer."""
+
+
+def _overstated(
+    evaluations: Mapping[str, dict[str, Any]], claim: Mapping[str, Any]
+) -> bool:
+    """Whether a claim that counts as an answer says more than its passages."""
+    evaluation = evaluations[claim["claim_id"]]
+    return bool(
+        evaluation["answers_question"]
+        and evaluation["semantic_status"] in {"supported", "qualified"}
+        and str(evaluation.get("unstated") or "").strip()
+    )
 
 
 class ClaimBindingService:
@@ -32,14 +49,11 @@ class ClaimBindingService:
     ):
         self.semantic = semantic_service
         self.evidence = evidence_service
-        schema_path = (
-            Path(__file__).resolve().parents[4]
-            / "schemas"
-            / "research-workflow"
-            / "claim-binding-v2.json"
+        schemas = Path(__file__).resolve().parents[4] / "schemas/research-workflow"
+        self.schema = json.loads((schemas / "claim-binding-v2.json").read_text())
+        self.correction_schema = json.loads(
+            (schemas / "claim-correction-v1.json").read_text()
         )
-        with schema_path.open(encoding="utf-8") as handle:
-            self.schema = json.load(handle)
 
     def evaluate_claims(
         self,
@@ -54,16 +68,216 @@ class ClaimBindingService:
         required_passage_ids_by_claim: dict[str, list[str]] | None = None,
         idempotency_key: str | None = None,
     ) -> int:
+        """Check each claim against its passages, and take out what they lack.
+
+        A claim that says more than its passages is corrected and checked once
+        more. What a check still finds unstated stays visible with the claim.
+        """
         packet_record = self.evidence.export_packet(run_id, packet_revision)
         if not packet_record:
             raise ValueError(f"EvidencePacket {run_id} r{packet_revision} not found")
         packet_dict = packet_record.get("payload", packet_record)
-        passages = packet_dict.get("passages", [])
         claims = packet_dict.get("claims", [])
         if not claims:
             return packet_revision
 
-        required_passage_ids_by_claim = required_passage_ids_by_claim or {}
+        required = required_passage_ids_by_claim or {}
+        key = idempotency_key or f"{run_id}-r{packet_revision}-binding"
+        check = partial(
+            self._check,
+            run_id=run_id,
+            packet_revision=packet_revision,
+            packet_dict=packet_dict,
+            questions=questions,
+            today=today,
+            provider=provider,
+            model_name=model_name,
+            prompt_version=prompt_version,
+        )
+        evaluations = check(claims=claims, required=required, idempotency_key=key)
+        notes: dict[str, str] = {}
+        overstated = [claim for claim in claims if _overstated(evaluations, claim)]
+        if overstated:
+            answers = self._correct(
+                run_id=run_id,
+                packet_revision=packet_revision,
+                packet_dict=packet_dict,
+                claims=overstated,
+                evaluations=evaluations,
+                questions=questions,
+                required=required,
+                provider=provider,
+                model_name=model_name,
+                idempotency_key=f"{key}-correction",
+            )
+            corrected = []
+            for claim in overstated:
+                claim_id = claim["claim_id"]
+                if not answers[claim_id]:
+                    evaluations[claim_id]["answers_question"] = False
+                elif answers[claim_id] != claim["statement"]:
+                    claim["statement"] = answers[claim_id]
+                    notes[claim_id] = (
+                        "left out, as the passages do not state it: "
+                        f"{evaluations[claim_id]['unstated'].strip()}"
+                    )
+                    corrected.append(claim)
+            if corrected:
+                evaluations |= check(
+                    claims=corrected,
+                    required={
+                        claim["claim_id"]: required[claim["claim_id"]]
+                        for claim in corrected
+                        if claim["claim_id"] in required
+                    },
+                    idempotency_key=f"{key}-corrected",
+                )
+        return self._store_evaluations(
+            packet_dict=packet_dict,
+            evaluations=evaluations,
+            notes=notes,
+            model_name=model_name,
+            prompt_version=prompt_version,
+            packet_revision=packet_revision,
+        )
+
+    def _correct(
+        self,
+        *,
+        run_id: UUID,
+        packet_revision: int,
+        packet_dict: dict[str, Any],
+        claims: list[dict[str, Any]],
+        evaluations: Mapping[str, dict[str, Any]],
+        questions: Mapping[str, str],
+        required: Mapping[str, list[str]],
+        provider: str,
+        model_name: str,
+        idempotency_key: str,
+    ) -> dict[str, str]:
+        """Return each claim without what its passages do not state."""
+        cited = {
+            claim["claim_id"]: required.get(claim["claim_id"])
+            or [
+                passage_id
+                for binding in evaluations[claim["claim_id"]]["bindings"]
+                for passage_id in binding["passage_ids"]
+            ]
+            for claim in claims
+        }
+        wanted = {passage_id for ids in cited.values() for passage_id in ids}
+        schema = deepcopy(self.correction_schema)
+        corrections = schema["properties"]["corrections"]
+        corrections["minItems"] = corrections["maxItems"] = len(claims)
+        allow_only_ids(corrections["items"]["properties"]["claim_id"], list(cited))
+        result = call_structured(
+            semantic_service=self.semantic,
+            semantic_context=self._context(
+                run_id,
+                packet_revision,
+                "claim_correction",
+                "claim-correction-v1",
+                1,
+                idempotency_key,
+            ),
+            deterministic_fixture={
+                "corrections": [
+                    {"claim_id": claim["claim_id"], "answer": claim["statement"]}
+                    for claim in claims
+                ]
+            },
+            actor_identifier="release-campaign-host-claim-binder",
+            host_artifact_supplier=self.semantic.host_artifact_supplier,
+            provider=provider,
+            model=model_name,
+            schema=schema,
+            system_prompt=(
+                "You correct answers so that each says only what its sources say. For "
+                "each claim you get the question, the answer, the IDs of the passages it "
+                "cites and a reviewer's note on what the passages do not state. The note "
+                "may also say that all is well, or complain about something the passages "
+                "do state or make certain; ignore that. Take out of the answer every "
+                "detail that none of its passages states or makes certain, above all "
+                "dates, versions, numbers, names and sources, and anything that rests on "
+                "it. Leave the rest word for word and add nothing. If the detail is what "
+                "the question asks for, or what remains does not answer the question "
+                "about exactly the thing, version, person, place and date it names, "
+                "return an empty string. Return exactly one correction for every claim."
+            ),
+            user_prompt=json.dumps(
+                {
+                    "claims": [
+                        {
+                            "claim_id": claim["claim_id"],
+                            "question": questions[claim["claim_id"]],
+                            "answer": claim["statement"],
+                            "note": evaluations[claim["claim_id"]]["unstated"],
+                            "passage_ids": cited[claim["claim_id"]],
+                        }
+                        for claim in claims
+                    ],
+                    "passages": [
+                        {"passage_id": passage["passage_id"], "text": passage["text"]}
+                        for passage in packet_dict["passages"]
+                        if passage["passage_id"] in wanted
+                    ],
+                },
+                indent=2,
+            ),
+            # An answer only gets shorter; four characters are about one token.
+            max_output_tokens=min(
+                8192, 1024 + sum(len(claim["statement"]) for claim in claims)
+            ),
+            expand_output_on_length=False,
+            prompt_version="claim-correction-v1",
+        )
+        if result.error:
+            raise UnusableModelAnswer(f"Claim correction failed: {result.error}")
+        items = result.value.get("corrections", [])
+        answers = {str(item["claim_id"]): str(item["answer"]).strip() for item in items}
+        if set(answers) != set(cited) or len(items) != len(answers):
+            raise UnusableBindings("claim correction must return every claim once")
+        return answers
+
+    def _context(
+        self,
+        run_id: UUID,
+        packet_revision: int,
+        stage: str,
+        schema_name: str,
+        schema_version: int,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        with self.semantic.uow_factory() as uow:
+            status = uow.runs.get_run_status(run_id=run_id)
+        return {
+            "run_id": str(run_id),
+            "stage": stage,
+            "schema_name": schema_name,
+            "schema_version": schema_version,
+            "idempotency_key": idempotency_key,
+            "input_artifact_ids": [f"packet-{run_id}-r{packet_revision}"],
+            "run_revision": status["lifecycle_revision"],
+        }
+
+    def _check(
+        self,
+        *,
+        run_id: UUID,
+        packet_revision: int,
+        packet_dict: dict[str, Any],
+        claims: list[dict[str, Any]],
+        questions: Mapping[str, str],
+        today: str,
+        required: dict[str, list[str]],
+        provider: str,
+        model_name: str,
+        prompt_version: str,
+        idempotency_key: str,
+    ) -> dict[str, dict[str, Any]]:
+        """Ask the model about these claims and return its answers by claim."""
+        passages = packet_dict.get("passages", [])
+        required_passage_ids_by_claim = required
         valid_claim_ids = [claim["claim_id"] for claim in claims]
         passage_by_id = {passage["passage_id"]: passage for passage in passages}
         unknown_required_claims = set(required_passage_ids_by_claim) - set(
@@ -145,20 +359,14 @@ class ClaimBindingService:
             ],
         }
         user_prompt = json.dumps(user_prompt_data, indent=2)
-        context = {
-            "run_id": str(run_id),
-            "stage": "claim_binding",
-            "schema_name": "claim-binding-v2",
-            "schema_version": 2,
-            "idempotency_key": (
-                idempotency_key or f"{run_id}-r{packet_revision}-binding"
-            ),
-            "input_artifact_ids": [f"packet-{run_id}-r{packet_revision}"],
-        }
-        with self.semantic.uow_factory() as uow:
-            status = uow.runs.get_run_status(run_id=run_id)
-            context["run_revision"] = status["lifecycle_revision"]
-
+        context = self._context(
+            run_id,
+            packet_revision,
+            "claim_binding",
+            "claim-binding-v2",
+            BINDING_SCHEMA_VERSION,
+            idempotency_key,
+        )
         answers = sum(
             len(required_passage_ids_by_claim.get(claim_id, ())) or 1
             for claim_id in valid_claim_ids
@@ -232,46 +440,19 @@ class ClaimBindingService:
         )
         if result.error:
             raise UnusableModelAnswer(f"Semantic claim binding failed: {result.error}")
-        return self._process_evaluations(
-            packet_dict=packet_dict,
-            evaluations=result.value.get("evaluations", []),
-            model_name=model_name,
-            prompt_version=prompt_version,
-            schema_version=context["schema_version"],
-            packet_revision=packet_revision,
-            required_passage_ids_by_claim=required_passage_ids_by_claim,
-        )
+        evaluations = result.value.get("evaluations", [])
+        self._validate(evaluations, set(valid_claim_ids), set(passage_by_id), required)
+        return {item["claim_id"]: item for item in evaluations}
 
-    def _process_evaluations(
-        self,
-        packet_dict: dict,
-        evaluations: list[dict],
-        model_name: str,
-        prompt_version: str,
-        schema_version: int,
-        packet_revision: int,
-        required_passage_ids_by_claim: dict[str, list[str]] | None = None,
-    ) -> int:
-        from firecrawl_skill.research_domain.models import SemanticStatus
-
-        required_passage_ids_by_claim = required_passage_ids_by_claim or {}
-        valid_claim_ids = {claim["claim_id"] for claim in packet_dict.get("claims", [])}
-        valid_passage_ids = {
-            passage["passage_id"] for passage in packet_dict.get("passages", [])
-        }
+    @staticmethod
+    def _validate(
+        evaluations: list[dict[str, Any]],
+        valid_claim_ids: set[str],
+        valid_passage_ids: set[str],
+        required_passage_ids_by_claim: Mapping[str, list[str]],
+    ) -> None:
+        """Refuse an answer that skips a claim or a passage, or makes one up."""
         valid_semantic_statuses = {status.value for status in SemanticStatus}
-        unknown_required_claims = set(required_passage_ids_by_claim) - valid_claim_ids
-        if unknown_required_claims:
-            raise ValueError(
-                f"required passage lineage has unknown claim IDs: {sorted(unknown_required_claims)}"
-            )
-        for claim_id, passage_ids in required_passage_ids_by_claim.items():
-            unknown_passages = set(passage_ids) - valid_passage_ids
-            if unknown_passages:
-                raise ValueError(
-                    f"required passage lineage for claim {claim_id} has unknown passage IDs: {sorted(unknown_passages)}"
-                )
-
         for evaluation in evaluations:
             claim_id_value = evaluation.get("claim_id")
             if (
@@ -327,22 +508,30 @@ class ClaimBindingService:
                 "claim binding output must evaluate every packet claim"
             )
 
+    def _store_evaluations(
+        self,
+        *,
+        packet_dict: dict[str, Any],
+        evaluations: Mapping[str, dict[str, Any]],
+        notes: Mapping[str, str],
+        model_name: str,
+        prompt_version: str,
+        packet_revision: int,
+    ) -> int:
         new_bindings = []
         updated_claims_map: dict[str, str] = {}
         uncertainties: dict[str, list[str]] = {}
-        for evaluation in evaluations:
-            claim_id_value = evaluation["claim_id"]
+        for claim_id_value, evaluation in evaluations.items():
             semantic_status = evaluation["semantic_status"]
-            unstated = str(evaluation.get("unstated") or "").strip()
-            notes = []
+            said = [notes[claim_id_value]] if claim_id_value in notes else []
+            if unstated := str(evaluation.get("unstated") or "").strip():
+                said.append(f"what the passages do not state: {unstated}")
             if not evaluation["answers_question"]:
                 # Its passages may well support it, but not as an answer to this.
                 semantic_status = SemanticStatus.UNSUPPORTED.value
-                notes = [f"not stated by the passages: {unstated or 'the answer'}"]
-            elif unstated and semantic_status != SemanticStatus.SUPPORTED.value:
-                notes = [f"not stated by the passages: {unstated}"]
+                said = said or ["the passages do not state the answer"]
             updated_claims_map[claim_id_value] = semantic_status
-            uncertainties[claim_id_value] = notes + [
+            uncertainties[claim_id_value] = said + [
                 text
                 for binding in evaluation.get("bindings", [])
                 if (text := str(binding.get("uncertainty") or "").strip())
@@ -361,7 +550,7 @@ class ClaimBindingService:
                         "uncertainty": binding.get("uncertainty", ""),
                         "model": model_name,
                         "prompt_version": prompt_version,
-                        "schema_version": schema_version,
+                        "schema_version": BINDING_SCHEMA_VERSION,
                         "input_packet_revision": packet_revision,
                     }
                 )

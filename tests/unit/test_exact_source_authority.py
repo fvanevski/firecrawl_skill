@@ -784,10 +784,10 @@ def test_required_exact_passages_keep_independent_binding_relationships(
         ],
         "claim_evidence_bindings": [],
     }
-    revision = service._process_evaluations(
+    revision = service._store_evaluations(
         packet_dict=packet,
-        evaluations=[
-            {
+        evaluations={
+            claim_id: {
                 "claim_id": claim_id,
                 "unstated": "",
                 "answers_question": True,
@@ -807,12 +807,11 @@ def test_required_exact_passages_keep_independent_binding_relationships(
                     },
                 ],
             }
-        ],
+        },
+        notes={},
         model_name="test-model",
         prompt_version="claim-binding-v2",
-        schema_version=1,
         packet_revision=1,
-        required_passage_ids_by_claim={claim_id: [passage_a, passage_b]},
     )
 
     assert revision == 2
@@ -827,9 +826,8 @@ def test_required_exact_passages_keep_independent_binding_relationships(
     ]
 
     with pytest.raises(ValueError, match="bindings must be singleton"):
-        service._process_evaluations(
-            packet_dict=packet,
-            evaluations=[
+        service._validate(
+            [
                 {
                     "claim_id": claim_id,
                     "unstated": "",
@@ -845,11 +843,9 @@ def test_required_exact_passages_keep_independent_binding_relationships(
                     ],
                 }
             ],
-            model_name="test-model",
-            prompt_version="claim-binding-v2",
-            schema_version=1,
-            packet_revision=1,
-            required_passage_ids_by_claim={claim_id: [passage_a, passage_b]},
+            {claim_id},
+            {passage_a, passage_b},
+            {claim_id: [passage_a, passage_b]},
         )
 
 

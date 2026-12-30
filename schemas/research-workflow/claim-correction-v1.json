@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "claim-correction-v1",
+  "title": "ClaimCorrection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["corrections"],
+  "properties": {
+    "corrections": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim_id", "answer"],
+        "properties": {
+          "claim_id": { "type": "string" },
+          "answer": {
+            "type": "string",
+            "description": "The answer without what the passages do not state. Empty if the rest does not answer the question."
+          }
+        }
+      }
+    }
+  }
+}

@@ -165,7 +165,9 @@ History and retained provider replay use `finspect`. `finspect prompts --run <fr
 
 A result rests only on evidence packets. Every claim must resolve to packet passages. Unsupported, contradictory, qualifying, stale, or insufficient evidence remains explicit.
 
-Before a claim counts as an answer, a second model call compares it with its passages, the question and today's date. It first names what the passages do not state, then says whether what they do state answers the question. If not, the claim is recorded as `unsupported` and the question stays open: a true statement about another date, version or person is no answer. When a cited source contradicts an answer that is kept, the result says so under `limitations`.
+Before a claim counts as an answer, a second model call compares it with its passages, the question and today's date. It first names what the passages do not state, then says whether what they do state answers the question. If not, the claim is recorded as `unsupported` and the question stays open: a true statement about another date, version or person is no answer.
+
+If a claim answers the question but also says things its passages do not state, a third call takes those out, and the corrected claim is checked once more. There is one correction, never a second. The claim's `uncertainty` says what was left out, and also what the check still finds unstated. When a cited source contradicts an answer that is kept, the result says so under `limitations`.
 
 ## 9. The result
 
