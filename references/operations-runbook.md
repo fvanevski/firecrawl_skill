@@ -194,6 +194,7 @@ This is deliberately a specialist acquisition smoke test, not the normal researc
 | `GENERATIVE_MODEL` | Explicit generative model identity; no implicit fallback |
 | `FIRECRAWL_LLM_LOCAL_BASE_URL` | Local generative endpoint |
 | `FIRECRAWL_LLM_LOCAL_MODEL` | Local model identity |
+| `PAGE_FALLBACK_URL` | Optional service for pages that refuse Firecrawl; see `extraction-preflight-timeouts.md` |
 | `FIRECRAWL_AUDIT_AUTO_SEMANTIC` | Automatic semantic audit control |
 
 The current production embedding baseline is immutable except through an

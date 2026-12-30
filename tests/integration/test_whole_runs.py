@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
@@ -85,6 +86,8 @@ class World:
         self.outage = "connect ECONNREFUSED 127.0.0.1:3002"
         self.failing_search = ""
         self.unreadable: set[str] = set()
+        self.refusing: set[str] = set()
+        self.challenged: set[str] = set()
         self.verdict = ("supported", "supports")
         self.extra_citations: list[str] = []
         self.extra_citations: list[str] = []
@@ -159,6 +162,9 @@ class World:
                 if self.only_for.get(url, "") in query
             ]
             return {"success": True, "data": {"web": web}}
+        if argv[0] == "parse":
+            html = Path(argv[1]).read_text()
+            return {"markdown": html, "metadata": {"url": "https://parser.test/x"}}
         url = argv[1]
         self.seen("scrape")
         self.events[f"scrape {url}"] += 1
@@ -167,6 +173,8 @@ class World:
             return {"error": "Error: Request failed with status code 502"}
         if url in self.unreadable:
             return {"error": "Error: the page could not be read"}
+        if url in self.refusing:
+            return {"markdown": "Forbidden", "metadata": {"statusCode": 403}}
         return {
             "markdown": f"# Reference manual\n\n{self.pages[url]}\n\n" + FILLER,
             "metadata": {
@@ -177,6 +185,19 @@ class World:
             },
         }
 
+    def other_browser(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The service that reads pages which refuse Firecrawl."""
+        url = body["url"]
+        self.events[f"other browser {url}"] += 1
+        self.seen("other browser")
+        text = f"# Reference manual\n\n{self.pages[url]}\n\n{FILLER}\n\n{FILLER}"
+        if url in self.challenged:
+            text = "Checking your browser before you can continue"
+        return {
+            "status": "ok",
+            "solution": {"status": 200, "url": url, "response": text},
+        }
+
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
         prompt = body["messages"][-1]["content"]
@@ -185,6 +206,7 @@ class World:
             ("research_questions", self._intent),
             ("queries", self._plan),
             ("labels", self._labels),
+            ("selections", self._selections),
             ("claims", self._claims),
             ("evaluations", self._bindings),
         ):
@@ -261,6 +283,29 @@ class World:
             ],
         }
 
+    def _selections(self, prompt: str) -> dict[str, Any]:
+        """Choose the passage of each named page that answers each question."""
+        payload = _json_after(prompt)
+        chosen = []
+        for item in payload["coverage_items"]:
+            answer = self.answers.get(item["text"], "")
+            for need in payload["exact_source_requirements"]:
+                usable = [
+                    value["passage_id"]
+                    for value in need["passages"]
+                    if answer and answer in value["text"]
+                ]
+                chosen.append(
+                    {
+                        "coverage_item_id": item["coverage_item_id"],
+                        "requirement_id": need["requirement_id"],
+                        "source_passage_id": usable[0] if usable else None,
+                        "evidence_usable": bool(usable),
+                        "rationale": "It states the answer." if usable else "None.",
+                    }
+                )
+        return {"selections": chosen}
+
     def _claims(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
         classes = [need["source_class"] for need in payload["required_source_classes"]]
@@ -336,6 +381,8 @@ def _serve(world: World) -> ThreadingHTTPServer:
             try:
                 if self.path == "/firecrawl":
                     self._reply(world.firecrawl(body))
+                elif self.path == "/browser":
+                    self._reply(world.other_browser(body))
                 elif self.path.endswith("/embeddings"):
                     world.seen("embedding")
                     texts = body["input"]
@@ -376,6 +423,7 @@ class Lab:
         self.world = world
         self.server = _serve(world)
         url = f"http://127.0.0.1:{self.server.server_port}"
+        self.other_browser = {"PAGE_FALLBACK_URL": f"{url}/browser"}
         name = f"whole_{uuid4().hex[:12]}"
         base = TEST_DSN.rsplit("/", 1)[0]
         with connect(TEST_DSN) as connection:
@@ -1642,6 +1690,69 @@ def test_a_page_that_could_not_be_read_is_named_next_to_the_gap(lab: Any) -> Non
     assert "page could not be read" in said
 
 
+def _refused(world: World) -> str:
+    (url,) = world.refusing = {u for u, text in world.pages.items() if text == ANSWER}
+    return url
+
+
+def test_a_page_that_refuses_firecrawl_is_read_another_way(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    url = _refused(world)
+    run = lab(world)
+    result = run.run("run", QUESTION, **run.other_browser)
+    _assert_completed(result, world, ANSWER)
+    assert world.events[f"other browser {url}"] == 1
+    assert world.events["other browser"] == 1, "a readable page was sent there"
+    methods = run.sql(
+        "SELECT c.canonical_url, a.method::text, a.exit_status::text "
+        "FROM extraction_attempts a JOIN search_candidates c ON c.id = a.candidate_id"
+    )
+    assert {method for page, method, _ in methods if page == url} == {"browser_capable"}
+    assert {method for page, method, _ in methods if page != url} == {
+        "firecrawl_main_content"
+    }
+    stored = run.sql("SELECT canonical_url FROM sources")
+    assert (url,) in stored
+    code = run.start("integrity", result["run_id"], script="research-db")
+    assert code.wait(timeout=RUN_SECONDS) == 0
+
+
+@pytest.mark.parametrize("problem", ["off", "down", "challenge", "excluded"])
+def test_a_page_nobody_can_read_stays_unread(lab: Any, problem: str) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    url = _refused(world)
+    run = lab(world)
+    env = {} if problem == "off" else dict(run.other_browser)
+    if problem == "down":
+        world.down = {"other browser"}
+    if problem == "challenge":
+        world.challenged = {url}
+    if problem == "excluded":
+        env["PAGE_FALLBACK_EXCLUDE"] = f"other.test, {urlsplit(url).hostname}"
+    result = run.run("run", QUESTION, **env)
+    assert result["lifecycle_state"] == "partial", result
+    assert _open_questions(result) == {QUESTION: "no page states it"}
+    assert f"could not be read: {url} (HTTP status 403" in json.dumps(
+        result["handoff"]["limitations"]
+    )
+    asked = 1 if problem in ("down", "challenge") else 0
+    assert world.events[f"other browser {url}"] == asked
+    assert (url,) not in run.sql(
+        "SELECT s.canonical_url FROM asset_snapshots a JOIN sources s "
+        "ON s.id = a.source_id"
+    )
+
+
+def test_a_run_killed_while_a_page_is_read_another_way_goes_on(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    _refused(world)
+    run = lab(world)
+    run.env |= run.other_browser
+    world.stop_at("other browser")
+    run_id = run.kill(run.start("run", QUESTION))
+    _assert_completed(run.run("continue", run_id), world, ANSWER)
+
+
 def test_unread_pages_are_not_listed_when_nothing_is_missing(lab: Any) -> None:
     world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
     world.unreadable = {url for url, text in world.pages.items() if text == OTHER}
@@ -1974,6 +2085,18 @@ def test_a_named_page_that_cannot_be_read_ends_the_run(lab: Any) -> None:
     run.world.named_pages = ["https://docs2.example.org/manual/settings"]
     run.world.unreadable = set(run.world.named_pages)
     _assert_ended_without(run.run("run", QUESTION), "the exact page the question names")
+
+
+def test_a_named_page_is_fetched_when_only_other_pages_are_saved(lab: Any) -> None:
+    named = "https://zeddb.example.org/manual/ports"
+    first, second = _pages("docs", ANSWER, OTHER), {named: f"{ANSWER} Always."}
+    run = lab(World({QUESTION: ANSWER}, [first]))
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    run.world.pages |= second
+    run.world.rounds = [second]
+    run.world.named_pages = [named]
+    _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
+    assert run.world.reads[named] == 1
 
 
 OLD_PAGE = f"**Release date:** Jan. 5, 2020\n\n{ANSWER}"

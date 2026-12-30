@@ -62,6 +62,28 @@ Two settings decide whether one page can hold up the others:
   26 seconds instead of 0.1.
 - `MAX_CONCURRENT_PAGES` of at least 4 for the Playwright service.
 
+## Pages that refuse Firecrawl
+
+Some sites turn Firecrawl's browser away. A second service can read part of them: any
+service with the FlareSolverr API. It opens the page in a real browser
+and returns the HTML, and Firecrawl converts that to text.
+
+| Variable | Default | Meaning |
+|---|---:|---|
+| `PAGE_FALLBACK_URL` | empty | Address of the service, for example `http://127.0.0.1:8191/v1`. Empty turns it off. |
+| `PAGE_FALLBACK_EXCLUDE` | empty | Sites never to read this way, separated by commas. A site covers the hosts below it. |
+| `PAGE_FALLBACK_TIMEOUT_SECONDS` | `40` | Limit for one page, on top of the page's own limit. |
+
+- A page goes there once, and only after HTTP 403, a challenge page, or when none of
+  Firecrawl's own ways of reading worked. Pages that are missing or too slow do not.
+- The reply is judged like any other page. It is also refused when it is very short,
+  because blocked sites often answer with a brief notice and a normal status, or when
+  it shows a PDF.
+- If the service fails or is down, the page stays unread for its first reason, and the
+  record says that the other service failed too.
+- A page read this way is stored with the method `browser_capable`.
+- It is used by research runs. `fscrape` reads pages with Firecrawl only.
+
 ## Failure and retry matrix
 
 | Preflight outcome | Retry policy | Downstream action | Durable extraction failure class |

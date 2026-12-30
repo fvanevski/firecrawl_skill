@@ -29,6 +29,7 @@ from ...provider_preflight import (
     validate_candidate_url,
 )
 from ..models import SearchAdapterResult
+from .page_fallback import READ_BY, NoPage, PageFallback, refused_firecrawl
 
 _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
 
@@ -71,10 +72,12 @@ class BoundedFirecrawlSearchAdapter:
         *,
         deadline_policy: ExtractionDeadlinePolicy | None = None,
         preflight_checker: CandidatePreflightChecker | None = None,
+        page_fallback: PageFallback | None = None,
     ) -> None:
         self.runner = runner or BoundedSubprocessRunner()
         self.deadline_policy = deadline_policy or ExtractionDeadlinePolicy.from_env()
         self.preflight_checker = preflight_checker or CandidatePreflightChecker()
+        self.page_fallback = page_fallback or PageFallback.from_env()
 
     def search(
         self,
@@ -170,6 +173,77 @@ class BoundedFirecrawlSearchAdapter:
         *,
         transient_retries: int | None = None,
         include_temporal_sidecar: bool = False,
+    ) -> SearchAdapterResult:
+        """Read a page. If the site refuses Firecrawl, try the other service once."""
+        result = self._firecrawl_page(
+            url,
+            transient_retries=transient_retries,
+            include_temporal_sidecar=include_temporal_sidecar,
+        )
+        outcome = CandidatePreflightResult.from_metadata(
+            result.transport_metadata["preflight"]
+        )
+        fallback = self.page_fallback
+        if fallback is None or not refused_firecrawl(outcome):
+            return result
+        if not fallback.allows(url):
+            return result
+        try:
+            return self._other_page(url, fallback, result)
+        except NoPage as exc:
+            noted = replace(
+                outcome, reason=f"{outcome.reason}; the other service failed too: {exc}"
+            )
+            return replace(
+                result,
+                responded_at=utcnow(),
+                transport_metadata={
+                    **result.transport_metadata,
+                    "preflight": noted.to_metadata(),
+                },
+            )
+
+    def _other_page(
+        self, url: str, fallback: PageFallback, refused: SearchAdapterResult
+    ) -> SearchAdapterResult:
+        """Return the page from the other service, judged like any other page."""
+        started = time.monotonic()
+        page = fallback.read(page_fetch_url(url), self._run_command)
+        metadata = extract_response_metadata(page)
+        if page_fetch_url(url) != url:
+            metadata = {**metadata, "url": url, "sourceURL": url}
+        result = SearchAdapterResult(
+            raw_payload=self._wrapped_scrape_payload(url, page, metadata),
+            http_status=self._status_code(metadata),
+            provider_request_id=self._request_id(metadata),
+            transport_error=None,
+            transport_metadata={
+                "operation": "candidate_scrape",
+                "read_by": READ_BY,
+                "firecrawl_refusal": refused.transport_metadata["preflight"],
+                "elapsed_seconds": time.monotonic() - started,
+                "content_type": self._content_type(metadata),
+            },
+            requested_at=refused.requested_at,
+            responded_at=utcnow(),
+        )
+        outcome = self.preflight_checker.check(result)
+        if outcome.classification != "suitable":
+            raise NoPage(outcome.reason)
+        return replace(
+            result,
+            transport_metadata={
+                **result.transport_metadata,
+                "preflight": outcome.to_metadata(),
+            },
+        )
+
+    def _firecrawl_page(
+        self,
+        url: str,
+        *,
+        transient_retries: int | None,
+        include_temporal_sidecar: bool,
     ) -> SearchAdapterResult:
         requested_at = utcnow()
         started = time.monotonic()

@@ -192,6 +192,7 @@ class _ReadPage:
     raw: bytes | None = None
     failure: CandidatePreflightResult | None = None
     no_reply: str | None = None
+    read_by: str | None = None
 
 
 class BoundedExtractionStage:
@@ -370,6 +371,7 @@ class BoundedExtractionStage:
                 page.no_reply = redact_error_text(result.transport_error)
             page.ended_at = result.responded_at
             page.raw = result.raw_payload
+            page.read_by = result.transport_metadata.get("read_by")
             raw_preflight = result.transport_metadata.get("preflight")
             outcome = (
                 CandidatePreflightResult.from_metadata(raw_preflight)
@@ -415,6 +417,7 @@ class BoundedExtractionStage:
                         crawl_options={
                             "operation": "bounded candidate scrape",
                             "formats": ["markdown", "rawHtml"],
+                            **({"read_by": page.read_by} if page.read_by else {}),
                         },
                         metadata=metadata,
                     )
@@ -451,8 +454,8 @@ class BoundedExtractionStage:
         attempt_id = attempts.create_attempt(
             candidate_id=page.candidate_id,
             run_id=run_id,
-            method="firecrawl_main_content",
-            method_version="cli-1.19.27",
+            method="browser_capable" if page.read_by else "firecrawl_main_content",
+            method_version=page.read_by or "cli-1.19.27",
             requested_format=page.requested_format,
             start_time=page.started_at,
         )

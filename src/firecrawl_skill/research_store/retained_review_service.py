@@ -20,6 +20,7 @@ from .evidence_preparation_service import (
     EvidencePreparationError,
     EvidencePreparationService,
 )
+from .exact_source_authority import ExactSourceCoverageUnsatisfied
 from .read_models import ExtractedAssetRecord
 from .research_controller_contract import (
     ControllerBlockedError,
@@ -42,6 +43,9 @@ _RETAINED_EVALUATION_EVENT = "controller.retained_evaluation_recorded"
 _MAX_EVENT_READ = 2
 # A saved page read longer ago may be out of date, so the run reads it again.
 SAVED_PAGE_MAX_AGE = timedelta(days=7)
+
+
+NAMED_PAGE_NOT_SAVED = "the saved pages do not include the exact page named"
 
 
 @dataclass(frozen=True)
@@ -165,6 +169,10 @@ class RetainedReviewService:
             evaluation = self._prepare_evidence(status, bundle, selection)
         except UnusableModelAnswer as exc:
             evaluation = self._without_usable_answer(status, exc, len(selection))
+        except ExactSourceCoverageUnsatisfied:
+            evaluation = RetainedEvaluation(
+                "insufficient", NAMED_PAGE_NOT_SAVED, len(selection)
+            )
         except TemporalCoverageUnsatisfied:
             evaluation = RetainedEvaluation(
                 "blocked",
@@ -231,6 +239,10 @@ class RetainedReviewService:
             evaluation = self._prepare_evidence(status, bundle, curated)
         except UnusableModelAnswer as exc:
             evaluation = self._without_usable_answer(status, exc, len(curated))
+        except ExactSourceCoverageUnsatisfied:
+            evaluation = RetainedEvaluation(
+                "insufficient", NAMED_PAGE_NOT_SAVED, len(curated)
+            )
         except TemporalCoverageUnsatisfied:
             evaluation = RetainedEvaluation(
                 "blocked",

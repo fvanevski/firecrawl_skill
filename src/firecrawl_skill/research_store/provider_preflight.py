@@ -455,8 +455,8 @@ class CandidatePreflightChecker:
             )
 
         title = str(extract_response_metadata(data).get("title") or "").strip()
-        visible = _MARKDOWN_LINK_TARGET_RE.sub("]", stripped)
-        short_page = len(visible) <= _MAX_INTERSTITIAL_CHARS
+        visible = _visible_text(stripped)
+        short_page = is_short_page(stripped)
         if short_page and (_NOT_FOUND_RE.match(visible) or _NOT_FOUND_RE.match(title)):
             return CandidatePreflightResult(
                 classification="http_error",
@@ -503,6 +503,15 @@ class CandidatePreflightChecker:
 
     def _detect_anti_bot(self, text: str) -> bool:
         return any(pattern.search(text) for pattern in self._anti_bot_patterns)
+
+
+def _visible_text(markdown: str) -> str:
+    return _MARKDOWN_LINK_TARGET_RE.sub("]", markdown.strip())
+
+
+def is_short_page(markdown: str) -> bool:
+    """Return whether a page is short enough to be only a notice."""
+    return len(_visible_text(markdown)) <= _MAX_INTERSTITIAL_CHARS
 
 
 def validate_candidate_url(url: str) -> CandidatePreflightResult | None:

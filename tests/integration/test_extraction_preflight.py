@@ -487,9 +487,15 @@ class TestProductionExtractionSeam:
         )
         result = stage.execute(uuid4(), 4, 1, "extracting", context)
         assert result.error is None
-        (good_page,), (empty_page,) = [call["requests"] for call in corpus.calls]
-        assert good_page["requested_url"] == good
-        assert empty_page["requested_url"] == empty
+        # Pages are saved in the order in which they arrive.
+        saved = {
+            page["requested_url"]: page
+            for call in corpus.calls
+            for page in call["requests"]
+        }
+        assert len(corpus.calls) == len(saved) == 2
+        empty_page = saved[empty]
+        assert "request" in saved[good]
         assert "request" not in empty_page
         assert empty_page.get("extraction_attempt_id") is not None
         assert any(item["exit_status"] == "succeeded" for item in extraction.completed)
