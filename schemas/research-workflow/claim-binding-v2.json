@@ -19,6 +19,14 @@
             "maxLength": 200,
             "description": "What the claim says that the passages neither state nor make certain. Empty if nothing."
           },
+          "all_stated": {
+            "type": "boolean",
+            "description": "Whether nothing in unstated matters."
+          },
+          "outdated": {
+            "type": "boolean",
+            "description": "Whether the question is about the present and the passages say that the state in the claim has ended by today."
+          },
           "answers_question": {
             "type": "boolean",
             "description": "Whether what the passages do state answers the question about exactly what it names."
@@ -83,6 +91,8 @@
         "required": [
           "claim_id",
           "unstated",
+          "all_stated",
+          "outdated",
           "answers_question",
           "semantic_status",
           "bindings"

@@ -92,6 +92,8 @@ def test_evaluate_claims_success(service, mock_packet, monkeypatch):
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
@@ -153,6 +155,8 @@ def test_evaluate_claims_preserves_required_extraction_lineage(
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
@@ -196,6 +200,8 @@ def test_evaluate_claims_rejects_invented_claim_id(service, mock_packet, monkeyp
                     {
                         "claim_id": "00000000-0000-0000-0000-000000009999",
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [],
@@ -232,6 +238,8 @@ def test_evaluate_claims_rejects_invented_passage_id(service, mock_packet, monke
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
@@ -277,6 +285,8 @@ def test_unsupported_claim_without_binding_fails_closed(
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "unsupported",
                         "bindings": [],
@@ -386,6 +396,8 @@ def test_multiple_bindings_per_claim(service, mock_packet, monkeypatch):
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "qualified",
                         "bindings": [
@@ -496,6 +508,8 @@ def test_binding_ids_are_unique(service, mock_packet, monkeypatch):
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
@@ -672,6 +686,8 @@ def test_partial_evaluation_failure_no_partial_bindings(
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [
@@ -728,6 +744,8 @@ def test_evaluate_claims_scopes_and_bounds_local_generation(
                     {
                         "claim_id": claim_id,
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": "supported",
                         "bindings": [

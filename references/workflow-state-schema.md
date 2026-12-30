@@ -54,7 +54,7 @@ scripts/fresearch action 'oa_<uuid>'
 scripts/fresearch curate 'oa_<uuid>' --retain '<subject-uuid>' --reject-rest --reason '<reason>' --authorized-by '<human>'
 ```
 
-Limits on pages, bytes and passages have no exceptions. To change an objective, start a new run.
+The limits on pages considered and pages read have no exceptions. To change an objective, start a new run.
 
 ## State machine
 

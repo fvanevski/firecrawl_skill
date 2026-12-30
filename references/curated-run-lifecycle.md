@@ -236,7 +236,7 @@ current evaluation clock**. A date-only end bound includes the entire named day,
 but a declared end in the future does not authorize future-dated provider
 metadata. Numeric `max_age_days` freshness is similarly a closed observed-time
 interval: qualifying publication or explicit update authority must satisfy
-`reference - max_age <= timestamp <= reference`. Future publication and future
+`reference - max_age <= timestamp <= reference`, where the first day counts whole. Future publication and future
 update/modification timestamps are therefore `UNSATISFIED`, not fresh. Retrieval
 time cannot satisfy either rule. An old publication with a recent, non-future
 update can satisfy a max-age freshness obligation while still failing a recent
@@ -246,8 +246,7 @@ Only a limit on the sources, such as "published in 2024" or "updated within 90
 days", restricts which pages count. An event ("the 2022 final") or an "as of" date
 is part of the question: a page of any date can answer it, and the answer is judged
 by what the page says. For "current" and "latest", the controller sets the date to
-the day of the run, and it drops event dates that the question does not name,
-because the model does not know today's date.
+the day of the run. The model that reads the question is told today's date.
 
 ## Background evidence versus temporal satisfaction
 

@@ -23,6 +23,8 @@ from ..semantic_service import (
 logger = logging.getLogger(__name__)
 
 BINDING_SCHEMA_VERSION = 2
+# How the uncertainty of a claim starts when its passages lack part of it.
+UNSTATED = "what the passages do not state: "
 
 
 class UnusableBindings(UnusableModelAnswer, ValueError):
@@ -37,7 +39,8 @@ def _overstated(
     return bool(
         evaluation["answers_question"]
         and evaluation["semantic_status"] in {"supported", "qualified"}
-        and str(evaluation.get("unstated") or "").strip()
+        and not evaluation["outdated"]
+        and not evaluation["all_stated"]
     )
 
 
@@ -105,6 +108,7 @@ class ClaimBindingService:
                 claims=overstated,
                 evaluations=evaluations,
                 questions=questions,
+                today=today,
                 required=required,
                 provider=provider,
                 model_name=model_name,
@@ -150,6 +154,7 @@ class ClaimBindingService:
         claims: list[dict[str, Any]],
         evaluations: Mapping[str, dict[str, Any]],
         questions: Mapping[str, str],
+        today: str,
         required: Mapping[str, list[str]],
         provider: str,
         model_name: str,
@@ -192,20 +197,22 @@ class ClaimBindingService:
             model=model_name,
             schema=schema,
             system_prompt=(
-                "You correct answers so that each says only what its sources say. For "
-                "each claim you get the question, the answer, the IDs of the passages it "
+                "You correct answers so that each says only what its sources say. You get "
+                "today's date, and for each claim the question, the answer, the IDs of the passages it "
                 "cites and a reviewer's note on what the passages do not state. The note "
-                "may also say that all is well, or complain about something the passages "
-                "do state or make certain; ignore that. Take out of the answer every "
+                "may also complain about something the passages do state or make "
+                "certain; ignore that. Take out of the answer every "
                 "detail that none of its passages states or makes certain, above all "
                 "dates, versions, numbers, names and sources, and anything that rests on "
-                "it. Leave the rest word for word and add nothing. If the detail is what "
+                "it. Leave the rest word for word and add nothing. Never replace what the "
+                "answer says by something else. If the detail is what "
                 "the question asks for, or what remains does not answer the question "
                 "about exactly the thing, version, person, place and date it names, "
                 "return an empty string. Return exactly one correction for every claim."
             ),
             user_prompt=json.dumps(
                 {
+                    "today": today,
                     "claims": [
                         {
                             "claim_id": claim["claim_id"],
@@ -332,7 +339,14 @@ class ClaimBindingService:
             "neither state nor make certain, above all a date, version, number or name; "
             "leave it empty if there is nothing. That something seems likely, or that "
             "nothing contradicts it, does not make it certain; a period that covers a "
-            "date does. Then set answers_question: does what the passages do state "
+            "date does. Then set all_stated: true if nothing in unstated matters, because "
+            "it is empty, or only repeats or explains what the passages do state; false "
+            "if the claim holds any detail that they neither state nor make certain. "
+            "Then set outdated: true only if the question asks about the present, such as "
+            "who holds a post now or the current or latest version, and the claim gives "
+            "as present a state that the passages themselves say ends or is replaced on a "
+            "date that has passed by today; otherwise false. "
+            "Then set answers_question: does what the passages do state "
             "answer the question, about exactly the thing, version, person, place and "
             "date the question names? A true statement about another one does not. An "
             "unstated detail that the question does not ask for makes a claim "
@@ -401,6 +415,8 @@ class ClaimBindingService:
                 {
                     "claim_id": claim["claim_id"],
                     "unstated": "",
+                    "all_stated": True,
+                    "outdated": False,
                     "answers_question": True,
                     "semantic_status": "supported",
                     "bindings": [
@@ -466,10 +482,11 @@ class ClaimBindingService:
                     f"invalid semantic_status '{semantic_status}' for claim {claim_id_value}; "
                     f"expected one of {sorted(valid_semantic_statuses)}"
                 )
-            if not isinstance(evaluation.get("answers_question"), bool):
-                raise UnusableBindings(
-                    f"claim {claim_id_value} does not say if it answers its question"
-                )
+            for judged in ("all_stated", "outdated", "answers_question"):
+                if not isinstance(evaluation.get(judged), bool):
+                    raise UnusableBindings(
+                        f"claim {claim_id_value} has no usable {judged}"
+                    )
             bindings = evaluation.get("bindings", [])
             if not bindings:
                 raise UnusableBindings(
@@ -524,9 +541,12 @@ class ClaimBindingService:
         for claim_id_value, evaluation in evaluations.items():
             semantic_status = evaluation["semantic_status"]
             said = [notes[claim_id_value]] if claim_id_value in notes else []
-            if unstated := str(evaluation.get("unstated") or "").strip():
-                said.append(f"what the passages do not state: {unstated}")
-            if not evaluation["answers_question"]:
+            if not evaluation["all_stated"]:
+                said.append(UNSTATED + str(evaluation.get("unstated") or "").strip())
+            if evaluation["outdated"]:
+                semantic_status = SemanticStatus.UNSUPPORTED.value
+                said = ["the passages say that this has changed by today", *said]
+            elif not evaluation["answers_question"]:
                 # Its passages may well support it, but not as an answer to this.
                 semantic_status = SemanticStatus.UNSUPPORTED.value
                 said = said or ["the passages do not state the answer"]

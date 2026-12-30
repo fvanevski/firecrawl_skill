@@ -97,6 +97,8 @@ class _HonestHost:
                     {
                         "claim_id": claim["claim_id"],
                         "unstated": "",
+                        "all_stated": True,
+                        "outdated": False,
                         "answers_question": True,
                         "semantic_status": self.binding_status,
                         "bindings": [

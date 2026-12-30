@@ -790,6 +790,8 @@ def test_required_exact_passages_keep_independent_binding_relationships(
             claim_id: {
                 "claim_id": claim_id,
                 "unstated": "",
+                "all_stated": True,
+                "outdated": False,
                 "answers_question": True,
                 "semantic_status": "supported",
                 "bindings": [
@@ -831,6 +833,8 @@ def test_required_exact_passages_keep_independent_binding_relationships(
                 {
                     "claim_id": claim_id,
                     "unstated": "",
+                    "all_stated": True,
+                    "outdated": False,
                     "answers_question": True,
                     "semantic_status": "supported",
                     "bindings": [

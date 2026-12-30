@@ -8,6 +8,8 @@ left on the legacy UoW after issues #255-#258.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from itertools import accumulate
 from typing import Any
 
@@ -19,9 +21,30 @@ MAX_QUESTION_WORDS = 64
 RANKED_PASSAGES = 200
 
 
-def _word_query(word: str) -> str:
-    """Match a word and its simple plural, which ``distinct_words`` folds together."""
-    return f"'{word}' | '{word}s'" if len(word) > 2 else f"'{word}'"
+_JOINED = re.compile(r"\w+(?:[./]\w+)+")
+
+
+def _word_queries(question: str, words: Sequence[str]) -> dict[str, str]:
+    """Match each word, its simple plural, and the longer word it is part of.
+
+    PostgreSQL keeps ``node.js`` and ``3.15.3`` as one word each. A question's
+    ``3.15`` also has to find ``3.15.3``.
+    """
+    joined = _JOINED.findall(question.lower())
+    return {
+        word: " | ".join(
+            [
+                f"'{word}'",
+                *([f"'{word}s'"] if len(word) > 2 else []),
+                *(
+                    f"'{whole}':*"
+                    for whole in dict.fromkeys(joined)
+                    if word in distinct_words(whole)
+                ),
+            ]
+        )
+        for word in words
+    }
 
 
 class PostgresCorpusQueryRepository:
@@ -92,6 +115,7 @@ class PostgresCorpusQueryRepository:
         words = distinct_words(query)[:MAX_QUESTION_WORDS]
         if not words:
             return []
+        matching = _word_queries(query, words)
         domain = filters.get("domain")
         source_type = filters.get("source_type")
         date_from = filters.get("date_from")
@@ -105,7 +129,7 @@ class PostgresCorpusQueryRepository:
                     "WHERE search_vector @@ to_tsquery('simple',%s))"
                     for _ in words
                 ),
-                [_word_query(word) for word in words],
+                [matching[word] for word in words],
             )
             total, *counts = cur.fetchone()
             weights = {
@@ -154,9 +178,9 @@ class PostgresCorpusQueryRepository:
                     *(
                         value
                         for word in found
-                        for value in (_word_query(word), weights[word])
+                        for value in (matching[word], weights[word])
                     ),
-                    "|".join(f"({_word_query(word)})" for word in telling),
+                    "|".join(f"({matching[word]})" for word in telling),
                     self.__parser_version,
                     self.__normalization_version,
                     self.__chunker_version,

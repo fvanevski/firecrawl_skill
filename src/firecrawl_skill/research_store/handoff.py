@@ -12,6 +12,7 @@ from typing import Any
 
 from firecrawl_skill.research_domain.registry import load_model
 
+from .assessment.binding import UNSTATED
 from .assessment.coverage import summarize_coverage
 from .assessment.validation import bounded_citation_ready_output
 from .completion_provenance import (
@@ -89,7 +90,7 @@ def build_handoff(
         )
     elif packet is None and not unmet:
         limitations.append("the run ended before any evidence was checked")
-    limitations += _disagreements(evidence)
+    limitations += _doubts(evidence)
     if status.state == "partial" and status.error:
         limitations.append(status.error)
     return {
@@ -116,18 +117,26 @@ def build_handoff(
     }
 
 
-def _disagreements(packet: Mapping[str, Any]) -> list[str]:
-    """Name each answer that one of its own sources contradicts."""
+def _doubts(packet: Mapping[str, Any]) -> list[str]:
+    """Name each answer that its own sources contradict or do not fully state."""
     contradicted = {
         str(binding["claim_id"])
         for binding in packet.get("claim_evidence_bindings", ())
         if binding["relationship"] == "contradicts"
     }
+    answers = [
+        claim
+        for claim in packet.get("claims", ())
+        if claim["semantic_status"] in {"supported", "qualified"}
+    ]
     return [
         f"one of the cited sources contradicts this answer: {claim['statement']}"
-        for claim in packet.get("claims", ())
+        for claim in answers
         if str(claim["claim_id"]) in contradicted
-        and claim["semantic_status"] in {"supported", "qualified"}
+    ] + [
+        f"the cited sources do not state all of this answer: {claim['statement']}"
+        for claim in answers
+        if UNSTATED in (claim.get("uncertainty") or "")
     ]
 
 

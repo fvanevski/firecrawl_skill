@@ -26,7 +26,6 @@ from firecrawl_skill.research_store.smart_objective_intent import (
     interpret_smart_objective,
 )
 from firecrawl_skill.research_domain.models import ExecutionMode
-from firecrawl_skill.research_store.plan_recency import TemporalPlanTransportError
 from firecrawl_skill.research_store.recency import normalize_recency_window
 
 
@@ -748,8 +747,8 @@ def test_provider_unrepresentable_plan_degrades_to_unbounded_discovery() -> None
     )
 
 
-def test_future_start_still_fails_instead_of_becoming_past_recency() -> None:
-    with pytest.raises(TemporalPlanTransportError, match="future"):
+def test_a_future_start_never_becomes_a_filter_on_the_past() -> None:
+    assert (
         plan_query_recency_tbs(
             {
                 "freshness_requirement": {
@@ -759,6 +758,8 @@ def test_future_start_still_fails_instead_of_becoming_past_recency() -> None:
             },
             evaluated_at=CLOCK_fallback_temporal,
         )
+        is None
+    )
 
 
 def test_materialized_range_activates_publication_authority() -> None:

@@ -118,7 +118,7 @@ Then continue the run. Nothing else waits for a person:
 - **Unclear wording.** The model takes the most likely meaning. What it assumed is listed under `objective_authority` in the handoff.
 - **Dates.** The model copies the period from the question and the program works out the dates from today's date. Dates in a question are one of: published in a period, published or updated in a period, an event in a period, or the state on a day. Only the first two limit which pages count. A question cannot ask for a publication period and a separate update period at once; use two questions.
 - **No page with a date in the period, or a named page that cannot be used.** The run ends `partial` after its last round, and the handoff's `limitations` give the reason.
-- **Limits on pages, bytes and passages.** Going over one fails; there is no exception to approve.
+- **Limits on pages considered and pages read.** Going over one fails; there is no exception to approve.
 
 To change an objective, start a new run. A question that an older version left waiting is closed as `superseded` by the next `continue`, and the run goes on.
 

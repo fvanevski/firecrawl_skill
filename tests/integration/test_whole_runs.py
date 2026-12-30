@@ -92,6 +92,7 @@ class World:
         self.extra_citations: list[str] = []
         self.beside_the_question = False
         self.last_disagrees = False
+        self.outdated = False
         self.invented = ""
         self.no_answers: set[str] = set()
         self.corrected: Any = lambda answer: answer
@@ -356,10 +357,12 @@ class World:
                 {
                     "claim_id": claim["claim_id"],
                     "unstated": (
-                        "the date"
+                        unstated := "the date"
                         if self.beside_the_question
                         else self.invented * (self.invented in claim["statement"])
                     ),
+                    "all_stated": not unstated,
+                    "outdated": self.outdated,
                     "answers_question": not self.beside_the_question
                     and claim["statement"] not in self.no_answers,
                     "semantic_status": self.verdict[0],
@@ -1886,7 +1889,37 @@ def test_a_remark_that_changes_nothing_stays_with_the_answer(lab: Any) -> None:
     assert result["lifecycle_state"] == "completed", result
     claims = result["handoff"]["citation_ready"]["claims"]
     assert all("Ada" in claim["uncertainty"] for claim in claims)
+    said = result["handoff"]["limitations"]
+    assert len(said) == 2 and all("do not state all" in text for text in said)
     assert world.events["bindings"] == 1
+
+
+def test_a_state_that_has_ended_does_not_answer_a_question_about_now(lab: Any) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
+    world.outdated = True
+    world.invented = INVENTED
+    result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    (gap,) = _open_questions(result).values()
+    assert "has changed by today" in gap
+    assert world.events["corrections"] == 0
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        ("Is Node.js 26 LTS?", "Node.js 26 is LTS."),
+        ("Zeddb 3.15 came out in?", "Zeddb 3.15.3 came out in May."),
+        ("Does Zeddb speak TCP/IP?", "Zeddb speaks tcp/ip only."),
+    ],
+)
+def test_a_saved_page_is_found_by_part_of_a_joined_word(
+    lab: Any, question: str, answer: str
+) -> None:
+    run = lab(World({question: answer}, [_pages("docs", answer, OTHER)]))
+    _assert_completed(run.run("run", question), run.world, answer)
+    run.world.down.add("search")
+    _assert_completed(run.run("run", question), run.world, answer)
 
 
 def test_a_run_goes_on_after_trouble_with_a_correction(lab: Any) -> None:
@@ -2234,6 +2267,13 @@ def test_a_period_in_the_question_has_to_be_met(
     if days_ago == 20:
         _assert_completed(result, run.world, ANSWER)
         return
+    _assert_ended_without(result, "the period the question sets")
+
+
+def test_a_period_that_has_not_begun_ends_with_that_reason(lab: Any) -> None:
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.temporal = {"kind": "published", "start": f"{_today(-40)}"}
+    result = run.run("run", QUESTION)
     _assert_ended_without(result, "the period the question sets")
 
 
