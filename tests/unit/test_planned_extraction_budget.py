@@ -625,11 +625,8 @@ def test_a_selection_made_before_a_crash_is_used_without_a_new_search(
 
     assert result.outcome is StageOutcome.CONTINUE
     assert len(acquisition.calls) == 1
-    assert len(policy.calls) == 2
-    assert (
-        policy.calls[1]["selected_candidate_ids"]
-        == policy.calls[0]["selected_candidate_ids"]
-    )
+    # It was accepted once; a second record could contradict the first.
+    assert len(policy.calls) == 1
     assert resumed_context["extraction_attempt_count"] == 2
     assert len(_chosen(policy)) == 2
     assert len(run_service.transitions) == 1

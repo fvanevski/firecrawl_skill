@@ -282,13 +282,11 @@ class ResearchWorkflowController:
                         self.retained_review.evaluate_curated(
                             status,
                             bundle,
-                            evaluated_at=policy.evaluated_at,
                         )
                         if policy.curated
                         else self.retained_review.evaluate(
                             status,
                             bundle,
-                            evaluated_at=policy.evaluated_at,
                         )
                     )
                     response = self._apply_retained_decision(

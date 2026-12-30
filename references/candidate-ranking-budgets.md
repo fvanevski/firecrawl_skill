@@ -20,7 +20,7 @@ Candidate/corpus limits are evaluated in three persisted phases. Canonical contr
 2. `post_extraction`: the retained pages and extraction attempts in PostgreSQL are checked after reading.
 3. `completion_admission`: the exact evidence-eligible/completion-critical PostgreSQL subject set is checked while the run lifecycle row is locked, before admission to completion-critical membership.
 
-The limits are candidate count and extraction attempts. They hold for everyone: nobody can approve an exception, and going over one fails the check.
+The limits are the pages considered while choosing, checked before reading, and extraction attempts. Saved pages do not count: using them again costs nothing, and a run takes at most 40 saved passages. They hold for everyone: nobody can approve an exception, and going over one fails the check.
 
 The check also records the bytes and chunks of the pages, but does not limit them. Until December 2026 it did (5 MB and 2,000 chunks). By then the pages were already stored and queued for indexing, so the limit saved nothing, and one large saved page failed every later question that used it.
 

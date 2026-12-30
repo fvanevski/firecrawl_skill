@@ -137,11 +137,12 @@ def test_hard_preview_failure_stays_acquiring(promotion_config: StoreConfig) -> 
         f"https://apnews.com/article/hard-297-{i}-{uuid4().hex}" for i in range(4)
     )
     runs, promotions, curated, external_id, run_id, _revision = _drive_to_retained(
-        promotion_config, CandidateBudget(max_candidates=2), urls
+        promotion_config, CandidateBudget(max_exploratory_extraction_attempts=2), urls
     )
 
     with pytest.raises(
-        CuratedRunError, match="max_candidates observed=4 exceeds limit=2"
+        CuratedRunError,
+        match="max_exploratory_extraction_attempts observed=4 exceeds limit=2",
     ):
         curated.seal_acquisition(external_id)
 
@@ -362,13 +363,14 @@ def _completion_check(service: AssetPromotionService, run_id: UUID) -> dict:
 
 
 def test_pages_over_a_limit_are_not_sealed(
-    promotion_config: StoreConfig,
+    promotion_config: StoreConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _corpus, runs, status, _manifest = _seed_retained_assets(promotion_config)
     run_id = status.id
     revision = status.lifecycle_revision
-    budget = replace(CandidateBudget(), max_candidates=0)
+    budget = replace(CandidateBudget(), max_exploratory_extraction_attempts=2)
     service = AssetPromotionService(runs.uow_factory, candidate_budget=budget)
+    monkeypatch.setattr(service.candidate_policy_service, "_attempts", lambda *_: 3)
 
     with pytest.raises(CandidateBudgetHardRejected) as exc_info:
         service.prepare_for_indexing(run_id, lifecycle_revision=revision)
@@ -376,7 +378,9 @@ def test_pages_over_a_limit_are_not_sealed(
     assert service.get_active_seal(run_id) is None
     check = _completion_check(service, run_id)
     assert exc_info.value.context.check_id == UUID(check["id"])
-    assert [item["limit_name"] for item in check["violations"]] == ["max_candidates"]
+    assert [item["limit_name"] for item in check["violations"]] == [
+        "max_exploratory_extraction_attempts"
+    ]
 
     assert service.get_active_seal(run_id) is None
     assert runs.status(run_id=run_id).state == "indexing"

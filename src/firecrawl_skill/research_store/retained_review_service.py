@@ -32,10 +32,6 @@ from .run_service import ResearchRunService, RunStatus
 from .semantic_service import SemanticCallService, UnusableModelAnswer
 from .smart_orchestrator import PlanningBundle
 from .temporal_coverage import TemporalCoverageUnsatisfied
-from .temporal_policy import (
-    has_temporal_obligations,
-    passage_temporally_qualifies,
-)
 from .url import canonicalize_url
 
 _RETAINED_SELECTION_EVENT = "controller.retained_selection_recorded"
@@ -123,8 +119,6 @@ class RetainedReviewService:
         self,
         status: RunStatus,
         bundle: PlanningBundle,
-        *,
-        evaluated_at: Any,
     ) -> RetainedEvaluation:
         existing = self.load_evaluation(status.id)
         if existing is not None:
@@ -151,16 +145,6 @@ class RetainedReviewService:
             )
             self._record_evaluation(status, evaluation)
             return evaluation
-
-        temporal_insufficiency = self._temporal_precheck(
-            status,
-            bundle,
-            selection,
-            evaluated_at=evaluated_at,
-        )
-        if temporal_insufficiency is not None:
-            self._record_evaluation(status, temporal_insufficiency)
-            return temporal_insufficiency
 
         try:
             evaluation = self._prepare_evidence(status, bundle, selection)
@@ -193,8 +177,6 @@ class RetainedReviewService:
         self,
         status: RunStatus,
         bundle: PlanningBundle,
-        *,
-        evaluated_at: Any,
     ) -> RetainedEvaluation:
         """Evaluate only the retained subset surviving a completed curation action."""
         existing = self.load_evaluation(status.id)
@@ -213,15 +195,6 @@ class RetainedReviewService:
             )
             self._record_evaluation(status, evaluation)
             return evaluation
-        temporal_insufficiency = self._temporal_precheck(
-            status,
-            bundle,
-            curated,
-            evaluated_at=evaluated_at,
-        )
-        if temporal_insufficiency is not None:
-            self._record_evaluation(status, temporal_insufficiency)
-            return temporal_insufficiency
         try:
             evaluation = self._prepare_evidence(status, bundle, curated)
         except UnusableModelAnswer as exc:
@@ -346,49 +319,6 @@ class RetainedReviewService:
             )
             uow.commit()
         return selected
-
-    def _temporal_precheck(
-        self,
-        status: RunStatus,
-        bundle: PlanningBundle,
-        selection: list[dict[str, str]],
-        *,
-        evaluated_at: Any,
-    ) -> RetainedEvaluation | None:
-        spec = serialize_model(bundle.spec)
-        if not has_temporal_obligations(spec):
-            return None
-        if getattr(evaluated_at, "tzinfo", None) is None:
-            raise ControllerBlockedError(
-                "persisted controller evaluation clock is timezone-naive"
-            )
-        chunk_ids = [UUID(item["chunk_id"]) for item in selection]
-        _execution, passages = self.corpus_service.select_run_passages(
-            status.id,
-            chunk_ids,
-            max_tokens=3000,
-            max_passages=min(20, len(chunk_ids)),
-        )
-        qualifying = [
-            passage
-            for passage in passages
-            if passage_temporally_qualifies(
-                passage,
-                spec,
-                now=evaluated_at,
-            )
-        ]
-        if qualifying:
-            return None
-        return RetainedEvaluation(
-            "insufficient",
-            (
-                "retained evidence does not satisfy temporal obligations at "
-                "the persisted controller evaluation clock"
-            ),
-            len(selection),
-            temporal_authority="publication_or_explicit_update",
-        )
 
     def _without_usable_answer(
         self, status: RunStatus, exc: UnusableModelAnswer, count: int

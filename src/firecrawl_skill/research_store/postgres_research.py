@@ -457,9 +457,7 @@ class PostgresResearchRepository:
                     f"expected {expected_revision}, current {current_revision}"
                 )
             if state in {"completed", "partial", "failed", "cancelled"}:
-                raise ValueError(
-                    "research run mode change rejected: terminal runs must be reopened"
-                )
+                raise ValueError("research run mode change rejected: the run has ended")
             if current_mode == next_mode:
                 raise ValueError(
                     "research run mode change rejected: next mode equals current mode"

@@ -23,6 +23,10 @@ from ..semantic_service import (
 logger = logging.getLogger(__name__)
 
 BINDING_SCHEMA_VERSION = 2
+_PRESENT = (
+    "A page that shows a state as present makes it certain for today, unless a "
+    "passage says that it has ended or was due to end by today. "
+)
 # How the uncertainty of a claim starts when its passages lack part of it.
 UNSTATED = "what the passages do not state: "
 
@@ -201,7 +205,7 @@ class ClaimBindingService:
                 "today's date, and for each claim the question, the answer, the IDs of the passages it "
                 "cites and a reviewer's note on what the passages do not state. The note "
                 "may also complain about something the passages do state or make "
-                "certain; ignore that. Take out of the answer every "
+                "certain; ignore that. " + _PRESENT + "Take out of the answer every "
                 "detail that none of its passages states or makes certain, above all "
                 "dates, versions, numbers, names and sources, and anything that rests on "
                 "it. Leave the rest word for word and add nothing. Never replace what the "
@@ -339,13 +343,16 @@ class ClaimBindingService:
             "neither state nor make certain, above all a date, version, number or name; "
             "leave it empty if there is nothing. That something seems likely, or that "
             "nothing contradicts it, does not make it certain; a period that covers a "
-            "date does. Then set all_stated: true if nothing in unstated matters, because "
+            "date does. "
+            + _PRESENT
+            + "Then set all_stated: true if nothing in unstated matters, because "
             "it is empty, or only repeats or explains what the passages do state; false "
             "if the claim holds any detail that they neither state nor make certain. "
             "Then set outdated: true only if the question asks about the present, such as "
             "who holds a post now or the current or latest version, and the claim gives "
-            "as present a state that the passages themselves say ends or is replaced on a "
-            "date that has passed by today; otherwise false. "
+            "as present a state that, by the passages themselves, ended or was due, planned "
+            "or scheduled to end or be replaced on a date that has passed by today; "
+            "otherwise false. "
             "Then set answers_question: does what the passages do state "
             "answer the question, about exactly the thing, version, person, place and "
             "date the question names? A true statement about another one does not. An "

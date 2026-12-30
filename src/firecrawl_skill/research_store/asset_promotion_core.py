@@ -421,7 +421,7 @@ class _AssetPromotionCoreMixin:
                 reason_code="candidate_budget_admitted_to_completion_barrier",
                 reason=(
                     "Exact proposed completion set passed the persisted candidate "
-                    "budget check or explicit soft-limit override"
+                    "budget check"
                 ),
             )
             self._after_promotion_step(

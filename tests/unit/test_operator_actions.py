@@ -178,16 +178,16 @@ def _check(*limits: str, revision: int = 7) -> dict[str, Any]:
 def test_pages_over_a_limit_are_rejected_with_the_limit_named() -> None:
     run_id = uuid4()
     outcome = classify_persisted_completion_admission(
-        _Policy([_check("max_total_bytes")]), run_id, 7
+        _Policy([_check("max_candidates")]), run_id, 7
     )
     assert isinstance(outcome, CandidateBudgetHardRejected)
     assert outcome.context.run_id == run_id
     assert outcome.context.scope_fingerprint == "a" * 64
-    assert outcome.context.violated_limits == ("max_total_bytes",)
+    assert outcome.context.violated_limits == ("max_candidates",)
 
 
 def test_a_check_of_an_older_revision_says_nothing_about_this_one() -> None:
-    policy = _Policy([_check("max_total_bytes")])
+    policy = _Policy([_check("max_candidates")])
     assert classify_persisted_completion_admission(policy, uuid4(), 8) is None
 
 

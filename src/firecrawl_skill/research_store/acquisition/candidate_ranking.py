@@ -2,7 +2,7 @@
 
 The module is deliberately pure: it classifies persisted candidate metadata,
 computes deterministic ranking scores, and evaluates candidate/corpus budgets.
-PostgreSQL persistence and override authorization live in
+PostgreSQL persistence lives in
 ``firecrawl_skill.research_store.candidate_policy_service``.
 """
 

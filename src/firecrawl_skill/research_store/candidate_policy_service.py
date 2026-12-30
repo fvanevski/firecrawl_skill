@@ -44,9 +44,11 @@ class BudgetMetrics:
             "per_asset_chunk_counts": dict(sorted(self.per_asset_chunk_counts.items())),
         }
 
-    def check(self, budget: CandidateBudget) -> BudgetCheckResult:
+    def check(self, budget: CandidateBudget, phase: str) -> BudgetCheckResult:
+        # Later checks also count saved pages, which cost nothing to use again.
+        choosing = phase == "pre_extraction"
         return check_corpus_budget(
-            self.candidate_count,
+            self.candidate_count if choosing else 0,
             self.extraction_attempts,
             budget=budget,
         )
@@ -376,7 +378,7 @@ class CandidatePolicyService:
             self._attempts(cursor, run_id),
             measured.per_asset_chunk_counts,
         )
-        result = metrics.check(budget)
+        result = metrics.check(budget, "completion_admission")
         scope = {"subject_ids": sorted(metrics.per_asset_chunk_counts)}
         digest = _check_digest(
             run_id,
@@ -437,7 +439,7 @@ class CandidatePolicyService:
             self._attempts(cursor, run_id),
             measured.per_asset_chunk_counts,
         )
-        result = metrics.check(budget)
+        result = metrics.check(budget, "completion_admission")
         scope = {"subject_ids": sorted(metrics.per_asset_chunk_counts)}
         digest = _check_digest(
             run_id,
@@ -512,7 +514,7 @@ class CandidatePolicyService:
         invocation_id: UUID | None = None,
         lifecycle_revision: int | None = None,
     ) -> BudgetDecision:
-        result = metrics.check(budget)
+        result = metrics.check(budget, phase)
         digest = _check_digest(
             run_id, phase, lifecycle_revision, metrics, budget, scope, result
         )

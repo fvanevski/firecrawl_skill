@@ -204,6 +204,8 @@ class World:
 
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
+        # Some model servers refuse a request with this keyword.
+        assert '"format":' not in json.dumps(schema)
         prompt = body["messages"][-1]["content"]
         self.prompts.append((body["messages"][0]["content"], prompt))
         for field, step in (
@@ -2146,6 +2148,30 @@ def test_a_very_large_page_does_not_stop_this_or_a_later_run(lab: Any) -> None:
     _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
 
 
+def test_many_saved_pages_that_do_not_answer_leave_room_for_new_ones(lab: Any) -> None:
+    other = "Which default port of Zeddb is what?"
+    saved = [
+        f"What is the default port of Zeddb? Note {n} is silent." for n in range(45)
+    ]
+    world = World({other: "Nobody says."}, [])
+    run = lab(world)
+    for number in range(5):
+        pages = _pages(f"old{number}", *saved[number * 9 : number * 9 + 9])
+        world.pages |= pages
+        world.rounds = [pages]
+        run.run("run", f"{other} {number}")
+    world.answers = {QUESTION: ANSWER}
+    new = _pages("new", ANSWER, *[f"Port page {n}." for n in range(8)])
+    world.pages |= new
+    world.rounds = [new]
+    _assert_completed(run.run("run", QUESTION), world, ANSWER)
+    ((kept,),) = run.sql(
+        "SELECT max(candidate_count) FROM corpus_budget_checks "
+        "WHERE phase='completion_admission'"
+    )
+    assert kept > 40
+
+
 def test_a_page_read_too_long_ago_does_not_answer_without_a_search(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
     _assert_completed(run.run("run", QUESTION), run.world, ANSWER)
@@ -2364,6 +2390,34 @@ def test_a_run_an_older_version_left_waiting_goes_on(lab: Any, kind: str) -> Non
         )
     _assert_completed(run.run("continue", run_id), run.world, ANSWER)
     assert run.sql("SELECT status FROM operator_actions") == [("superseded",)]
+
+
+def test_a_page_selection_an_older_version_left_waiting_is_read(lab: Any) -> None:
+    """Older versions kept too many generic pages back until a person agreed."""
+    run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
+    run.world.stop_at("scrape")
+    run_id = run.kill(run.start("run", QUESTION))
+    # The older version recorded other details, so its check has another digest.
+    trigger = "ALTER TABLE corpus_budget_checks {} TRIGGER USER"
+    with connect(run.dsn) as connection:
+        connection.execute(trigger.format("DISABLE"))
+        connection.execute(
+            """UPDATE corpus_budget_checks SET content_sha256=repeat('a',64),
+           accepted_without_override=false, soft_violations=
+           '[{"limit_name": "max_generic_page_share", "message": "too many"}]'"""
+        )
+        connection.execute(trigger.format("ENABLE"))
+        # The older version waited before it began to read the pages.
+        connection.execute("ALTER TABLE research_run_transitions DISABLE TRIGGER USER")
+        connection.execute(
+            "DELETE FROM research_run_transitions WHERE next_state='extracting'"
+        )
+        connection.execute("ALTER TABLE research_run_transitions ENABLE TRIGGER USER")
+        connection.execute(
+            "UPDATE research_runs SET state='acquiring', "
+            "lifecycle_revision=lifecycle_revision-1"
+        )
+    _assert_completed(run.run("continue", run_id), run.world, ANSWER)
 
 
 def test_unclear_wording_does_not_stop_a_run(lab: Any) -> None:

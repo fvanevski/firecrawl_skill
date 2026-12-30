@@ -721,7 +721,8 @@ class DeterministicPlannedAcquisitionStage:
                 candidate_targets[str(selected_id)]
             )
 
-        if policy_rankings_by_candidate:
+        # A restored selection was accepted before, perhaps by an older version.
+        if policy_rankings_by_candidate and replay is None:
             policy_rankings = list(policy_rankings_by_candidate.values())
             policy_scope = pre_extraction_scope(
                 policy_rankings,

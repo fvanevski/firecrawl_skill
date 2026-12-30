@@ -115,6 +115,25 @@ def schema_errors(value, schema, path="$"):
     return validate_structured_payload(value, schema, path)
 
 
+def _sent_schema(schema, names=False):
+    """Leave out ``format``, which some model servers refuse.
+
+    It only guides the answer: the code checks every ID, address and date itself.
+    ``names`` says that the keys are field names, not keywords.
+    """
+    if isinstance(schema, list):
+        return [_sent_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: value
+        if key in {"enum", "const", "default"} and not names
+        else _sent_schema(value, not names and key in {"properties", "$defs"})
+        for key, value in schema.items()
+        if names or key != "format"
+    }
+
+
 def provider_config(provider, model=None):
     if provider == "local":
         return {
@@ -332,7 +351,7 @@ def call_structured(
                 "json_schema": {
                     "name": "firecrawl_result",
                     "strict": True,
-                    "schema": schema,
+                    "schema": _sent_schema(schema),
                 },
             }
             if attempt_number > 1:

@@ -393,7 +393,6 @@ def test_restart_from_retained_coverage_decision_is_deterministic(
     evaluation = workflow.retained_review.evaluate(
         status,
         bundle,
-        evaluated_at=policy.evaluated_at,
     )
     assert evaluation.outcome == "sufficient"
     status = workflow._transition(
@@ -441,7 +440,6 @@ def test_restart_after_retained_membership_seal_reuses_exact_authority(
     evaluation = workflow.retained_review.evaluate(
         status,
         bundle,
-        evaluated_at=policy.evaluated_at,
     )
     assert evaluation.outcome == "sufficient"
     status = workflow._transition(
