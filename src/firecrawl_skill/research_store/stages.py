@@ -213,8 +213,12 @@ _DECISION_TO_STATE: dict[str, str] = {
 def _coverage_decision(
     overall_status: str,
     budget_exhausted: bool = False,
+    only_disputes_open: bool = False,
 ) -> tuple[str, str]:
     """Determine the next action based on coverage status.
+
+    A disputed answer gets no further search: asking again only repeats the
+    check until it overlooks the disagreement.
 
     Returns:
         (decision_type, reason) — one of:
@@ -234,6 +238,9 @@ def _coverage_decision(
 
     if overall_status == "blocked":
         return (STRATEGY_DECISION_FAIL, "coverage_blocked")
+
+    if only_disputes_open:
+        return (STRATEGY_DECISION_PARTIAL, "answers_disputed")
 
     # partial or insufficient — continue acquiring
     if overall_status in ("partial", "insufficient", "unassessed"):

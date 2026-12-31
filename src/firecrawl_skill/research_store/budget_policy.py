@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 
@@ -32,6 +32,7 @@ POLICY_PATH = (
     if _REPOSITORY_POLICY_PATH.is_file()
     else _PACKAGED_POLICY_PATH
 )
+PRIMARY_SOURCE_CLASS = "primary or controlling source"
 TIER_ORDER = ("focused", "standard", "intensive")
 
 
@@ -242,6 +243,14 @@ class BudgetPolicy:
                 tier_index = max(tier_index, TIER_ORDER.index(minimum_tier))
         selected_tier = TIER_ORDER[tier_index]
         policy_caps = self.profiles[selected_tier]
+        # One search finds little for several unrelated questions. Each gets its
+        # own, and one more stays for a follow-up.
+        policy_caps = replace(
+            policy_caps,
+            max_search_branches=max(
+                policy_caps.max_search_branches, len(spec.questions) + 1
+            ),
+        )
         supplied = dict(user_limits or {})
         cap_names = {item.name for item in fields(ResourceCaps)}
         rejections = []
@@ -408,7 +417,7 @@ def conservative_research_spec(objective: str, research_archetype: str) -> Resea
         time_window=TimeWindow(None, None, "as stated in objective", "unassessed"),
         freshness_requirements=freshness,
         required_source_classes=(
-            SourceRequirement(stable_id("source"), "primary or controlling source", 1),
+            SourceRequirement(stable_id("source"), PRIMARY_SOURCE_CLASS, 1),
         ),
         corroboration_requirements=corroboration,
         contradiction_requirements=contradiction,

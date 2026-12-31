@@ -11,6 +11,7 @@ _WORD = re.compile(r"\w+")
 _K1 = 1.2
 _B = 0.75
 BEST_FIRST = 4
+BEST_FIRST_PER_QUESTION = 2
 
 
 def _terms(text: str) -> list[str]:
@@ -92,16 +93,17 @@ def rank_passages(questions: Sequence[str], texts: Sequence[str]) -> list[int]:
 
 def share_between_pages[Passage](
     ranked: Sequence[tuple[Passage, Hashable]],
+    questions: int = 1,
 ) -> list[Passage]:
     """Reorder ``(passage, page)`` pairs, best first, so that every page is heard.
 
-    The few best passages come first, then the best of each page, then the rest.
-    Otherwise one long page can use up every place and hide what the others say.
+    The few best passages come first, more of them for many questions, then the
+    best of each page, then the rest. Otherwise one long page can use up every
+    place and hide what the others say.
     """
     best_of_page: dict[Hashable, Passage] = {}
     for passage, page in ranked:
         best_of_page.setdefault(page, passage)
     passages = [passage for passage, _ in ranked]
-    return list(
-        dict.fromkeys([*passages[:BEST_FIRST], *best_of_page.values(), *passages])
-    )
+    best = passages[: max(BEST_FIRST, BEST_FIRST_PER_QUESTION * questions)]
+    return list(dict.fromkeys([*best, *best_of_page.values(), *passages]))

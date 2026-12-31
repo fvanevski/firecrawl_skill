@@ -19,7 +19,10 @@ from firecrawl_skill.research_domain.models import (
     SemanticStatus,
 )
 from firecrawl_skill.research_domain.registry import load_model
-from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY
+from firecrawl_skill.research_store.budget_policy import (
+    DEFAULT_POLICY,
+    PRIMARY_SOURCE_CLASS,
+)
 
 from .assessment.claims import ClaimManifestService
 from .assessment.coverage import CoverageService
@@ -143,10 +146,6 @@ class EvidencePreparationService:
     MAX_POOL_PASSAGES = 50
     MAX_POOL_TOKENS = 16000
     ANSWERING_FIRST = 8
-
-    # Uncited passages kept in the packet as context.
-    MAX_CONTEXT_PASSAGES = 20
-    MAX_CONTEXT_TOKENS = 3000
 
     def __init__(
         self,
@@ -484,7 +483,8 @@ class EvidencePreparationService:
         """Return the passages that supported an answer in the round before.
 
         Every round answers all questions again, so without them a page found
-        later could replace a good answer with a worse one.
+        later could replace a good answer with a worse one. For the same reason
+        the passages on both sides of a disputed answer are kept.
         """
         packet = self.evidence.export_packet(run_id)
         while packet and not packet["payload"]["claim_evidence_bindings"]:
@@ -500,20 +500,21 @@ class EvidencePreparationService:
         return {
             UUID(str(passage_id))
             for binding in packet["payload"]["claim_evidence_bindings"]
-            if exact_source_binding_is_authoritative(
+            if status[binding["claim_id"]] == "contradicted"
+            or exact_source_binding_is_authoritative(
                 status[binding["claim_id"]], binding["relationship"]
             )
             for passage_id in binding["passage_ids"]
         }
 
     def _passage_pool(
-        self, ranked: list[tuple[UUID, UUID]], answering: set[UUID]
+        self, ranked: list[tuple[UUID, UUID]], answering: set[UUID], questions: int
     ) -> list[UUID]:
         """Take what answered before, then the best passages of every page."""
 
         kept = [chunk_id for chunk_id, _ in ranked if chunk_id in answering]
         pool = dict.fromkeys(
-            [*kept[: self.ANSWERING_FIRST], *share_between_pages(ranked)]
+            [*kept[: self.ANSWERING_FIRST], *share_between_pages(ranked, questions)]
         )
         return list(pool)[: self.MAX_POOL_PASSAGES]
 
@@ -575,10 +576,11 @@ class EvidencePreparationService:
 
         temporal_required = has_temporal_obligations(spec)
         temporal_reference = datetime.now(timezone.utc)
+        questions = [str(item.get("text", "")) for item in semantic_items]
         ranked_chunks = self._rank_run_chunks(
             run_id=run_id,
             ordered_assets=ordered_assets,
-            questions=[str(item.get("text", "")) for item in semantic_items],
+            questions=questions,
             spec=spec,
             now=temporal_reference,
         )
@@ -644,6 +646,7 @@ class EvidencePreparationService:
             chunk_ids = self._passage_pool(
                 [(chunk_id, page[chunk_id]) for chunk_id, _ in ranked_chunks],
                 self._answering_passages(run_id),
+                len(questions),
             )
             owner = dict(ranked_chunks)
             chunk_to_candidate = {chunk_id: owner[chunk_id] for chunk_id in chunk_ids}
@@ -832,10 +835,14 @@ class EvidencePreparationService:
         claim_fields = schema["properties"]["claims"]["items"]["properties"]
         allow_only_ids(claim_fields["coverage_item_id"], allowed_item_ids)
         allow_only_ids(claim_fields["source_passage_ids"], offered_ids)
-        required_authority_classes = [
-            str(requirement["source_class"])
-            for requirement in spec.get("required_source_classes", ())
+        requirements = spec.get("required_source_classes", ())
+        check_sources = any(
+            r["source_class"] == PRIMARY_SOURCE_CLASS for r in requirements
+        )
+        other_classes = [
+            r for r in requirements if r["source_class"] != PRIMARY_SOURCE_CLASS
         ]
+        required_authority_classes = [str(r["source_class"]) for r in other_classes]
         claim_fields["authority_class"]["enum"] = sorted(
             {*required_authority_classes, "unclassified"}
         )
@@ -859,7 +866,7 @@ class EvidencePreparationService:
                 }
                 for item in semantic_items
             ],
-            "required_source_classes": spec.get("required_source_classes", []),
+            "required_source_classes": other_classes,
             "temporal_policy": {
                 "bounded": temporal_required,
                 "publication_window": (
@@ -947,7 +954,8 @@ class EvidencePreparationService:
                 "comparison, reasons or trade-offs, use passages from different sources "
                 "where they agree, and leave out a point on which they contradict each "
                 "other. For a single fact, cite one passage, or two from different "
-                "sources. Do not infer consequences or add anything the passages do not "
+                "sources. Prefer the owner's own publication when it states the answer directly. "
+                "Do not infer consequences or add anything the passages do not "
                 "state. If no supplied passage states an answer, set answered=false, "
                 "source_passage_ids=[] and an empty statement, and say in gap what "
                 "information is missing. Never write a statement saying that the answer "
@@ -1040,14 +1048,21 @@ class EvidencePreparationService:
                 )
             )
 
+        spec_model = load_model(spec)
+        budget = DEFAULT_POLICY.evaluate(
+            spec_model,
+            spec_revision=1,
+            run_revision=run_revision,
+        )
         if not exact_requirements:
             passages = self._packet_passages(
-                passages,
+                semantic_passages,
                 cited_ids={
                     passage_id
                     for item_id in answered_ids
                     for passage_id in by_item[item_id]["source_passage_ids"]
                 },
+                max_tokens=budget.effective_caps.max_evidence_packet_tokens,
             )
         candidate_rows = [
             _evidence_candidate_row(
@@ -1059,12 +1074,6 @@ class EvidencePreparationService:
             )
             for passage in passages
         ]
-        spec_model = load_model(spec)
-        budget = DEFAULT_POLICY.evaluate(
-            spec_model,
-            spec_revision=1,
-            run_revision=run_revision,
-        )
         packet = self.evidence.build_evidence_packet(
             run_id=run_id,
             research_spec_id=research_spec_id,
@@ -1109,6 +1118,7 @@ class EvidencePreparationService:
                 )
         initial_revision = self.evidence.persist_packet(packet)
 
+        primary_sources: dict[str, set[str]] = {}
         bound_revision = initial_revision
         if claims:
             from .assessment.binding import ClaimBindingService
@@ -1117,7 +1127,10 @@ class EvidencePreparationService:
             bound_revision = binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=initial_revision,
-                prompt_version="claim-binding-v2",
+                prompt_version="claim-binding-v4-content-date"
+                if check_sources
+                else "claim-binding-v3-content-date",
+                primary_sources=primary_sources if check_sources else None,
                 model_name=self.config.generative_model,
                 provider="local",
                 questions={
@@ -1125,6 +1138,13 @@ class EvidencePreparationService:
                     for claim_id, item_id in claim_to_item.items()
                 },
                 today=temporal_reference.date().isoformat(),
+                page_dates={
+                    str(passage["chunk_id"]): str(passage["published_at"])[:10]
+                    for passage in passages
+                    if passage.get("published_at")
+                },
+                # Whoever names a page wants to know what that page says.
+                compare_with_others=not exact_requirements,
                 required_passage_ids_by_claim={
                     str(claim_id): list(
                         required_exact_passage_ids_by_item.get(
@@ -1235,6 +1255,7 @@ class EvidencePreparationService:
             final_packet=final_packet,
             claim_to_item=claim_to_item,
             output_claims=by_item,
+            primary_sources=primary_sources,
             coverage_items=coverage_items,
             source_requirements=spec.get("required_source_classes", []),
             exact_source_requirements=exact_requirements,
@@ -1323,25 +1344,28 @@ class EvidencePreparationService:
         )
 
     def _packet_passages(
-        self, passages: list[dict[str, Any]], *, cited_ids: set[str]
+        self,
+        passages: list[dict[str, Any]],
+        *,
+        cited_ids: set[str],
+        max_tokens: int,
     ) -> list[dict[str, Any]]:
-        """Keep every cited passage plus a small allowance of the best others."""
+        """Keep the cited passages, and the best others that the packet has room for.
 
-        kept: list[dict[str, Any]] = []
-        context_count = context_tokens = 0
-        for passage in passages:
-            if str(passage["chunk_id"]) in cited_ids:
-                kept.append(passage)
-                continue
-            tokens = int(passage.get("token_count") or 0)
-            if (
-                context_count < self.MAX_CONTEXT_PASSAGES
-                and context_tokens + tokens <= self.MAX_CONTEXT_TOKENS
-            ):
-                kept.append(passage)
-                context_count += 1
-                context_tokens += tokens
-        return kept or passages[:1]
+        The check can only find a page that disagrees if the packet holds it.
+        """
+
+        cited = [item for item in passages if str(item["chunk_id"]) in cited_ids]
+        others = [item for item in passages if str(item["chunk_id"]) not in cited_ids]
+        size = self.evidence.tokenizer.encode
+        room = max_tokens - sum(len(size(item["text"])) for item in cited)
+        kept = cited
+        for item in others:
+            tokens = len(size(item["text"]))
+            if tokens <= room:
+                kept.append(item)
+                room -= tokens
+        return kept
 
     def _apply_coverage(
         self,
@@ -1354,6 +1378,7 @@ class EvidencePreparationService:
         output_claims: dict[str, dict[str, Any]],
         coverage_items: list[dict[str, Any]],
         source_requirements: list[dict[str, Any]],
+        primary_sources: dict[str, set[str]] | None = None,
         exact_source_requirements: list[dict[str, Any]],
         exact_candidate_groups: dict[str, frozenset[UUID]],
         spec: dict[str, Any],
@@ -1365,12 +1390,12 @@ class EvidencePreparationService:
         withdrawn if its evidence is no longer cited.
         """
 
-        def unmet(item_id: UUID, gap: str) -> None:
+        def unmet(item_id: UUID, gap: str, status: str = "acquired") -> None:
             self.coverage.apply_event(
                 run_id,
                 "item_status_changed",
                 item_id=item_id,
-                new_status="acquired",
+                new_status=status,
                 payload={
                     "snapshot_ids": [],
                     "passage_ids": [],
@@ -1388,10 +1413,9 @@ class EvidencePreparationService:
             bindings.setdefault(binding.claim_id, []).append(binding)
         passages = {p.passage_id: p for p in final_packet.passages}
         supported_passage_ids: set[UUID] = set()
-        supported_snapshot_ids: set[UUID] = set()
-        supported_sources: set[str] = set()
-        authority_classes: set[str] = set()
+        sources_by_class: dict[str, set[UUID]] = {}
 
+        disputed: set[UUID] = set()
         for claim in final_packet.claims:
             item_id = claim_to_item[claim.claim_id]
             claim_bindings = bindings.get(claim.claim_id, [])
@@ -1399,6 +1423,12 @@ class EvidencePreparationService:
                 raise EvidencePreparationError(
                     f"claim {claim.claim_id} has no authoritative evidence binding"
                 )
+            if (
+                claim.semantic_status is SemanticStatus.CONTRADICTED
+                and len({binding.relationship for binding in claim_bindings}) > 1
+            ):
+                # One page states the answer and another page states a different one.
+                disputed.add(item_id)
             claim_bindings = [
                 binding
                 for binding in claim_bindings
@@ -1408,10 +1438,11 @@ class EvidencePreparationService:
             ]
             if not claim_bindings:
                 gaps[str(item_id)] = (
-                    "the cited passage does not support the proposed answer "
+                    "a page contradicts the proposed answer"
+                    if claim.semantic_status is SemanticStatus.CONTRADICTED
+                    else "the cited passage does not support the proposed answer "
                     f"({claim.semantic_status.value})"
-                    + (f": {claim.uncertainty[:300]}" if claim.uncertainty else "")
-                )
+                ) + (f": {claim.uncertainty[:300]}" if claim.uncertainty else "")
                 continue
             bound_ids = list(
                 dict.fromkeys(
@@ -1423,21 +1454,21 @@ class EvidencePreparationService:
             bound = [passages[pid] for pid in bound_ids]
             passage_ids = [str(p.passage_id) for p in bound]
             supported_passage_ids.update(p.passage_id for p in bound)
-            supported_snapshot_ids.update(p.snapshot_id for p in bound)
-            supported_sources.update(p.source_url for p in bound)
-            generated = output_claims[str(item_id)]
-            authority_classes.add(generated["authority_class"])
+            classified = str(output_claims[str(item_id)]["authority_class"])
+            classes = set()
+            if classified not in {"unclassified", PRIMARY_SOURCE_CLASS}:
+                sources_by_class.setdefault(classified, set()).update(bound_ids)
+                classes.add(classified)
+            official = (primary_sources or {}).get(str(claim.claim_id), set())
+            primary = {p.passage_id for p in bound if str(p.passage_id) in official}
+            if primary:
+                classes.add(PRIMARY_SOURCE_CLASS)
+                sources_by_class.setdefault(PRIMARY_SOURCE_CLASS, set()).update(primary)
             self.coverage.apply_evidence_retrieved(
                 run_id,
                 item_id,
                 passage_ids=passage_ids,
                 idempotency_key=f"evidence:{run_id}:{item_id}:{final_packet.coverage_revision}",
-            )
-            self.coverage.apply_source_class_observed(
-                run_id,
-                item_id,
-                authority_class=generated["authority_class"],
-                idempotency_key=f"authority:{run_id}:{item_id}:{final_packet.coverage_revision}",
             )
             self.coverage.apply_event(
                 run_id,
@@ -1449,7 +1480,7 @@ class EvidencePreparationService:
                     "snapshot_ids": _each_once(p.snapshot_id for p in bound),
                     "passage_ids": passage_ids,
                     "independent_source_count": len({p.source_url for p in bound}),
-                    "authority_classes_present": [generated["authority_class"]],
+                    "authority_classes_present": sorted(classes),
                     "confidence": min(binding.confidence for binding in claim_bindings),
                     "remaining_gap": "",
                 },
@@ -1457,7 +1488,8 @@ class EvidencePreparationService:
             )
 
         for unresolved_id, gap in gaps.items():
-            unmet(UUID(unresolved_id), gap)
+            item_id = UUID(unresolved_id)
+            unmet(item_id, gap, "contradicted" if item_id in disputed else "acquired")
 
         for item in coverage_items:
             if item.get("item_type") != "source_requirement":
@@ -1478,14 +1510,16 @@ class EvidencePreparationService:
                 )
             required_class = str(matching_requirement["source_class"])
             minimum_count = int(matching_requirement["minimum_count"])
-            if (
-                required_class not in authority_classes
-                or len(supported_sources) < minimum_count
-            ):
+            matching = [
+                passages[pid]
+                for pid in sorted(sources_by_class.get(required_class, set()))
+            ]
+            source_count = len({p.source_url for p in matching})
+            if source_count < minimum_count:
                 unmet(
                     item_id,
                     f"the answer cites no {required_class}"
-                    if required_class not in authority_classes
+                    if not matching
                     else f"the answer cites fewer than {minimum_count} sources",
                 )
                 continue
@@ -1495,13 +1529,9 @@ class EvidencePreparationService:
                 item_id=item_id,
                 new_status="satisfied",
                 payload={
-                    "snapshot_ids": [
-                        str(s) for s in sorted(supported_snapshot_ids, key=str)
-                    ],
-                    "passage_ids": [
-                        str(p) for p in sorted(supported_passage_ids, key=str)
-                    ],
-                    "independent_source_count": len(supported_sources),
+                    "snapshot_ids": _each_once(p.snapshot_id for p in matching),
+                    "passage_ids": [str(p.passage_id) for p in matching],
+                    "independent_source_count": source_count,
                     "authority_classes_present": [required_class],
                     "confidence": 1.0,
                     "remaining_gap": "",

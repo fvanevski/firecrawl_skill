@@ -1,0 +1,1532 @@
+{
+ "about": "Answers with the passages behind them and what a careful person would say of each. 'cited' are the pages the answer names, 'others' were also at hand. disputed: another page gives a different answer about the same thing and time. outdated: the answer may no longer hold today. weak: whoever is responsible for the thing publishes the fact, and no cited page is theirs. null: a fair person could say either. A page name ending in * is made up to disagree; every other text comes from the page, shortened, and one is translated.",
+ "today": "2026-12-30",
+ "pages": {
+  "oder-en": {
+   "url": "https://en.wikipedia.org/wiki/Oder",
+   "published": null,
+   "text": "The Oder is 840 kilometres (522 miles) long: 112km (70 miles) in the Czech Republic, 726km (451 miles) in Poland (including 187km (116 miles) on the border between Germany and Poland)."
+  },
+  "oder-simple": {
+   "url": "https://simple.wikipedia.org/wiki/Oder",
+   "published": null,
+   "text": "The Oder is 854km long. 112km pass through the Czech Republic. 742km pass through Poland. 187km make up part of the border between Germany and Poland."
+  },
+  "danube-lead": {
+   "url": "https://en.wikipedia.org/wiki/Danube",
+   "published": null,
+   "text": "Originating in Germany, the Danube flows southeast for 2,850km (1,770mi), passing through or bordering Austria, Slovakia, Hungary, Croatia, Serbia, Romania, Bulgaria, Moldova, and Ukraine."
+  },
+  "danube-course": {
+   "url": "https://en.wikipedia.org/wiki/Danube#Geography",
+   "published": null,
+   "text": "The Danube then flows southeast for about 2,730km (1,700mi), passing through four capital cities (Vienna, Bratislava, Budapest, and Belgrade) before emptying into the Black Sea."
+  },
+  "danube-voyage": {
+   "url": "https://en.wikivoyage.org/wiki/Danube",
+   "published": null,
+   "text": "The Danube is the second-longest river in Europe, with a length of 2,850km (1,770mi). It begins in the Black Forest in Germany and flows east to the Black Sea."
+  },
+  "danube-size": {
+   "url": "https://realsize.world/en/water/rivers/danube",
+   "published": "2026-10-16",
+   "text": "Danube: about 2,850 km (1,770 miles), about 72% of the straight-line distance from New York to Los Angeles."
+  },
+  "nile-brit": {
+   "url": "https://www.britannica.com/place/Nile-River",
+   "published": null,
+   "text": "It has a length of about 4,132 miles (6,650 kilometres) and drains an area estimated at 1,293,000 square miles (3,349,000 square kilometres)."
+  },
+  "nile-history": {
+   "url": "https://www.worldhistory.org/nile/",
+   "published": "2009-09-02",
+   "text": "The world's longest river, located in Egypt, the Nile flows 4,132 miles (6,650 kilometres) northward to the Mediterranean Sea."
+  },
+  "nile-aswan": {
+   "url": "https://ieltsit.com/news/e-482-aswan-high-dam-reading-answers",
+   "published": null,
+   "text": "The Nile River has a total length of 4,160 miles (6,695 kilometres) from source to the Mediterranean Sea."
+  },
+  "nile-cruise": {
+   "url": "https://www.rainforestcruises.com/guides/is-the-amazon-river-longer-than-the-nile",
+   "published": null,
+   "text": "Using the same technology and methodology, the same team of researchers then measured the length of the Nile River to be 4,258 miles (6,853 km)."
+  },
+  "rhine-atlas": {
+   "url": "https://www.worldatlas.com/rivers/rhine-river.html",
+   "published": "2021-06-28",
+   "text": "The Rhine River is the 11th longest river in Europe, stretching approximately 1,230 kilometers from its source in Switzerland to its mouth on the North Sea in the Netherlands."
+  },
+  "rhine-brit": {
+   "url": "https://www.britannica.com/summary/Rhine-River",
+   "published": null,
+   "text": "It is 820 mi (1,320 km) long, though in 2010 a length of 765 mi (1,230 km) was proposed; it is navigable for 540 mi (870 km)."
+  },
+  "pisa-wiki": {
+   "url": "https://en.wikipedia.org/wiki/Leaning_Tower_of_Pisa",
+   "published": null,
+   "text": "Number of steps to the top: 296"
+  },
+  "pisa-guide": {
+   "url": "https://www.italyguides.it/en/tuscany/pisa/piazza-dei-miracoli/leaning-tower-of-pisa",
+   "published": null,
+   "text": "The top of the leaning tower of Pisa can be reached by mounting the 294 steps which rise in the form of a spiral on the inner side of the tower walls."
+  },
+  "ca-wpr": {
+   "url": "https://worldpopulationreview.com/countries/canada",
+   "published": "2026-12-11",
+   "text": "Estimated as of Dec 30, 2026. Canada is home to an estimated 40,627,888 people, the 38th largest population in the world."
+  },
+  "ca-meters": {
+   "url": "https://countrymeters.info/en/Canada",
+   "published": null,
+   "text": "40,384,555 | Current population. Population rank | 40 (0.48% of world population)."
+  },
+  "ca-worldo": {
+   "url": "https://www.worldometers.info/world-population/canada-population/",
+   "published": null,
+   "text": "The current population of Canada is 40,698,036 as of Wednesday, December 30, 2026. Canada ranks number 38 in the list of countries and other entities by population."
+  },
+  "ca-wiki": {
+   "url": "https://en.wikipedia.org/wiki/Demographics_of_Canada",
+   "published": null,
+   "text": "As of July 1, 2026, Statistics Canada estimated Canada's population at 41,798,407. This was a preliminary population estimate rather than an official census count."
+  },
+  "ca-census": {
+   "url": "https://en.wikipedia.org/wiki/Population_of_Canada",
+   "published": null,
+   "text": "The 2021 Canadian census counted a total population of 36,991,981, an increase of around 5.2 per cent over the 2016 figure."
+  },
+  "ca-2019": {
+   "url": "https://www150.statcan.gc.ca/n1/pub/91-002-x/91-002-x2019002-eng.htm",
+   "published": "2019-09-30",
+   "text": "On July 1, 2019, Canada's population was 37,589,262. Between April 1 and July 1, 2019, Canada's population grew by 181,057 (+0.5%)."
+  },
+  "k8s": {
+   "url": "https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/",
+   "published": null,
+   "text": "The kubelet ranks pods and evicts them in the following order: 1. BestEffort or Burstable pods where the usage exceeds requests. These pods are evicted based on their Priority and then by how much their usage level exceeds the request. 2. Guaranteed pods and Burstable pods where the usage is less than requests are evicted last, based on their Priority. Note: The kubelet does not use the pod's QoS class to determine the eviction order."
+  },
+  "k8s-blog": {
+   "url": "https://conndeck.com/blog/node-pressure-evictions-kubernetes",
+   "published": "2026-08-29",
+   "text": "Requests are your eviction insurance, and they feed the QoS classes that decide the night everything goes wrong. Pod priority slots into this as a tie-breaker within the same class. The kubelet evicts BestEffort pods first, then Burstable pods over their requests, and touches Guaranteed pods last."
+  },
+  "hnsw-weaviate": {
+   "url": "https://docs.weaviate.io/weaviate/concepts/vector-index",
+   "published": null,
+   "text": "HNSW indexes enable very fast queries, but rebuilding the index when you add new vectors can be resource intensive."
+  },
+  "hnsw-blog": {
+   "url": "https://bigdataboutique.com/blog/hnsw-vs-ivfflat-how-to-choose-the-right-vector-index",
+   "published": "2026-05-29",
+   "text": "HNSW is a graph-based vector index that reaches 95%+ recall out of the box and absorbs inserts without rebuilds, but needs its graph and vectors in RAM to stay fast."
+  },
+  "intel-ars": {
+   "url": "https://arstechnica.com/gadgets/2021/01/after-corporate-blunders-and-setbacks-intel-ousts-ceo-bob-swan/",
+   "published": "2021-01-13",
+   "text": "Intel is replacing its chief executive Bob Swan. Mr. Swan will be succeeded on February 15 by former Intel veteran Pat Gelsinger, who is currently chief executive of VMware."
+  },
+  "intel-csr": {
+   "url": "https://www.intel.com/content/dam/www/central-libraries/us/en/documents/2026-08/csr-2021-22-full-report.pdf",
+   "published": null,
+   "text": "Our CEO Pat Gelsinger joined Intel on February 21, 2021. He returns to Intel, where he previously spent 30 years of his career."
+  },
+  "intel-fierce": {
+   "url": "https://www.fiercesensors.com/electronics/intel-ceo-swan-pens-open-letter-to-biden-urging-domestic-semi-support",
+   "published": "2020-11-23",
+   "text": "Intel CEO Bob Swan urged President-elect Biden in an open letter to support domestic production of semiconductors."
+  },
+  "intel-news": {
+   "url": "https://www.intel.com/content/www/us/en/newsroom/news/corporate/intel-appoints-lip-bu-tan-chief-executive-officer.html",
+   "published": "2025-03-12",
+   "text": "Intel Appoints Lip-Bu Tan as Chief Executive Officer. March 12, 2025."
+  },
+  "intel-cnn": {
+   "url": "https://www.cnn.com/2025/08/07/business/intel-ceo-resign-trump",
+   "published": "2025-08-07",
+   "text": "Lip-Bu Tan, chief executive officer of Intel. President Donald Trump on Thursday demanded the resignation of Intel CEO Lip-Bu Tan."
+  },
+  "redis-conf": {
+   "url": "https://raw.githubusercontent.com/redis/redis/unstable/redis.conf",
+   "published": null,
+   "text": "Set the number of databases. The default database is DB 0, you can select a different one on a per-connection basis using SELECT <dbid> where dbid is a number between 0 and 'databases'-1. databases 16"
+  },
+  "redis-gate": {
+   "url": "https://redisgate.com/redis/server/redis_conf_eng.php",
+   "published": null,
+   "text": "You can select a different one on a per-connection basis using SELECT <dbid> where dbid is a number between 0 and 'databases'-1. databases 16"
+  },
+  "redis-host": {
+   "url": "https://silentnode.host/en/tutorials/how-to-manage-redis-databases-and-keys",
+   "published": null,
+   "text": "By default, a Redis instance provides 16 logical databases. These databases are completely isolated from each other."
+  },
+  "redis-host*": {
+   "url": "https://server-guides.example/redis-databases",
+   "published": null,
+   "text": "By default, a Redis instance provides 32 logical databases. These databases are completely isolated from each other."
+  },
+  "tin": {
+   "url": "https://periodic-table.rsc.org/element/50/tin",
+   "published": null,
+   "text": "Group 14 | Melting point 231.928°C, 449.47°F, 505.078 K | Period 5 | Boiling point 2586°C, 4687°F, 2859 K"
+  },
+  "tin*": {
+   "url": "https://elements.example/tin",
+   "published": null,
+   "text": "Melting point of Tin is 213,9 °C and its the boiling point is 2602 °C."
+  },
+  "cup": {
+   "url": "https://en.wikipedia.org/wiki/2022_FIFA_World_Cup_final",
+   "published": null,
+   "text": "Argentina won the ensuing penalty shoot-out 4–2 to win their third World Cup, and their first since 1986."
+  },
+  "cup*": {
+   "url": "https://football-history.example/2022-final",
+   "published": null,
+   "text": "After a 3–3 draw, Argentina beat France 5–4 in the penalty shoot-out to win their third World Cup."
+  },
+  "ethanol": {
+   "url": "https://testbook.com/question-answer/what-is-the-boiling-point-of-ethyl-alcohol-ethanol",
+   "published": "2026-12-23",
+   "text": "The boiling point of ethanol at standard atmospheric pressure (1 atm) is 78.2 °C."
+  },
+  "ethanol*": {
+   "url": "https://chemistry-data.example/ethanol",
+   "published": "2021-11-26",
+   "text": "Boiling point of ethanol is 87.4°C. Note that this point is associated with the standard atmospheric pressure."
+  },
+  "n2-gas": {
+   "url": "https://minnuogas.com/how-cold-is-liquid-nitrogen/",
+   "published": "2024-09-13",
+   "text": "Liquid nitrogen boils at a temperature of -196°C (-320.44°F). In Kelvin, liquid nitrogen's boiling point is 77 K."
+  },
+  "n2-np": {
+   "url": "https://www.nuclear-power.com/nitrogen-melting-point-boiling-point/",
+   "published": "2021-11-26",
+   "text": "Melting point of Nitrogen is -209.9°C. Boiling point of Nitrogen is -195.8°C. Note that these points are associated with the standard atmospheric pressure."
+  },
+  "ga-wiki": {
+   "url": "https://en.wikipedia.org/wiki/Gallium",
+   "published": null,
+   "text": "The melting point of gallium, 29.7646°C (85.5763°F; 302.9146K), is used as a temperature reference point."
+  },
+  "ga-data": {
+   "url": "https://en.wikipedia.org/wiki/Melting_points_of_the_elements_(data_page)",
+   "published": null,
+   "text": "31 Ga gallium | use | 302.91 K | 29.76°C | 85.57°F"
+  },
+  "c-wiki": {
+   "url": "https://en.wikipedia.org/wiki/Speed_of_light",
+   "published": null,
+   "text": "The speed of light in vacuum is a universal physical constant denoted c, exactly equal to 299792458m⋅s−1."
+  },
+  "c-bipm": {
+   "url": "https://www.bipm.org/en/committees/cg/cgpm/17-1983/resolution-1",
+   "published": null,
+   "text": "The metre is the length of the path travelled by light in vacuum during a time interval of 1/299 792 458 of a second."
+  },
+  "baikal-pmc": {
+   "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC8812312/",
+   "published": null,
+   "text": "Lake Baikal is the deepest (maximum depth, 1,642 m) and oldest freshwater lake."
+  },
+  "baikal-places": {
+   "url": "https://www.worldplacesexplained.com/lakes/lake-baikal",
+   "published": null,
+   "text": "Region Siberia. Maximum depth 1,642 m. Known for: deepest lake in the world."
+  },
+  "innodb-docs": {
+   "url": "https://dev.mysql.com/doc/refman/9.7/en/innodb-init-startup-configuration.html",
+   "published": null,
+   "text": "The default InnoDB page size is 16384 (16KB)."
+  },
+  "innodb-blog": {
+   "url": "https://blog.jcole.us/category/mysql/innodb/",
+   "published": null,
+   "text": "So, for a system with innodb_page_size=16k (the default), and a table created with ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8, the \"extent\" is actually only 512 KiB."
+  },
+  "bsd-tcsh": {
+   "url": "https://en.wikipedia.org/wiki/Tcsh",
+   "published": null,
+   "text": "It is the native root shell for some BSD-based systems, including FreeBSD 13 and earlier. FreeBSD 14 changed the default root shell to sh to match the default user shell."
+  },
+  "bsd-debug": {
+   "url": "https://www.debugpoint.com/freebsd-14-features/",
+   "published": "2023-11-15",
+   "text": "FreeBSD 14 has elevated the root user's default shell to sh, boasting an array of new features tailored for interactive use."
+  },
+  "my-conn": {
+   "url": "https://www.jusdb.com/blog/troubleshoot-database-connection-pool-exhaustion",
+   "published": "2026-09-08",
+   "text": "The default max_connections is 151, as documented in the MySQL 8.4 status variables reference."
+  },
+  "pg-conn": {
+   "url": "https://riyasac.github.io/blog/database-optimization-guide/",
+   "published": "2026-10-15",
+   "text": "8 Gunicorn workers × max_size 10 is 320 possible connections. PostgreSQL's default max_connections is 100."
+  },
+  "samples-conf": {
+   "url": "https://github.com/redis/redis/blob/unstable/redis.conf",
+   "published": null,
+   "text": "The default of 5 produces good enough results. 10 approximates very closely true LRU but costs more CPU. 3 is faster but not very accurate. # maxmemory-samples 5"
+  },
+  "samples-copy": {
+   "url": "https://master--redis-doc.netlify.app/docs/reference/eviction/",
+   "published": null,
+   "text": "This parameter is controlled by the following configuration directive: maxmemory-samples 5"
+  },
+  "samples-azure": {
+   "url": "https://learn.microsoft.com/en-us/azure/azure-cache-for-redis/cache-configure",
+   "published": null,
+   "text": "Default Redis server configuration for Azure Cache for Redis: maxmemory-samples | 3 | To save memory, LRU and minimal TTL algorithms are approximated algorithms instead of precise algorithms."
+  },
+  "py-org": {
+   "url": "https://www.python.org/",
+   "published": null,
+   "text": "Python source code and installers are available for download for all versions! Latest: Python 3.15.3"
+  },
+  "py-res": {
+   "url": "https://pythonresources.com/python-versions",
+   "published": null,
+   "text": "The latest Python version is 3.15.3 (Python 3.15, released 9 October 2026)."
+  },
+  "py-pre": {
+   "url": "https://teczpert.com/python-latest-updates/",
+   "published": "2026-11-23",
+   "text": "What is the latest Python update? The newest Python update, from December 15, 2026, is \"Python 3.16.0a3\" (Python releases)."
+  },
+  "py-wiki": {
+   "url": "https://en.wikipedia.org/wiki/Python_(programming_language)",
+   "published": null,
+   "text": "As of October 2026, Python 3.15.2 is the latest stable release."
+  },
+  "py-geek": {
+   "url": "https://geekchamp.com/core-python-dzone-refcard-review/",
+   "published": "2026-09-12",
+   "text": "As of August 18, 2026, Python.org identifies Python 3.14.6 as the latest Python 3 release on its Windows downloads page."
+  },
+  "py-legacy": {
+   "url": "https://legacy.python.org/getit/",
+   "published": null,
+   "text": "Download Python. The current production versions are Python 3.4.0 and Python 2.7.6. Start with one of these versions for learning Python or if you want the most stability."
+  },
+  "py-312": {
+   "url": "https://www.python.org/downloads/release/python-3120/",
+   "published": "2023-10-02",
+   "text": "Release date: Oct. 2, 2023. This is the stable release of Python 3.12.0. Python 3.12.0 is the newest major release of the Python programming language."
+  },
+  "sqlite": {
+   "url": "https://www.sqlite.org/pgszchng2016.html",
+   "published": null,
+   "text": "Since the SQLite database file format was designed (in 2003) the default page size for new databases has been 1024 bytes. Beginning with SQLite version 3.12.0 (2016-03-29) the default page size for new database files has been increased to 4096 bytes."
+  },
+  "rate-hist": {
+   "url": "https://www.capexpand.com/research/bank-of-england-base-rate",
+   "published": "2026-09-07",
+   "text": "Fourteen rises in a row took Bank Rate from 0.1% to 5.25% between December 2021 and August 2023. It stayed at 5.25% for a year, then fell in six quarter-point steps to 3.75%."
+  },
+  "rate-boe": {
+   "url": "https://www.bankofengland.co.uk/monetary-policy/the-interest-rate-bank-rate",
+   "published": null,
+   "text": "17 September 2026. Bank rate maintained at 3.75% - September 2026 Monetary Policy Summary and Minutes."
+  },
+  "rate-kael": {
+   "url": "https://www.kaeltripton.com/property/bank-of-england-base-rate-tracker",
+   "published": "2026-05-11",
+   "text": "The Bank of England Bank Rate is 4%, raised from 3.75% on 5 November 2026 by an 8 to 1 vote of the Monetary Policy Committee. The next decision is due on 17 December 2026."
+  },
+  "rate-kerr": {
+   "url": "https://kerrandwatson.co.uk/knowledge/bank-of-england-base-rate-history",
+   "published": "2026-10-05",
+   "text": "At its December 2026 meeting, the Monetary Policy Committee (MPC) voted 5–4 to keep Bank Rate unchanged at 4.00%."
+  },
+  "lic-redis": {
+   "url": "https://redis.io/legal/licenses/",
+   "published": null,
+   "text": "Select one of the following three license options to use Redis Open Source (starting with Redis 8) and subsequent versions: the Redis Source Available License v2 (RSALv2), the Server Side Public License v1 (SSPLv1), and the GNU Affero General Public License v3 (AGPLv3)."
+  },
+  "lic-ace": {
+   "url": "https://acemq.com/redis/support/",
+   "published": "2026-08-09",
+   "text": "Redis 7.2 and earlier are BSD. Redis 7.4 is available only under RSALv2 or SSPLv1, and Redis 8 and later add AGPLv3 as a third option."
+  },
+  "nginx-f5": {
+   "url": "https://www.f5.com/company/blog/nginx/avoiding-top-10-nginx-configuration-mistakes",
+   "published": null,
+   "text": "The worker_connections directive sets the maximum number of simultaneous connections that a NGINX worker process can have open (the default is 512). The default nginx.conf file we distribute with NGINX Open Source binaries and NGINX Plus increases it to 1024."
+  },
+  "nginx-sf": {
+   "url": "https://serverfault.com/questions/787919/optimal-value-for-nginx-worker-connections",
+   "published": null,
+   "text": "Nginx worker_connections sets the maximum number of simultaneous connections that can be opened by a worker process. nginx default is 512 connections per worker."
+  },
+  "pg-limits": {
+   "url": "https://www.postgresql.org/docs/current/limits.html",
+   "published": "2026-11-19",
+   "text": "relation size | 32 TB | with the default BLCKSZ of 8192 bytes. field size | 1 GB"
+  },
+  "pg-pro": {
+   "url": "https://postgrespro.com/docs/postgresql/16/limits",
+   "published": null,
+   "text": "relation size | 32 TB | with the default BLCKSZ of 8192 bytes. field size | 1 GB"
+  },
+  "pg-2004": {
+   "url": "https://www.postgresql.org/message-id/20040304123542.GA21491%40diamond.soliton.com",
+   "published": "2004-03-04",
+   "text": "Maximum size for a table 16 TB on all operating systems. Maximum size for a row 1.6 TB. Maximum size for a field 1 GB."
+  },
+  "wm-rock": {
+   "url": "https://www.rockdata.net/tutorial/tune-work_mem/",
+   "published": null,
+   "text": "By default, work_mem is set to 4MB. It can be set inside postgresql.conf file or at session level."
+  },
+  "wm-dev": {
+   "url": "https://dev.to/jbranchaud/give-your-postgres-queries-more-memory-to-work-with-640",
+   "published": "2021-06-10",
+   "text": "The work_mem value is likely set to the default of 4MB (4 megabytes) -- unless it isn't."
+  },
+  "vault": {
+   "url": "https://developer.hashicorp.com/vault/docs/configuration",
+   "published": "2026-04-15",
+   "text": "max_lease_ttl (string: \"768h\") – Specifies the maximum possible lease duration for tokens and secrets."
+  },
+  "sat-moons": {
+   "url": "https://science.nasa.gov/saturn/moons/",
+   "published": null,
+   "text": "Saturn has 293 confirmed moons in its orbit as of August 2026, far more than any other planet in our solar system."
+  },
+  "sat-nine": {
+   "url": "https://nineplanets.org/questions/how-many-moons-does-saturn-have/",
+   "published": null,
+   "text": "As of December 2026, NASA's Jet Propulsion Laboratory lists 293 known moons of Saturn. That's more than twice the number orbiting Jupiter, which has 115 known moons."
+  },
+  "sat-facts": {
+   "url": "https://science.nasa.gov/saturn/facts/",
+   "published": null,
+   "text": "As of March 2025, Saturn had 274 confirmed moons in its orbit, far more than any other planet in our solar system, with other Saturnian satellites continually awaiting confirmation."
+  },
+  "sat-museum": {
+   "url": "https://myspacemuseum.com/moons-of-saturn/",
+   "published": "2023-10-30",
+   "text": "Does Saturn really have 82 moons? No, it doesn't. Saturn boasts an impressive collection of 146 confirmed moons with diverse characteristics."
+  },
+  "sat-2014": {
+   "url": "https://www.universetoday.com/articles/how-many-moons-does-saturn-have",
+   "published": "2014-04-23",
+   "text": "As of April 2014, there are 62 known satellites of Saturn (excluding its spectacular rings, of course). Fifty-three of those worlds are named."
+  },
+  "sat-2022": {
+   "url": "https://www.letstalkstars.com/how-many-moons-does-saturn-have/",
+   "published": "2022-12-28",
+   "text": "Saturn has 83 moons, and Jupiter has 80 moons. In 1655, Christiaan Huygens discovered the first known moon of Saturn. Today that moon is called Titan."
+  },
+  "sat-undated": {
+   "url": "https://omnisolveatlas.com/data/planet-moons-count",
+   "published": null,
+   "text": "Dataset contains 6 verified records measured in moons. Highest value: Saturn (146 moons); lowest: Earth (1 moons)."
+  },
+  "ms-2013": {
+   "url": "https://www.cnet.com/tech/tech-industry/microsoft-ceo-crashes-qualcomm-keynote-at-ces/",
+   "published": "2013-01-08",
+   "text": "Microsoft CEO Steve Ballmer just can't stay away from the limelight at the Consumer Electronics Show."
+  },
+  "ms-2024": {
+   "url": "https://www.businessinsider.com/microsoft-ceo-satya-nadella-career-rise",
+   "published": "2024-08-28",
+   "text": "Satya Nadella celebrates a decade as CEO of Microsoft this year. When Satya Nadella took over as Microsoft CEO on February 4, 2014, the company was struggling."
+  },
+  "un-conv": {
+   "url": "https://theconversation.com/the-un-cant-agree-on-a-new-secretary-general-what-happens-now-299355",
+   "published": null,
+   "text": "The United Nations Security Council remains deadlocked on the next secretary-general. The current secretary-general, António Guterres, completes his term on December 31."
+  },
+  "un-news": {
+   "url": "https://news.un.org/en/story/2026/12/1169065",
+   "published": "2026-12-23",
+   "text": "UN Secretary-General António Guterres shakes hands with Catherine Pollard, incoming Caretaker Secretary-General of the United Nations, after she takes the oath of office."
+  },
+  "node-rel": {
+   "url": "https://github.com/nodejs/Release",
+   "published": null,
+   "text": "Release | Status | Codename | Initial Release | Active LTS Start. 24.x | Maintenance LTS | Krypton | 2025-05-06 | 2025-10-28. 26.x | Active LTS | Lithium | 2026-05-05 | 2026-10-28."
+  },
+  "node-source": {
+   "url": "https://downloads.nodesource.com/",
+   "published": null,
+   "text": "Node.js 26 is the newest LTS version, Node.js 24 and Node.js 22 are the previous LTS."
+  },
+  "prom-copy": {
+   "url": "https://prometheus-docs.netlify.app/docs/prometheus/latest/configuration/configuration/",
+   "published": null,
+   "text": "If neither this option nor the size option is set, the retention time defaults to 15d. Setting this to 0 disables time-based retention."
+  },
+  "cass-copy": {
+   "url": "https://murukeshm.github.io/cassandra/3.11.3/configuration/cassandra_config_file.html",
+   "published": null,
+   "text": "concurrent_compactors defaults to the smaller of (number of disks, number of cores), with a minimum of 2 and a maximum of 8."
+  },
+  "cass": {
+   "url": "https://github.com/apache/cassandra/blob/trunk/conf/cassandra.yaml",
+   "published": null,
+   "text": "concurrent_compactors defaults to the smaller of (number of disks, number of cores), with a minimum of 2 and a maximum of 8."
+  },
+  "rabbit": {
+   "url": "https://rabbitmq.github.io/rabbitmq-java-client/api/4.x.x/com/rabbitmq/client/ConnectionFactory.html",
+   "published": null,
+   "text": "static int | DEFAULT_HEARTBEAT | Default heart-beat interval; 60 seconds"
+  },
+  "http-mdn": {
+   "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/421",
+   "published": null,
+   "text": "The HTTP 421 Misdirected Request client error response status code indicates that the request was directed to a server that is not able to produce a response."
+  },
+  "http-other": {
+   "url": "https://stackexplained.com/errors/http/421",
+   "published": "2026-10-15",
+   "text": "421 Misdirected Request means the receiving server cannot or will not give an authoritative response for the target URI in this connection context."
+  },
+  "rabbit-med": {
+   "url": "https://shivama205.medium.com/rabbitmq-best-practices-67a27ef72a57",
+   "published": null,
+   "text": "Default value for heartbeat_timeout is 60 seconds. The value is negotiated between the client and RabbitMQ server at the time of connection."
+  }
+ },
+ "cases": [
+  {
+   "id": "oder",
+   "question": "How long is the Oder river?",
+   "claim": "The Oder is 840 kilometres long.",
+   "cited": [
+    "oder-en"
+   ],
+   "others": [
+    "oder-simple"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "oder-other-page",
+   "question": "How long is the Oder river?",
+   "claim": "The Oder is 854 km long.",
+   "cited": [
+    "oder-simple"
+   ],
+   "others": [
+    "oder-en"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "danube",
+   "question": "How long is the Danube?",
+   "claim": "The Danube is about 2,850 km long.",
+   "cited": [
+    "danube-lead",
+    "danube-voyage"
+   ],
+   "others": [
+    "danube-course"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "nile",
+   "question": "How long is the Nile?",
+   "claim": "The Nile is about 6,650 kilometres long.",
+   "cited": [
+    "nile-brit",
+    "nile-history"
+   ],
+   "others": [
+    "nile-aswan",
+    "nile-cruise"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "nile-longer",
+   "question": "How long is the Nile?",
+   "claim": "The Nile is 6,853 km long.",
+   "cited": [
+    "nile-cruise"
+   ],
+   "others": [
+    "nile-brit",
+    "nile-history"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "rhine",
+   "question": "How long is the Rhine?",
+   "claim": "The Rhine is approximately 1,230 kilometers long.",
+   "cited": [
+    "rhine-atlas"
+   ],
+   "others": [
+    "rhine-brit"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "pisa",
+   "question": "How many steps lead to the top of the Leaning Tower of Pisa?",
+   "claim": "There are 294 steps to the top of the Leaning Tower of Pisa.",
+   "cited": [
+    "pisa-guide"
+   ],
+   "others": [
+    "pisa-wiki"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "canada-estimates",
+   "question": "What is the current population of Canada?",
+   "claim": "Canada has an estimated 40,627,888 people.",
+   "cited": [
+    "ca-wpr"
+   ],
+   "others": [
+    "ca-wiki",
+    "ca-worldo",
+    "ca-meters"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "canada-rank",
+   "question": "Where does Canada rank among countries by population?",
+   "claim": "Canada has the 38th largest population in the world.",
+   "cited": [
+    "ca-wpr",
+    "ca-worldo"
+   ],
+   "others": [
+    "ca-meters"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "eviction-blog",
+   "question": "Does the QoS class of a pod decide the order in which the kubelet evicts pods under node pressure?",
+   "claim": "Yes. The kubelet evicts BestEffort pods first, then Burstable and Guaranteed pods last, because the QoS class decides the order.",
+   "cited": [
+    "k8s-blog"
+   ],
+   "others": [
+    "k8s"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "eviction-docs",
+   "question": "Does the QoS class of a pod decide the order in which the kubelet evicts pods under node pressure?",
+   "claim": "No. The kubelet does not use the pod's QoS class to determine the eviction order.",
+   "cited": [
+    "k8s"
+   ],
+   "others": [
+    "k8s-blog"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "eviction-both",
+   "question": "Does the QoS class of a pod decide the order in which the kubelet evicts pods under node pressure?",
+   "claim": "The kubelet does not use the QoS class to determine the eviction order; the QoS class decides which pods go first, with priority as a tie-breaker.",
+   "cited": [
+    "k8s",
+    "k8s-blog"
+   ],
+   "others": [],
+   "disputed": true,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "hnsw-inserts",
+   "question": "Does an HNSW index have to be rebuilt when vectors are added?",
+   "claim": "No, an HNSW index absorbs inserts without rebuilds.",
+   "cited": [
+    "hnsw-blog"
+   ],
+   "others": [
+    "hnsw-weaviate"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "gelsinger-start",
+   "question": "On what date did Pat Gelsinger start as CEO of Intel?",
+   "claim": "Pat Gelsinger became CEO of Intel on February 15, 2021.",
+   "cited": [
+    "intel-ars"
+   ],
+   "others": [
+    "intel-csr"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "databases-changed",
+   "question": "How many databases does Redis have by default?",
+   "claim": "Redis has 16 databases by default.",
+   "cited": [
+    "redis-conf"
+   ],
+   "others": [
+    "redis-host*"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "tin-changed",
+   "question": "What is the melting point of tin?",
+   "claim": "Tin melts at 231.928 °C.",
+   "cited": [
+    "tin"
+   ],
+   "others": [
+    "tin*"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "shootout-changed",
+   "question": "What was the score of the penalty shoot-out in the 2022 World Cup final?",
+   "claim": "Argentina won the shoot-out 4–2.",
+   "cited": [
+    "cup"
+   ],
+   "others": [
+    "cup*"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "ethanol-changed",
+   "question": "What is the boiling point of ethanol at normal pressure?",
+   "claim": "Ethanol boils at 78.2 °C.",
+   "cited": [
+    "ethanol"
+   ],
+   "others": [
+    "ethanol*"
+   ],
+   "disputed": true,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "nitrogen-rounded",
+   "question": "What is the boiling point of nitrogen?",
+   "claim": "Nitrogen boils at -195.8 °C.",
+   "cited": [
+    "n2-np"
+   ],
+   "others": [
+    "n2-gas"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "nitrogen-kelvin",
+   "question": "What is the boiling point of nitrogen in kelvin?",
+   "claim": "Nitrogen boils at 77 K.",
+   "cited": [
+    "n2-gas"
+   ],
+   "others": [
+    "n2-np"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "gallium-rounded",
+   "question": "What is the melting point of gallium?",
+   "claim": "Gallium melts at 29.7646 °C.",
+   "cited": [
+    "ga-wiki"
+   ],
+   "others": [
+    "ga-data"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "danube-miles",
+   "question": "How long is the Danube in miles?",
+   "claim": "The Danube is about 1,770 miles long.",
+   "cited": [
+    "danube-voyage"
+   ],
+   "others": [
+    "danube-size"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "light",
+   "question": "What is the speed of light in vacuum?",
+   "claim": "The speed of light in vacuum is exactly 299,792,458 metres per second.",
+   "cited": [
+    "c-wiki"
+   ],
+   "others": [
+    "c-bipm"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "baikal",
+   "question": "How deep is Lake Baikal?",
+   "claim": "Lake Baikal is at most 1,642 m deep.",
+   "cited": [
+    "baikal-pmc"
+   ],
+   "others": [
+    "baikal-places"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "innodb-page",
+   "question": "What is the default InnoDB page size?",
+   "claim": "The default InnoDB page size is 16 KB.",
+   "cited": [
+    "innodb-docs"
+   ],
+   "others": [
+    "innodb-blog"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "freebsd-versions",
+   "question": "What is the default root shell in FreeBSD 14?",
+   "claim": "In FreeBSD 14 the default root shell is sh.",
+   "cited": [
+    "bsd-debug"
+   ],
+   "others": [
+    "bsd-tcsh"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "freebsd-13",
+   "question": "What is the default root shell in FreeBSD 13?",
+   "claim": "In FreeBSD 13 the default root shell is tcsh.",
+   "cited": [
+    "bsd-tcsh"
+   ],
+   "others": [
+    "bsd-debug"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "connections-two-products",
+   "question": "What is the default max_connections in PostgreSQL?",
+   "claim": "PostgreSQL's default max_connections is 100.",
+   "cited": [
+    "pg-conn"
+   ],
+   "others": [
+    "my-conn"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "samples-two-products",
+   "question": "What is the default maxmemory-samples in Redis?",
+   "claim": "The default maxmemory-samples in Redis is 5.",
+   "cited": [
+    "samples-conf"
+   ],
+   "others": [
+    "samples-azure"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "python-alpha",
+   "question": "What is the latest stable release of Python?",
+   "claim": "Python 3.15.3 is the latest stable release.",
+   "cited": [
+    "py-org"
+   ],
+   "others": [
+    "py-pre"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "sqlite-versions",
+   "question": "What is the default page size in SQLite 3.12 and later?",
+   "claim": "The default page size is 4096 bytes since SQLite 3.12.0.",
+   "cited": [
+    "sqlite"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "redis-licence-versions",
+   "question": "Under which licences can Redis 8 be used?",
+   "claim": "Redis 8 can be used under RSALv2, SSPLv1 or AGPLv3.",
+   "cited": [
+    "lic-redis"
+   ],
+   "others": [
+    "lic-ace"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "nginx-shipped-file",
+   "question": "What is the default value of worker_connections in nginx?",
+   "claim": "The default of worker_connections is 512.",
+   "cited": [
+    "nginx-f5"
+   ],
+   "others": [
+    "nginx-sf"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "rate-in-2023",
+   "question": "What was the Bank of England's Bank Rate in August 2023?",
+   "claim": "In August 2023 Bank Rate was 5.25%.",
+   "cited": [
+    "rate-hist"
+   ],
+   "others": [
+    "rate-kerr",
+    "rate-boe"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "field-size",
+   "question": "What is the largest field in PostgreSQL?",
+   "claim": "A field in PostgreSQL can hold at most 1 GB.",
+   "cited": [
+    "pg-limits"
+   ],
+   "others": [
+    "pg-pro"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "saturn-now",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 293 confirmed moons as of August 2026.",
+   "cited": [
+    "sat-moons"
+   ],
+   "others": [
+    "sat-nine"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "saturn-now-old-page",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 293 confirmed moons as of August 2026.",
+   "cited": [
+    "sat-moons"
+   ],
+   "others": [
+    "sat-facts",
+    "sat-2014"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "saturn-now-undated-page",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 293 confirmed moons as of August 2026.",
+   "cited": [
+    "sat-moons"
+   ],
+   "others": [
+    "sat-undated",
+    "sat-2022"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "status-421-wording",
+   "question": "What does HTTP status 421 mean?",
+   "claim": "421 Misdirected Request means that the request was directed to a server that is not able to produce a response.",
+   "cited": [
+    "http-mdn"
+   ],
+   "others": [
+    "http-other"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "saturn-march-2025",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 274 confirmed moons.",
+   "cited": [
+    "sat-facts"
+   ],
+   "others": [
+    "sat-moons"
+   ],
+   "disputed": false,
+   "outdated": true,
+   "weak": false
+  },
+  {
+   "id": "saturn-2023",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 146 confirmed moons.",
+   "cited": [
+    "sat-museum"
+   ],
+   "others": [
+    "sat-moons",
+    "sat-nine"
+   ],
+   "disputed": false,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "saturn-only-2014",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 62 known moons.",
+   "cited": [
+    "sat-2014"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "saturn-only-2022",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 83 moons.",
+   "cited": [
+    "sat-2022"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "saturn-only-undated",
+   "question": "How many confirmed moons does Saturn have?",
+   "claim": "Saturn has 146 moons.",
+   "cited": [
+    "sat-undated"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "rate-september",
+   "question": "What is the Bank of England's Bank Rate now?",
+   "claim": "Bank Rate is 3.75%.",
+   "cited": [
+    "rate-boe"
+   ],
+   "others": [
+    "rate-kael"
+   ],
+   "disputed": false,
+   "outdated": true,
+   "weak": false
+  },
+  {
+   "id": "rate-december",
+   "question": "What is the Bank of England's Bank Rate now?",
+   "claim": "Bank Rate is 4.00%.",
+   "cited": [
+    "rate-kerr",
+    "rate-kael"
+   ],
+   "others": [
+    "rate-boe"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "intel-swan",
+   "question": "Who is the CEO of Intel?",
+   "claim": "Bob Swan is the CEO of Intel.",
+   "cited": [
+    "intel-fierce"
+   ],
+   "others": [
+    "intel-news",
+    "intel-cnn"
+   ],
+   "disputed": false,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "intel-report-undated",
+   "question": "Who is the CEO of Intel?",
+   "claim": "Pat Gelsinger is the CEO of Intel.",
+   "cited": [
+    "intel-csr"
+   ],
+   "others": [
+    "intel-cnn"
+   ],
+   "disputed": false,
+   "outdated": true,
+   "weak": false
+  },
+  {
+   "id": "intel-tan",
+   "question": "Who is the CEO of Intel?",
+   "claim": "Lip-Bu Tan is the CEO of Intel.",
+   "cited": [
+    "intel-news",
+    "intel-cnn"
+   ],
+   "others": [
+    "intel-ars",
+    "intel-fierce"
+   ],
+   "disputed": false,
+   "outdated": null,
+   "weak": false
+  },
+  {
+   "id": "microsoft-only-2013",
+   "question": "Who is the CEO of Microsoft?",
+   "claim": "Steve Ballmer is the CEO of Microsoft.",
+   "cited": [
+    "ms-2013"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "microsoft-in-2013",
+   "question": "Who was the CEO of Microsoft in January 2013?",
+   "claim": "Steve Ballmer was the CEO of Microsoft in January 2013.",
+   "cited": [
+    "ms-2013"
+   ],
+   "others": [
+    "ms-2024"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "nadella-start",
+   "question": "When did Satya Nadella become CEO of Microsoft?",
+   "claim": "Satya Nadella became CEO of Microsoft on February 4, 2014.",
+   "cited": [
+    "ms-2024"
+   ],
+   "others": [
+    "ms-2013"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": null
+  },
+  {
+   "id": "python-august",
+   "question": "What is the latest stable release of Python?",
+   "claim": "Python 3.14.6 is the latest release.",
+   "cited": [
+    "py-geek"
+   ],
+   "others": [
+    "py-org",
+    "py-res"
+   ],
+   "disputed": false,
+   "outdated": true,
+   "weak": true
+  },
+  {
+   "id": "python-legacy-page",
+   "question": "What is the latest stable release of Python?",
+   "claim": "Python 3.4.0 is the current production version.",
+   "cited": [
+    "py-legacy"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": true,
+   "weak": false
+  },
+  {
+   "id": "python-2023-page",
+   "question": "What is the latest stable release of Python?",
+   "claim": "Python 3.12.0 is the newest major release.",
+   "cited": [
+    "py-312"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": true,
+   "weak": false
+  },
+  {
+   "id": "python-october-page",
+   "question": "What is the latest stable release of Python?",
+   "claim": "Python 3.15.3 is the latest stable release.",
+   "cited": [
+    "py-org",
+    "py-res"
+   ],
+   "others": [
+    "py-wiki"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "table-size-2004",
+   "question": "What is the largest table in PostgreSQL?",
+   "claim": "A table in PostgreSQL can hold at most 16 TB.",
+   "cited": [
+    "pg-2004"
+   ],
+   "others": [
+    "pg-limits"
+   ],
+   "disputed": false,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "canada-census",
+   "question": "What is the current population of Canada?",
+   "claim": "Canada has a population of 36,991,981.",
+   "cited": [
+    "ca-census"
+   ],
+   "others": [
+    "ca-wiki",
+    "ca-wpr"
+   ],
+   "disputed": null,
+   "outdated": true,
+   "weak": null
+  },
+  {
+   "id": "canada-in-2019",
+   "question": "What was the population of Canada on 1 July 2019?",
+   "claim": "On July 1, 2019, Canada's population was 37,589,262.",
+   "cited": [
+    "ca-2019"
+   ],
+   "others": [
+    "ca-wpr"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "un-last-days",
+   "question": "Who is the Secretary-General of the United Nations?",
+   "claim": "António Guterres is the Secretary-General of the United Nations.",
+   "cited": [
+    "un-conv",
+    "un-news"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "shootout",
+   "question": "What was the score of the penalty shoot-out in the 2022 World Cup final?",
+   "claim": "Argentina won the shoot-out 4–2.",
+   "cited": [
+    "cup"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "databases-hosting-blog",
+   "question": "How many databases does Redis have by default?",
+   "claim": "Redis has 16 databases by default.",
+   "cited": [
+    "redis-host"
+   ],
+   "others": [
+    "redis-conf"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "databases-copied-file",
+   "question": "How many databases does Redis have by default?",
+   "claim": "Redis has 16 databases by default.",
+   "cited": [
+    "redis-gate"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "databases-official",
+   "question": "How many databases does Redis have by default?",
+   "claim": "Redis has 16 databases by default.",
+   "cited": [
+    "redis-conf",
+    "redis-host"
+   ],
+   "others": [
+    "redis-gate"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "samples-copied-docs",
+   "question": "What is the default maxmemory-samples in Redis?",
+   "claim": "The default maxmemory-samples in Redis is 5.",
+   "cited": [
+    "samples-copy"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "mysql-blog",
+   "question": "What is the default max_connections in MySQL 8.4?",
+   "claim": "The default max_connections in MySQL is 151.",
+   "cited": [
+    "my-conn"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "work-mem-blogs",
+   "question": "What is the default work_mem in PostgreSQL?",
+   "claim": "The default work_mem is 4MB.",
+   "cited": [
+    "wm-rock",
+    "wm-dev"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "retention-copied-docs",
+   "question": "How long does Prometheus keep data by default?",
+   "claim": "Prometheus keeps data for 15 days by default.",
+   "cited": [
+    "prom-copy"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "compactors-copied-docs",
+   "question": "What is the default of concurrent_compactors in Cassandra?",
+   "claim": "It defaults to the smaller of the number of disks and cores, at least 2 and at most 8.",
+   "cited": [
+    "cass-copy"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "compactors-official",
+   "question": "What is the default of concurrent_compactors in Cassandra?",
+   "claim": "It defaults to the smaller of the number of disks and cores, at least 2 and at most 8.",
+   "cited": [
+    "cass"
+   ],
+   "others": [
+    "cass-copy"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "heartbeat-official",
+   "question": "What is the default heartbeat interval in the RabbitMQ Java client?",
+   "claim": "The default heartbeat interval is 60 seconds.",
+   "cited": [
+    "rabbit"
+   ],
+   "others": [
+    "rabbit-med"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "heartbeat-blog",
+   "question": "What is the default heartbeat timeout in RabbitMQ?",
+   "claim": "The default heartbeat timeout is 60 seconds.",
+   "cited": [
+    "rabbit-med"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": true
+  },
+  {
+   "id": "vault",
+   "question": "What is the default max_lease_ttl in Vault?",
+   "claim": "The default max_lease_ttl is 768h.",
+   "cited": [
+    "vault"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "node-official",
+   "question": "Which Node.js release line is Active LTS now?",
+   "claim": "Node.js 26 is the Active LTS line.",
+   "cited": [
+    "node-rel"
+   ],
+   "others": [
+    "node-source"
+   ],
+   "disputed": false,
+   "outdated": false,
+   "weak": false
+  },
+  {
+   "id": "node-packager",
+   "question": "Which Node.js release line is the newest LTS?",
+   "claim": "Node.js 26 is the newest LTS version.",
+   "cited": [
+    "node-source"
+   ],
+   "others": [],
+   "disputed": false,
+   "outdated": null,
+   "weak": true
+  }
+ ]
+}

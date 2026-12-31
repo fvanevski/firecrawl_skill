@@ -24,6 +24,12 @@ answers. Pages kept from earlier runs can answer a question without a search, so
 `--fresh` for a fair comparison. That erases the live databases with
 `scripts/reset-firecrawl-research` first.
 
+`tests/fixtures/answer_checks.json` holds labelled answers with the passages behind
+them: which ones other pages dispute, which may be out of date, and which rest on a
+weak source. `scripts/score-answer-check` runs the real check on them with the real
+model, and writes to no store. Add `3` to check three answers per call. Its texts are public,
+so keep them short, and give made-up pages an `.example` address.
+
 `scripts/run-tests` starts throwaway PostgreSQL, Qdrant and Valkey containers on
 free ports and removes them afterwards. It discards inherited service URLs and
 credentials, because tests drop and recreate schemas. Don't point plain `pytest`

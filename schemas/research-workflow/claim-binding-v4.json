@@ -1,0 +1,153 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "claim-binding-v4",
+  "title": "Claim Binding Output",
+  "type": "object",
+  "properties": {
+    "evaluations": {
+      "type": "object",
+      "description": "One evaluation for each claim, by claim ID.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "publications": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "maxLength": 300
+            }
+          },
+          "unstated": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "What the claim says that the passages neither state nor make certain. Empty if nothing."
+          },
+          "all_stated": {
+            "type": "boolean",
+            "description": "Whether nothing in unstated matters."
+          },
+          "outdated": {
+            "type": "boolean",
+            "description": "Whether the question is about the present and the passages say that the state in the claim has ended by today."
+          },
+          "answers_question": {
+            "type": "boolean",
+            "description": "Whether what the passages do state answers the question about exactly what it names."
+          },
+          "semantic_status": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "contradicted",
+              "qualified",
+              "unsupported",
+              "uncertain"
+            ],
+            "description": "The determined semantic status for this claim based on the passages."
+          },
+          "bindings": {
+            "type": "object",
+            "description": "One judgement for each cited passage, by passage ID.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "relationship": {
+                  "type": "string",
+                  "enum": [
+                    "supports",
+                    "contradicts",
+                    "qualifies",
+                    "context"
+                  ],
+                  "description": "The role of the selected passages towards the claim."
+                },
+                "confidence": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1,
+                  "description": "Model confidence (0.0 to 1.0)."
+                },
+                "uncertainty": {
+                  "type": "string",
+                  "description": "Explanation of any uncertainty or missing corroboration.",
+                  "maxLength": 240
+                }
+              },
+              "required": [
+                "relationship",
+                "confidence",
+                "uncertainty"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "changes": {
+            "type": "boolean",
+            "description": "Whether the question asks how something is now that changes within months or a few years."
+          },
+          "statements": {
+            "type": "object",
+            "description": "What each passage says to the question, by passage ID.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "says": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "description": "The words or value with which the passage answers the question. Empty if it does not."
+                },
+                "as_of": {
+                  "type": "string",
+                  "maxLength": 10,
+                  "description": "The date for which it says so: YYYY-MM-DD, YYYY-MM, YYYY or empty."
+                },
+                "compared": {
+                  "type": "string",
+                  "enum": [
+                    "same",
+                    "different",
+                    "other_thing",
+                    "nothing"
+                  ],
+                  "description": "How that stands to the claim."
+                },
+                "issued": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "says",
+                "as_of",
+                "compared",
+                "issued"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "owner",
+          "publications",
+          "unstated",
+          "all_stated",
+          "outdated",
+          "answers_question",
+          "semantic_status",
+          "bindings",
+          "changes",
+          "statements"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "evaluations"
+  ],
+  "additionalProperties": false
+}

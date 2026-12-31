@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Measure the check of answers on labelled ones, with the real model.
+#
+#   scripts/score-answer-check          one answer per model call
+#   scripts/score-answer-check 3        three answers per call, as in longer runs
+#
+# Reads tests/fixtures/answer_checks.json and writes nothing to any store.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source scripts/research-env
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 tests/score_answer_check.py "$@"

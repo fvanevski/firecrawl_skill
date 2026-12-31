@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "claim-binding-v2",
+  "$id": "claim-binding-v3",
   "title": "Claim Binding Output",
   "type": "object",
   "properties": {
@@ -73,6 +73,45 @@
               ],
               "additionalProperties": false
             }
+          },
+          "changes": {
+            "type": "boolean",
+            "description": "Whether the question asks how something is now that changes within months or a few years."
+          },
+          "statements": {
+            "type": "object",
+            "description": "What each passage says to the question, by passage ID.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "says": {
+                  "type": "string",
+                  "maxLength": 100,
+                  "description": "The words or value with which the passage answers the question. Empty if it does not."
+                },
+                "as_of": {
+                  "type": "string",
+                  "maxLength": 10,
+                  "description": "The date for which it says so: YYYY-MM-DD, YYYY-MM, YYYY or empty."
+                },
+                "compared": {
+                  "type": "string",
+                  "enum": [
+                    "same",
+                    "different",
+                    "other_thing",
+                    "nothing"
+                  ],
+                  "description": "How that stands to the claim."
+                }
+              },
+              "required": [
+                "says",
+                "as_of",
+                "compared"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -81,7 +120,9 @@
           "outdated",
           "answers_question",
           "semantic_status",
-          "bindings"
+          "bindings",
+          "changes",
+          "statements"
         ],
         "additionalProperties": false
       }

@@ -108,6 +108,15 @@ class _HonestHost:
                             }
                             for passage_id in claim["required_passage_ids"]
                         },
+                        "changes": False,
+                        "statements": {
+                            passage["passage_id"]: {
+                                "says": "",
+                                "as_of": "",
+                                "compared": "nothing",
+                            }
+                            for passage in data["passages"]
+                        },
                     }
                     for claim in data["claims"]
                 }

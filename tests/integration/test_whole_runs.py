@@ -74,6 +74,7 @@ class World:
         self.events: Counter[str] = Counter()
         self.prompts: list[tuple[str, str]] = []
         self.bad_plans = 0
+        self.secondary_pages: set[str] = set()
         self.official_rounds = 99
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
@@ -92,7 +93,10 @@ class World:
         self.extra_citations: list[str] = []
         self.beside_the_question = False
         self.last_disagrees = False
+        self.disputing = ""
         self.outdated = False
+        self.changing_questions: set[str] = set()
+        self.answer_dates: dict[str, str] = {}
         self.invented = ""
         self.no_answers: set[str] = set()
         self.corrected: Any = lambda answer: answer
@@ -204,6 +208,9 @@ class World:
 
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
+        if "evaluations" in schema:
+            evaluation = next(iter(schema["evaluations"]["properties"].values()))
+            self.check_sources = "owner" in evaluation["properties"]
         # Some model servers refuse a request with this keyword.
         assert '"format":' not in json.dumps(schema)
         prompt = body["messages"][-1]["content"]
@@ -316,8 +323,6 @@ class World:
     def _claims(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
         classes = [need["source_class"] for need in payload["required_source_classes"]]
-        if self.events["planned round"] > self.official_rounds:
-            classes = []
         claims = []
         for item in payload["coverage_items"]:
             answer = self.answers.get(item.get("text", ""), "")
@@ -357,6 +362,27 @@ class World:
         return {
             "evaluations": {
                 claim["claim_id"]: {
+                    **(
+                        {
+                            "owner": "Zeddb",
+                            "publications": list(
+                                dict.fromkeys(
+                                    p["address"]
+                                    for p in sorted(
+                                        payload["passages"],
+                                        key=lambda p: (
+                                            p["passage_id"]
+                                            not in claim["required_passage_ids"]
+                                        ),
+                                    )
+                                )
+                            )[:6]
+                            if self.events["planned round"] <= self.official_rounds
+                            else ["https://zeddb.example"],
+                        }
+                        if self.check_sources
+                        else {}
+                    ),
                     "unstated": (
                         unstated := "the date"
                         if self.beside_the_question
@@ -380,6 +406,27 @@ class World:
                         for number, passage in enumerate(
                             claim["required_passage_ids"][skipped:]
                         )
+                    },
+                    "changes": claim["question"] in self.changing_questions,
+                    "statements": {
+                        passage["passage_id"]: {
+                            **(
+                                {
+                                    "issued": passage["address"]
+                                    not in self.secondary_pages
+                                }
+                                if self.check_sources
+                                else {}
+                            ),
+                            "says": self.disputing or claim["statement"][:100],
+                            "as_of": self.answer_dates.get(passage["address"], ""),
+                            "compared": "different"
+                            if self.disputing
+                            and self.disputing in passage["text"]
+                            and claim["statement"] == ANSWER
+                            else "same",
+                        }
+                        for passage in payload["passages"]
                     },
                 }
                 for claim in payload["claims"]
@@ -965,6 +1012,25 @@ def test_a_half_answered_run_returns_the_answer_and_the_open_question(lab: Any) 
     assert source["source_url"] in world.pages
 
 
+def test_each_of_many_questions_is_searched_for(lab: Any) -> None:
+    things = ("port", "user", "shell", "region", "colour", "page size")
+    answers = {
+        f"What is the default {thing} of Zeddb?": f"The default {thing} is Z{number}."
+        for number, thing in enumerate(things)
+    }
+    pages = {
+        thing: _pages(thing.replace(" ", ""), *([answer] * 4))
+        for thing, answer in zip(things, answers.values())
+    }
+    world = World(
+        answers,
+        [{url: text for found in pages.values() for url, text in found.items()}],
+        only_for={url: thing for thing, found in pages.items() for url in found},
+    )
+    result = lab(world).run("run", " ".join(answers))
+    _assert_completed(result, world, *answers.values())
+
+
 def test_a_curated_run_finished_as_partial_returns_what_it_found(lab: Any) -> None:
     run, run_id = _curated(lab, _half_answered())
     code, said = _frun(run, "finish", run_id, "--outcome", "satisfied")
@@ -975,6 +1041,21 @@ def test_a_curated_run_finished_as_partial_returns_what_it_found(lab: Any) -> No
     result = run.run("result", run_id)
     assert _statements(result) == [ANSWER]
     assert _open_questions(result) == {SECOND_QUESTION: "no page states it"}
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://hosting.example/zeddb", "https://github.com/unrelated/zeddb-copy"],
+)
+def test_secondary_source_keeps_answer_and_leaves_source_gap(
+    lab: Any, url: str
+) -> None:
+    world = World({QUESTION: ANSWER}, [{url: ANSWER}])
+    world.official_rounds = 0
+    result = lab(world).run("run", QUESTION)
+    assert _statements(result) == [ANSWER]
+    assert result["objective_satisfied"] is False
+    assert "no primary or controlling source" in json.dumps(result["handoff"])
 
 
 def test_a_source_requirement_is_judged_on_the_final_evidence(lab: Any) -> None:
@@ -1884,14 +1965,24 @@ def test_a_corrected_answer_is_checked_again(lab: Any) -> None:
     assert set(_open_questions(result)) == {QUESTION}
 
 
-def test_a_remark_that_changes_nothing_stays_with_the_answer(lab: Any) -> None:
+def test_a_doubt_that_leads_to_no_correction_is_not_shown(lab: Any) -> None:
     world, result = _answer_with_invention(lab, lambda text: text)
     assert result["lifecycle_state"] == "completed", result
     claims = result["handoff"]["citation_ready"]["claims"]
-    assert all("Ada" in claim["uncertainty"] for claim in claims)
-    said = result["handoff"]["limitations"]
-    assert len(said) == 2 and all("do not state all" in text for text in said)
+    assert [claim["uncertainty"] for claim in claims] == ["", ""]
+    assert result["handoff"]["limitations"] == []
     assert world.events["bindings"] == 1
+
+
+def test_the_note_on_a_corrected_answer_names_only_what_was_removed(lab: Any) -> None:
+    kept = INVENTED.replace(" on 19 December 2023", "")
+    _world, result = _answer_with_invention(
+        lab, lambda text: text.replace(INVENTED, kept)
+    )
+    assert result["lifecycle_state"] == "completed", result
+    for claim in result["handoff"]["citation_ready"]["claims"]:
+        assert claim["statement"].endswith(kept)
+        assert claim["uncertainty"].endswith(": on 19 December 2023.")
 
 
 def test_a_state_that_has_ended_does_not_answer_a_question_about_now(lab: Any) -> None:
@@ -1946,6 +2037,102 @@ def test_a_source_that_disagrees_with_the_answer_is_mentioned(lab: Any) -> None:
     assert "contradicts" in said and ANSWER in said
 
 
+OTHER_ANSWER = "The default port of Zeddb is 5252."
+
+
+def test_an_answer_that_another_page_disputes_is_shown_with_both_pages(
+    lab: Any,
+) -> None:
+    pages = {**_pages("docs", ANSWER), **_pages("notes", OTHER_ANSWER)}
+    world = World({QUESTION: ANSWER}, [pages])
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
+    (gap,) = _open_questions(result).values()
+    assert OTHER_ANSWER in gap and "https://notes1.example.org" in gap
+    assert world.events["planned round"] == 1, "asking again hides a disagreement"
+
+    ready = result["handoff"]["citation_ready"]
+    (claim,) = ready["claims"]
+    assert (claim["statement"], claim["semantic_status"]) == (ANSWER, "contradicted")
+    assert OTHER_ANSWER in claim["uncertainty"]
+    host = {
+        item["passage_ref"]: item["source_url"].split("/")[2]
+        for item in ready["passages"]
+    }
+    assert {
+        host[item["passage_refs"][0]]: item["relationship"]
+        for item in ready["bindings"]
+    } == {"docs1.example.org": "supports", "notes1.example.org": "contradicts"}
+
+
+@pytest.mark.parametrize("changes", [True, False])
+def test_an_old_source_only_leaves_current_questions_open(
+    lab: Any, changes: bool
+) -> None:
+    question = "How many confirmed moons does Zed have?" if changes else QUESTION
+    answer = "Zed has 18 confirmed moons." if changes else ANSWER
+    address = "https://official.example.org/facts"
+    world = World({question: answer}, [{address: answer}])
+    world.answer_dates[address] = "1998"
+    if changes:
+        world.changing_questions.add(question)
+    result = lab(world).run("run", question)
+    if changes:
+        assert result["lifecycle_state"] == "partial"
+        assert _statements(result) == [answer]
+        assert "only old evidence" in _open_questions(result)[question]
+    else:
+        _assert_completed(result, world, answer)
+        assert world.events["search"] == 1
+        assert "only old evidence" not in json.dumps(result["handoff"])
+
+
+def test_an_official_answer_keeps_the_conflicting_page_in_the_handoff(lab: Any) -> None:
+    manual, message = "https://zeddb.example/docs", "https://zeddb.example/list/42"
+    world = World({QUESTION: ANSWER}, [{manual: ANSWER, message: OTHER_ANSWER}])
+    world.secondary_pages.add(message)
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", QUESTION)
+    _assert_completed(result, world, ANSWER)
+    ready = result["handoff"]["citation_ready"]
+    urls = {p["passage_ref"]: p["source_url"] for p in ready["passages"]}
+    assert {
+        urls[b["passage_refs"][0]]: b["relationship"] for b in ready["bindings"]
+    } == {manual: "supports", message: "contradicts"}
+    assert OTHER_ANSWER in ready["claims"][0]["uncertainty"]
+
+
+def test_only_the_undisputed_question_gets_another_search(lab: Any) -> None:
+    disputed = {**_pages("docs", ANSWER), **_pages("notes", OTHER_ANSWER)}
+    world = World(
+        {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER},
+        [disputed, _pages("late", SECOND_ANSWER)],
+    )
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", BOTH)
+    assert result["lifecycle_state"] == "partial", result
+    assert world.events["claims"] == 2
+    assert SECOND_ANSWER in _statements(result)
+    (gap,) = _open_questions(result).values()
+    assert OTHER_ANSWER in gap
+    # Two searches in the first round, and only one in the second.
+    assert world.events["search"] == 3
+
+
+def test_a_question_that_names_its_page_is_not_disputed_by_other_pages(
+    lab: Any,
+) -> None:
+    pages = {**_pages("docs", ANSWER), **_pages("notes", OTHER_ANSWER)}
+    (named, _other) = pages
+    world = World({QUESTION: ANSWER}, [pages])
+    world.named_pages = [named]
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", f"{QUESTION} Use {named}")
+    _assert_completed(result, world, ANSWER)
+
+
 @pytest.mark.parametrize("curated", [False, True])
 def test_a_contradicted_claim_answers_nothing(lab: Any, curated: bool) -> None:
     world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
@@ -1960,7 +2147,7 @@ def test_a_contradicted_claim_answers_nothing(lab: Any, curated: bool) -> None:
         result = lab(world).run("run", QUESTION)
     assert result["lifecycle_state"] == "partial", result
     assert result["objective_satisfied"] is False
-    assert "contradicted" in _open_questions(result)[QUESTION]
+    assert "contradicts" in _open_questions(result)[QUESTION]
 
 
 @pytest.mark.parametrize("pages", [1, 3])

@@ -22,6 +22,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+from firecrawl_skill.research_domain import serialize_model
 from firecrawl_skill.research_domain.models import (
     ClaimEvidenceBinding,
     EvidenceClaim,
@@ -41,6 +42,7 @@ from firecrawl_skill.research_store.assessment.validation import (
     bounded_citation_ready_output,
 )
 from firecrawl_skill.research_store.budget_policy import DEFAULT_POLICY, ResourceCaps
+from firecrawl_skill.research_store.handoff import _citation_ready
 from firecrawl_skill.research_store.packet_diff import PacketDiff, diff_packets
 
 # ---------------------------------------------------------------------------
@@ -1035,6 +1037,55 @@ class TestBoundedCitationReadyOutput:
         output = bounded_citation_ready_output(packet)
         json_str = json.dumps(output)
         assert json_str  # non-empty
+
+
+def test_public_handoff_keeps_all_sides_under_the_binding_limit():
+    claims = [
+        _make_claim(semantic_status=SemanticStatus.CONTRADICTED) for _ in range(6)
+    ]
+    passages = [_make_passage() for _ in range(50)]
+    packet = _make_packet(
+        claims=claims,
+        passages=passages,
+        claim_evidence_bindings=[
+            _make_binding(
+                claim_id=claim.claim_id,
+                passage_ids=[passage.passage_id],
+                relationship=EvidenceRelationship.CONTRADICTS
+                if index
+                else EvidenceRelationship.SUPPORTS,
+                confidence=0.5 if index == 1 else 0.9,
+            )
+            for claim in claims
+            for index, passage in enumerate(passages)
+        ],
+    )
+    ready = _citation_ready(serialize_model(packet))
+    schema_path = SCRIPTS.parent / "schemas/research-workflow/research-handoff-v2.json"
+    limit = json.loads(schema_path.read_text())["properties"]["citation_ready"][
+        "properties"
+    ]["bindings"]["maxItems"]
+    assert len(ready["bindings"]) <= limit
+    assert ready["metadata"]["binding_count"] == len(ready["bindings"])
+    links = {
+        (binding["claim_ref"], binding["relationship"], passage)
+        for binding in ready["bindings"]
+        for passage in binding["passage_refs"]
+    }
+    assert links == {
+        (
+            f"claim_{claim}",
+            "supports" if passage == 1 else "contradicts",
+            f"passage_{passage}",
+        )
+        for claim in range(1, 7)
+        for passage in range(1, 51)
+    }
+    assert all(
+        b["confidence"] == 0.5
+        for b in ready["bindings"]
+        if b["relationship"] == "contradicts" and "passage_2" in b["passage_refs"]
+    )
 
 
 # ---------------------------------------------------------------------------

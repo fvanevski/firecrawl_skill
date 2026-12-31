@@ -4,6 +4,7 @@ import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -126,3 +127,26 @@ def test_policy_snapshot_is_versioned_and_configuration_bound():
     )
     changed["profiles"]["focused"]["max_search_branches"] += 1
     assert BudgetPolicy(changed).config_sha256 != DEFAULT_POLICY.config_sha256
+
+
+def test_each_question_gets_its_own_search_and_one_follow_up():
+    spec = base_spec()
+    question = spec.questions[0]
+    for count, tier, searches in (
+        (1, "focused", 2),
+        (3, "standard", 4),
+        (7, "intensive", 8),
+    ):
+        questions = tuple(replace(question, question_id=uuid4()) for _ in range(count))
+        snapshot = DEFAULT_POLICY.evaluate(
+            replace(spec, questions=questions), spec_revision=1, run_revision=0
+        )
+        assert snapshot.selected_tier == tier
+        assert snapshot.effective_caps.max_search_branches == searches
+        stricter = DEFAULT_POLICY.evaluate(
+            replace(spec, questions=questions),
+            spec_revision=1,
+            run_revision=0,
+            user_limits={"max_search_branches": 1},
+        )
+        assert stricter.effective_caps.max_search_branches == 1

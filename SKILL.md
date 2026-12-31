@@ -19,6 +19,8 @@ The canonical agent-facing workflow has one smart entry surface:
 
 The controller searches retained PostgreSQL-backed evidence first, determines whether acquisition is required, performs bounded application-owned progression, persists all decisions, and returns a versioned machine directive/result. The outer agent supplies the objective and genuine human decisions; it is not the workflow engine.
 
+A run reads at most ten pages. Ask at most about three things in one run, and start another run for the rest: with five, one or two often stay open.
+
 Normal commands use public identities only:
 
 ```bash
@@ -70,7 +72,7 @@ For explicitly constrained research, start through the same controller:
 
 Every completed or partial run returns a `research-handoff-v2`: the checked claims, the passages that support each one with their source URLs, the limitations, and `unresolved_items`. The skill does not write a report. Write the answer yourself from the claims, and cite the passages bound to them; do not look for evidence IDs.
 
-`completed` means that every research question was answered. After `partial`, read `unresolved_items`: each one gives the question or requirement (`text`), its status, and what is missing (`remaining_gap`). Say in your answer what stayed open. A partial run can have no claims at all, for example when no page was found or none could be read.
+`completed` means that every research question was answered. After `partial`, read `unresolved_items`: each one gives the question or requirement (`text`), its status, and what is missing (`remaining_gap`). Say in your answer what stayed open. A claim with the status `contradicted` is an answer that another page disputes: `uncertainty` says what the other page states, and the bindings name both pages. Report both answers with their sources; do not pick one silently. A partial run can have no claims at all, for example when no page was found or none could be read.
 
 ## Specialist/operator surfaces
 

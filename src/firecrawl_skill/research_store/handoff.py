@@ -12,7 +12,6 @@ from typing import Any
 
 from firecrawl_skill.research_domain.registry import load_model
 
-from .assessment.binding import UNSTATED
 from .assessment.coverage import summarize_coverage
 from .assessment.validation import bounded_citation_ready_output
 from .completion_provenance import (
@@ -27,6 +26,7 @@ from .run_service import RunStatus
 
 MAX_CLAIMS = 64
 MAX_PASSAGES = 128
+MAX_BINDINGS = 256
 _SETTLED = frozenset({"satisfied", "waived"})
 _NOT_CHECKED = "no page was checked for this"
 
@@ -119,25 +119,17 @@ def build_handoff(
 
 
 def _doubts(packet: Mapping[str, Any]) -> list[str]:
-    """Name each answer that its own sources contradict or do not fully state."""
+    """Name each answer that one of its own sources contradicts."""
     contradicted = {
         str(binding["claim_id"])
         for binding in packet.get("claim_evidence_bindings", ())
         if binding["relationship"] == "contradicts"
     }
-    answers = [
-        claim
-        for claim in packet.get("claims", ())
-        if claim["semantic_status"] in ANSWERING_STATUSES
-    ]
     return [
         f"one of the cited sources contradicts this answer: {claim['statement']}"
-        for claim in answers
-        if str(claim["claim_id"]) in contradicted
-    ] + [
-        f"the cited sources do not state all of this answer: {claim['statement']}"
-        for claim in answers
-        if UNSTATED in (claim.get("uncertainty") or "")
+        for claim in packet.get("claims", ())
+        if claim["semantic_status"] in ANSWERING_STATUSES
+        and str(claim["claim_id"]) in contradicted
     ]
 
 
@@ -169,6 +161,26 @@ def _unresolved_items(
     return result
 
 
+def _compact_bindings(bindings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep every citation within the handoff limit by grouping equivalent roles."""
+    # At most four relationships per claim and at most 64 claims.
+    grouped: dict[tuple[str, str], tuple[dict[str, None], float]] = {}
+    for binding in bindings:
+        key = (binding["claim_ref"], binding["relationship"])
+        refs, confidence = grouped.get(key, ({}, binding["confidence"]))
+        refs.update(dict.fromkeys(binding["passage_refs"]))
+        grouped[key] = refs, min(confidence, binding["confidence"])
+    return [
+        {
+            "claim_ref": claim,
+            "relationship": relationship,
+            "passage_refs": list(refs),
+            "confidence": confidence,
+        }
+        for (claim, relationship), (refs, confidence) in grouped.items()
+    ]
+
+
 def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
     if packet is None:
         return {"claims": [], "passages": [], "bindings": [], "metadata": {}}
@@ -180,6 +192,17 @@ def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
         item for item in ready["claims"] if item["semantic_status"] != "unassessed"
     ]
     ready["metadata"]["claim_count"] = len(ready["claims"])
+    # The packet also holds the pages that the answers were compared with.
+    used = {
+        passage_id
+        for claim in ready["claims"]
+        for binding in ready["bindings"].get(claim["claim_id"], ())
+        for passage_id in binding["passage_ids"]
+    }
+    ready["passages"] = [
+        item for item in ready["passages"] if item["passage_id"] in used
+    ]
+    ready["metadata"]["passage_count"] = len(ready["passages"])
     claim_refs = {
         item["claim_id"]: f"claim_{index}"
         for index, item in enumerate(ready["claims"], start=1)
@@ -205,6 +228,9 @@ def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
                         "confidence": value["confidence"],
                     }
                 )
+    if len(bindings) > MAX_BINDINGS:
+        bindings = _compact_bindings(bindings)
+    ready["metadata"]["binding_count"] = len(bindings)
     return {
         "claims": [
             {

@@ -68,7 +68,9 @@ provenance, but they do not fabricate `plan_id` or `plan_query_id`.
 ### Sharing searches and pages
 
 The plan uses at most `max_search_branches - 1` searches (never fewer than one),
-so one is left for a follow-up. All planned searches run before any page is
+so one is left for a follow-up. Every question gets its own search: if the policy
+tier allows fewer, `max_search_branches` is raised to one more than the number of
+questions. Several unrelated questions in one search find little. All planned searches run before any page is
 chosen. They then take turns choosing pages, so one search cannot use up the
 extraction limit. Pages the objective names are chosen first. A page found by
 several searches is read once and counts towards all of their questions.

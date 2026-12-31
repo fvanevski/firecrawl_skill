@@ -231,3 +231,12 @@ def test_only_characters_that_cannot_be_stored_are_replaced(
     text: str, kept: str
 ) -> None:
     assert json.loads(storable(json.dumps({"t": text}).encode())) == {"t": kept}
+
+
+def test_a_page_too_long_to_process_is_refused() -> None:
+    assert _check("word " * 1_000_000).classification == "suitable"
+    result = _check("x" * 10_000_001)
+    assert result.is_terminal
+    assert (
+        result.reason == "the page has 10,000,001 characters; the limit is 10,000,000"
+    )
