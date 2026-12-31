@@ -2095,8 +2095,11 @@ def test_an_official_answer_keeps_the_conflicting_page_in_the_handoff(lab: Any) 
     world.secondary_pages.add(message)
     world.disputing = OTHER_ANSWER
     result = lab(world).run("run", QUESTION)
-    _assert_completed(result, world, ANSWER)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
     ready = result["handoff"]["citation_ready"]
+    assert ready["claims"][0]["statement"] == ANSWER
+    assert ready["claims"][0]["semantic_status"] == "contradicted"
     urls = {p["passage_ref"]: p["source_url"] for p in ready["passages"]}
     assert {
         urls[b["passage_refs"][0]]: b["relationship"] for b in ready["bindings"]
