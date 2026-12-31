@@ -1066,6 +1066,7 @@ def test_public_handoff_keeps_all_sides_under_the_binding_limit():
         "properties"
     ]["bindings"]["maxItems"]
     assert len(ready["bindings"]) <= limit
+    assert ready["metadata"]["binding_count"] == len(ready["bindings"])
     links = {
         (binding["claim_ref"], binding["relationship"], passage)
         for binding in ready["bindings"]

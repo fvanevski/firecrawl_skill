@@ -230,6 +230,7 @@ def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
                 )
     if len(bindings) > MAX_BINDINGS:
         bindings = _compact_bindings(bindings)
+    ready["metadata"]["binding_count"] = len(bindings)
     return {
         "claims": [
             {

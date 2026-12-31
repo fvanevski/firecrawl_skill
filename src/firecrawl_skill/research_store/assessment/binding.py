@@ -113,9 +113,13 @@ def _published_at(address: str, publication: str) -> bool:
     except ValueError:
         return False
     path = root.path.rstrip("/")
-    if hosts[0] in {"github.com", "gitlab.com"} and len(path.strip("/").split("/")) < 2:
-        return False
-    return not path or page.path == path or page.path.startswith(path + "/")
+    page_path = page.path
+    if hosts[0] in {"github.com", "gitlab.com"}:
+        if len(path.strip("/").split("/")) < 2:
+            return False
+        path = path.casefold()
+        page_path = page_path.casefold()
+    return not path or page_path == path or page_path.startswith(path + "/")
 
 
 def _primary_passages(

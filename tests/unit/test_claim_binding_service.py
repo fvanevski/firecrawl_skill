@@ -576,3 +576,20 @@ def test_credentialed_llm_integration_accepts_explicit_local_provider_endpoint()
         {"FIRECRAWL_AUDIT_LOCAL_BASE_URL": "http://127.0.0.1:8004/v1"}
     )
     assert not _credentialed_llm_integration_available({"OPENAI_API_KEY": "test-key"})
+
+
+def test_published_at_matches_mixed_case_repository_paths():
+    from firecrawl_skill.research_store.assessment.binding import _published_at
+
+    assert _published_at(
+        "https://github.com/Redis/Redis/blob/unstable/redis.conf",
+        "https://github.com/redis/redis",
+    )
+    assert _published_at(
+        "https://raw.githubusercontent.com/Redis/Redis/unstable/redis.conf",
+        "https://github.com/redis/redis",
+    )
+    assert not _published_at(
+        "https://github.com/Redis/Redis-Py/blob/main/README.md",
+        "https://github.com/redis/redis",
+    )
