@@ -55,7 +55,6 @@ def parser():
     sub.add_parser("reconcile-qdrant")
     reconcile = sub.add_parser("index-reconcile")
     reconcile.add_argument("--repair", action="store_true")
-    sub.add_parser("prune-cache")
 
     rederive = sub.add_parser("rederive")
     target = rederive.add_mutually_exclusive_group(required=True)

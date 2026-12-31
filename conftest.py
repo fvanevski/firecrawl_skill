@@ -7,28 +7,20 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent
 SCRIPTS = _ROOT / "scripts"
 SRC = _ROOT / "src"
-# The canonical firecrawl_skill package lives under src/; the legacy research
-# root is removed, so both src (canonical package) and scripts (test support,
-# CLI shims) must resolve.
-for _p in (SRC, SCRIPTS):
+TESTS_SUPPORT = _ROOT / "tests" / "support"
+# The canonical firecrawl_skill package lives under src/; scripts holds CLI
+# shims, and tests/support holds test-only helpers.
+for _p in (SRC, SCRIPTS, TESTS_SUPPORT):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 pytest_plugins = ("qdrant_test_support",)
 
-# The research-store session fixtures, the append-only recovery-test hook, and
-# the DB-migration fixture live in scripts/conftest.py. That file stays in
-# scripts/ so its pinned pyrefly baseline remains valid, but pytest only
-# auto-loads conftest files on the path from rootdir to a test file, and the
-# tests now live under tests/. Importing scripts/conftest.py under its own
-# module name "conftest" collides with this root conftest's import identity, so
-# load it by file path under a unique module name and re-export the fixtures,
-# hook, and helpers that the relocated tests rely on.
 _spec = importlib.util.spec_from_file_location(
-    "_research_store_conftest", SCRIPTS / "conftest.py"
+    "_research_store_conftest", TESTS_SUPPORT / "db_conftest.py"
 )
 if _spec is None or _spec.loader is None:
-    raise RuntimeError("unable to load scripts/conftest.py")
+    raise RuntimeError("unable to load tests/support/db_conftest.py")
 _conftest = importlib.util.module_from_spec(_spec)
 sys.modules["_research_store_conftest"] = _conftest
 _spec.loader.exec_module(_conftest)

@@ -17,7 +17,6 @@ from firecrawl_skill.research_store.retrieval.projection.indexing import (
     OpenAICompatibleEmbedder,
 )
 from firecrawl_skill.research_store.retrieval.projection.qdrant import QdrantIndex
-from firecrawl_skill.research_store.valkey_queue import ValkeyQueue
 
 
 class FakeRepository:
@@ -198,51 +197,6 @@ class FakeRedis:
 
     def blpop(self, *args, **kwargs) -> Any:
         self.calls.append(("blpop", args, kwargs))
-
-
-def test_valkey_wakeup_is_best_effort_and_finite():
-    redis = FakeRedis()
-    queue = ValkeyQueue("redis://unused", client=redis)
-    assert queue.notify(uuid4())
-    assert queue.wait(0.25) is False
-    assert redis.calls[-1][-1]["timeout"] == 0.25
-    broken = FakeRedis()
-    broken.pipeline = lambda: (_ for _ in ()).throw(OSError("down"))
-    assert ValkeyQueue("redis://unused", client=broken).notify(uuid4()) is False
-
-
-def test_valkey_round_trip_returns_exact_token_and_discards_only_that_token():
-    token = uuid4()
-
-    class ExactRedis(FakeRedis):
-        def __init__(self):
-            super().__init__()
-            self.items = []
-
-        def lpush(self, *args):
-            self.items.insert(0, str(args[1]).encode())
-            return len(self.items)
-
-        def blpop(self, *args, **kwargs):
-            return (args[0], self.items.pop()) if self.items else None
-
-        def delete(self, key):
-            count = int(bool(self.items))
-            self.items.clear()
-            return count
-
-        def lrem(self, key, count, value):
-            encoded = str(value).encode()
-            before = len(self.items)
-            self.items = [item for item in self.items if item != encoded]
-            return before - len(self.items)
-
-    redis = ExactRedis()
-    queue = ValkeyQueue("redis://unused", namespace="preflight", client=redis)
-    assert queue.round_trip(token, 0.25) == token
-    queue.notify(token)
-    assert queue.discard(token) == 1
-    assert redis.items == []
 
 
 class FakeQdrant(QdrantIndex):

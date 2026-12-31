@@ -114,7 +114,6 @@ def _config(blob_root: Path) -> SimpleNamespace:
         embedding_fingerprint="fingerprint-a",
         physical_collection="collection-a",
         worker_poll_seconds=5,
-        valkey_url="redis://127.0.0.1:6379/0",
         embedding_url="http://127.0.0.1:8000/v1",
         embedding_model="embedding-model",
         embedding_api_key="",

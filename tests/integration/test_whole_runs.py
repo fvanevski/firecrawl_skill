@@ -529,7 +529,6 @@ class Lab:
             "QDRANT_URL": os.environ["QDRANT_URL"],
             "QDRANT_API_KEY": os.environ.get("QDRANT_API_KEY", ""),
             "QDRANT_ALIAS": f"{name}_active",
-            "VALKEY_URL": os.environ["VALKEY_URL"],
             "EMBEDDING_URL": f"{url}/v1/embeddings",
             "EMBEDDING_MODEL": name,
             "EMBEDDING_REVISION": "test",
@@ -1112,7 +1111,9 @@ def _assert_told_to_wait(result: dict[str, Any]) -> None:
 def test_a_second_continue_leaves_the_run_to_the_first(lab: Any, event: str) -> None:
     world = _two_questions()
     run = lab(world)
-    world.stop_at(event)
+    # Wait for all concurrent scrapes of the first process before snapshotting
+    # events, so in-flight sibling scrape threads cannot race the assertion.
+    world.stop_at(event, len(world.pages) if event == "scrape" else 1)
     first = run.start("run", BOTH)
     assert world.wait_until_stopped()
     run_id = run.sql("SELECT external_run_id FROM research_runs")[0][0]
@@ -1259,13 +1260,10 @@ def test_a_run_killed_between_unusable_plans_can_be_continued(lab: Any) -> None:
     _assert_completed(run.run("continue", run_id), world, ANSWER)
 
 
-@pytest.mark.parametrize(
-    "setting", ["QDRANT_URL", "EMBEDDING_URL", "VALKEY_URL"], ids=str.lower
-)
+@pytest.mark.parametrize("setting", ["QDRANT_URL", "EMBEDDING_URL"], ids=str.lower)
 def test_an_answer_does_not_need_the_index_services(lab: Any, setting: str) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
-    down = "redis://127.0.0.1:1/0" if setting == "VALKEY_URL" else CLOSED
-    result = run.run("run", QUESTION, **{setting: down})
+    result = run.run("run", QUESTION, **{setting: CLOSED})
     _assert_completed(result, run.world, ANSWER)
 
 

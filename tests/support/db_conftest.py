@@ -19,8 +19,8 @@ from uuid import uuid4
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPTS))
+SUPPORT = Path(__file__).resolve().parent
+sys.path.insert(0, str(SUPPORT))
 
 pytest_plugins = ("qdrant_test_support",)
 

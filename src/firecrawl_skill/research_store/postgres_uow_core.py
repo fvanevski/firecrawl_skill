@@ -286,9 +286,7 @@ class PostgresRepositoryContext:
             connection
         )
         self.__audit_repository = PostgresAuditRepository(connection)
-        self.__semantic_call_repository = PostgresSemanticCallRepository(
-            connection, getattr(implementation, "_telemetry_service", None)
-        )
+        self.__semantic_call_repository = PostgresSemanticCallRepository(connection)
 
         corpus = _CompositeRepository(
             self.__corpus_repository, self.__corpus_query_repository

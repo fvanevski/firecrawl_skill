@@ -44,7 +44,6 @@ fi
 namespace="fctest_$$"
 work="$(mktemp -d)"
 cleanup() {
-  docker rm -f "${namespace}_valkey" >/dev/null 2>&1 || true
   scripts/disposable-test-services --namespace "$namespace" down >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -70,12 +69,6 @@ export DATABASE_URL="$RESEARCH_STORE_TEST_DATABASE_URL"
 migration_db="${namespace}_migration_test"
 docker exec "${namespace}_pg" createdb -U postgres "$migration_db"
 export FIRECRAWL_CI_MIGRATION_DATABASE_URL="${DATABASE_URL%/*}/$migration_db"
-
-docker run --rm -d --name "${namespace}_valkey" -p 127.0.0.1::6379 \
-  valkey/valkey:8-alpine >/dev/null
-VALKEY_URL="redis://$(docker port "${namespace}_valkey" 6379/tcp)/0"
-export VALKEY_URL
-until docker exec "${namespace}_valkey" valkey-cli ping >/dev/null 2>&1; do sleep 0.2; done
 
 export EMBEDDING_MODEL=ci-deterministic EMBEDDING_REVISION=test EMBEDDING_DIMENSION=4
 export GENERATIVE_MODEL=ci-deterministic FIRECRAWL_LLM_LOCAL_MODEL=ci-deterministic

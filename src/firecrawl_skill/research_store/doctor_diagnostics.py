@@ -497,19 +497,6 @@ def doctor(config: Any) -> tuple[dict[str, Any], bool]:
         failed = True
 
     components: dict[str, dict[str, Any]] = {}
-    try:
-        import redis
-
-        if bool(redis.Redis.from_url(config.valkey_url).ping()):
-            components["valkey"] = {"status": "pass"}
-        else:
-            components["valkey"] = {
-                "status": "failure",
-                "reason_code": "valkey_ping_failed",
-                "remediation": "Start Valkey and verify the configured VALKEY_URL is reachable.",
-            }
-    except Exception as exc:  # noqa: BLE001
-        components["valkey"] = classify_connectivity_failure(exc, component="valkey")
 
     for name, endpoint in (
         ("embedding", config.embedding_url),

@@ -89,7 +89,6 @@ export FIRECRAWL_RESEARCH_RUNTIME_ROOT="$research_actual_package_root"
 
 research_postgres_dir="${RESEARCH_POSTGRES_DIR:-/opt/containers/research-postgres}"
 research_qdrant_dir="${RESEARCH_QDRANT_DIR:-/opt/containers/research-qdrant}"
-research_valkey_dir="${RESEARCH_VALKEY_DIR:-/opt/containers/research-valkey}"
 
 research_urlencode() {
   "$research_python" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read().strip(), safe=""))'
@@ -107,12 +106,6 @@ if [[ -z "${QDRANT_API_KEY:-}" && -r "$research_qdrant_dir/secrets/research_qdra
   export QDRANT_URL="${QDRANT_URL:-http://127.0.0.1:${RESEARCH_QDRANT_HTTP_PORT:-6333}}"
   export QDRANT_COLLECTION="${QDRANT_COLLECTION:-research_chunks_v1}"
   unset research_qdrant_api_key
-fi
-
-if [[ -z "${VALKEY_URL:-}" && -r "$research_valkey_dir/secrets/research_valkey_password.txt" ]]; then
-  research_valkey_password="$(research_urlencode < "$research_valkey_dir/secrets/research_valkey_password.txt")"
-  export VALKEY_URL="redis://${RESEARCH_VALKEY_USER:-research_app}:${research_valkey_password}@127.0.0.1:${RESEARCH_VALKEY_PORT:-56379}/0"
-  unset research_valkey_password
 fi
 
 export BLOB_ROOT="${BLOB_ROOT:-/opt/containers/research-assets/blobs}"
@@ -141,6 +134,6 @@ export FIRECRAWL_RESEARCH_PYTHON="$research_python"
 
 unset research_skill_root research_env_file research_env_dump research_env_entry
 unset research_env_key research_env_value research_embedding_key research_python
-unset research_postgres_dir research_qdrant_dir research_valkey_dir
+unset research_postgres_dir research_qdrant_dir
 unset research_expected_package_root research_actual_package_root research_python_resolved
 unset -f research_urlencode

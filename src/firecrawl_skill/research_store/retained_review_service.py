@@ -261,6 +261,7 @@ class RetainedReviewService:
 
         retrieved_since = datetime.now(UTC) - SAVED_PAGE_MAX_AGE
 
+        executed_modes: list[str] = []
         for query_index, query in enumerate(query_texts):
             query_limit = base_quota + (1 if query_index < extra else 0)
             execution, candidates = self.corpus_service.search_assets(
@@ -268,12 +269,15 @@ class RetainedReviewService:
                 filters={"retrieved_since": retrieved_since.isoformat()},
                 candidate_limit=RANKED_PASSAGES,
                 run_id=status.id,
-                requested_mode="lexical",
+                requested_mode="hybrid",
             )
             if execution.mechanical_status is MechanicalStatus.FAILED:
                 raise ControllerBlockedError(
                     "PostgreSQL retained-corpus retrieval failed mechanically"
                 )
+            executed_modes.append(
+                str(getattr(execution, "executed_mode", "postgres_fts"))
+            )
             found = {str(item["candidate_id"]): item for item in candidates}
             shared = share_between_pages(
                 [(key, str(item["snapshot_id"])) for key, item in found.items()]
@@ -291,7 +295,7 @@ class RetainedReviewService:
             "schema_version": "retained-selection-v1",
             "selection": selected,
             "candidate_limit": limit,
-            "retriever": "postgres_fts",
+            "retriever": ("hybrid" if "hybrid" in executed_modes else "postgres_fts"),
             "qdrant_authoritative": False,
         }
         external_id = status.external_id

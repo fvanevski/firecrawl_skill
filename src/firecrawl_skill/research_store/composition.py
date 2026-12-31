@@ -36,7 +36,6 @@ from .retrieval.projection.qdrant import QdrantIndex
 from .retrieval.ranking import CohereCompatibleReranker
 from .semantic_service import SemanticCallService
 from .strategy_service import StrategyRevisionService
-from .valkey_queue import ValkeyQueue
 
 if TYPE_CHECKING:
     from .acquisition.direct_scrape_application import DirectScrapeService
@@ -105,7 +104,7 @@ def build_service(config: StoreConfig | None = None) -> CorpusService:
         index=index,
         embedder=embedder,
         reranker=reranker,
-        queue=ValkeyQueue(config.valkey_url),
+        queue=None,
         parser_registry=get_registry(),
     )
 

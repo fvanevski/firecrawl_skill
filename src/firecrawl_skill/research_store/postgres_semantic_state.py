@@ -33,9 +33,8 @@ def close_open_calls(connection: Any, run_id: Any) -> None:
 class PostgresSemanticCallRepository:
     """Canonical semantic-call/artifact provenance persistence."""
 
-    def __init__(self, connection: Any, telemetry_service: Any = None) -> None:
+    def __init__(self, connection: Any) -> None:
         self.__connection = connection
-        self.__telemetry_service = telemetry_service
 
     @staticmethod
     def _lock_workflow_run(cur, run_id):
@@ -167,38 +166,7 @@ class PostgresSemanticCallRepository:
                 (status, response_json, error, call_id, run_id),
             )
             cur.fetchone()
-        self._record_endpoint_telemetry(run_id, call_id, response_metadata)
         return call_id
-
-    def _record_endpoint_telemetry(self, run_id, call_id, response_metadata):
-        if self.__telemetry_service is None:
-            return
-        try:
-            from firecrawl_skill.research_store.telemetry_service import (
-                EndpointUsageRecord,
-            )
-            from firecrawl_skill.research_store.token_accounting import (
-                extract_endpoint_usage,
-            )
-
-            accounting = extract_endpoint_usage(response_metadata or {})
-            if accounting.source == "unavailable":
-                return
-            record = EndpointUsageRecord(
-                run_id=str(run_id),
-                call_id=str(call_id),
-                endpoint_type="generative",
-                provider=accounting.prompt_tokens and "openai-compatible",
-                model="",
-                model_revision="",
-                prompt_tokens=accounting.prompt_tokens or 0,
-                completion_tokens=accounting.completion_tokens or 0,
-                total_tokens=accounting.total_tokens or 0,
-                source=accounting.source,
-            )
-            self.__telemetry_service.record_endpoint_usage(record)
-        except Exception:  # noqa: BLE001, S110
-            pass
 
     def annotate_semantic_call(self, run_id, call_id, metadata):
         with self.__connection.cursor() as cur:

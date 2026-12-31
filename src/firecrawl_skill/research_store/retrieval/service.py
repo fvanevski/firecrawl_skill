@@ -110,38 +110,55 @@ class RetrievalService:
 
             t2 = time.time()
             fused_candidates = reciprocal_rank_fusion([lexical, semantic])
-            # A word search is not reranked, so the reranker's limit is not its own.
+            # Keep the full candidate pool up to candidate_limit; only the
+            # reranker head is bounded by reranker_candidate_limit.
             candidates = fused_candidates
-            if requested_mode != "lexical":
-                candidates = candidates[: self.config.reranker_candidate_limit]
             timing["fusion"] = time.time() - t2
 
             t3 = time.time()
             passages = uow.documents.fetch_passages(
                 [UUID(str(item["candidate_id"])) for item in candidates],
-                50000,
+                sys.maxsize,
                 len(candidates),
                 False,
             )
             timing["fetch_passages"] = time.time() - t3
 
-            excerpts = {str(item["chunk_id"]): item["text"][:400] for item in passages}
+            passages_by_chunk = {str(item["chunk_id"]): item for item in passages}
+            verified_candidates = []
             for item in candidates:
-                item["excerpt"] = item.get("excerpt") or excerpts.get(
-                    str(item["candidate_id"]), ""
+                passage = passages_by_chunk.get(str(item["candidate_id"]))
+                if passage is None:
+                    # Never emit a Qdrant point whose chunk is absent in PostgreSQL.
+                    continue
+                item["excerpt"] = (
+                    item.get("excerpt") or str(passage.get("text") or "")[:400]
                 )
+                if not item.get("snapshot_id") and passage.get("snapshot_id"):
+                    item["snapshot_id"] = str(passage["snapshot_id"])
+                if not item.get("url") and passage.get("url"):
+                    item["url"] = passage["url"]
+                verified_candidates.append(item)
+            candidates = verified_candidates
 
             reranked_candidates = None
-            if requested_mode != "lexical" and self.reranker:
+            if (
+                requested_mode != "lexical"
+                and executed_mode != "lexical"
+                and self.reranker
+            ):
                 t4 = time.time()
                 try:
-                    candidates = self.reranker(query, candidates)
-                    reranked_candidates = candidates
+                    head = candidates[: self.config.reranker_candidate_limit]
+                    tail = candidates[self.config.reranker_candidate_limit :]
+                    reranked_head = self.reranker(query, head)
+                    candidates = list(reranked_head) + tail
+                    reranked_candidates = reranked_head
                 except Exception as e:  # noqa: BLE001
                     component_health["reranker"] = "failed"
                     errors.append(f"reranker error: {e!s}")
                 timing["reranker"] = time.time() - t4
-            elif requested_mode == "lexical":
+            elif requested_mode == "lexical" or executed_mode == "lexical":
                 pass
             else:
                 skipped_stages.append("reranker")
@@ -416,8 +433,12 @@ def _qdrant_filter(filters: dict, config: StoreConfig) -> dict:
     if filters.get("source_type"):
         must.append({"key": "source_type", "match": {"value": filters["source_type"]}})
     date_range = {}
-    if filters.get("date_from"):
-        date_range["gte"] = filters["date_from"]
+    lower_bound = filters.get("date_from")
+    if filters.get("retrieved_since"):
+        since = str(filters["retrieved_since"])
+        lower_bound = max(str(lower_bound), since) if lower_bound else since
+    if lower_bound:
+        date_range["gte"] = lower_bound
     if filters.get("date_to"):
         date_range["lte"] = filters["date_to"]
     if date_range:
