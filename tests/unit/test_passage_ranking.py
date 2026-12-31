@@ -176,3 +176,39 @@ def test_retained_only_run_still_uses_all_retained_passages() -> None:
     )
 
     assert pool == [chunk_id for chunk_id, _ in retained_pages]
+
+
+def test_pool_includes_opening_chunk_of_long_release_page_without_demoting_deep_match() -> (
+    None
+):
+    """A reverse-chronological release page whose bottom chunk matches best lexically
+    still gets its opening (current-release) chunk ahead of second-tier chunks,
+    while deep reference matches keep slot 0."""
+    service = object.__new__(EvidencePreparationService)
+    release_page = uuid4()
+    other_page = uuid4()
+    opening_chunk = uuid4()
+    old_bottom_chunk = uuid4()
+    middle_chunks = [uuid4() for _ in range(40)]
+    other_chunks = [uuid4() for _ in range(40)]
+
+    ranked = [
+        (old_bottom_chunk, release_page),
+        (other_chunks[0], other_page),
+        *[(cid, other_page) for cid in other_chunks[1:]],
+        *[(cid, release_page) for cid in middle_chunks],
+        (opening_chunk, release_page),
+    ]
+
+    pool = service._passage_pool(
+        ranked,
+        set(),
+        questions=1,
+        leads={release_page: opening_chunk, other_page: other_chunks[0]},
+    )
+
+    # Deep lexical match stays #1 (protects RFC / manual lookups).
+    assert pool[0] == old_bottom_chunk
+    # Opening chunk of release_page is promoted right after best + best-of-page,
+    # well ahead of the remaining 40 middle chunks of other_page.
+    assert opening_chunk in pool[: BEST_FIRST + 3]
