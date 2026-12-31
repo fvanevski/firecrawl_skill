@@ -662,3 +662,36 @@ def test_published_at_matches_mixed_case_repository_paths():
         "https://github.com/Redis/Redis-Py/blob/main/README.md",
         "https://github.com/redis/redis",
     )
+
+
+def test_published_at_matches_versioned_docs_on_same_host_and_rejects_unissued():
+    from firecrawl_skill.research_store.assessment.binding import (
+        _primary_passages,
+        _published_at,
+    )
+
+    assert _published_at(
+        "https://dev.mysql.com/doc/refman/9.7/en/server-system-variables.html",
+        "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html",
+    )
+    assert _published_at(
+        "https://www.postgresql.org/docs/19/limits.html",
+        "https://www.postgresql.org/docs/current/limits.html",
+    )
+    assert not _published_at(
+        "https://blog.mysql.com/post",
+        "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html",
+    )
+    evaluation = {
+        "owner": "PostgreSQL Global Development Group",
+        "publications": ["https://www.postgresql.org/docs/current/limits.html"],
+        "statements": {
+            "manual": {"issued": True},
+            "list_post": {"issued": False},
+        },
+    }
+    addresses = {
+        "manual": "https://www.postgresql.org/docs/19/limits.html",
+        "list_post": "https://www.postgresql.org/message-id/12345",
+    }
+    assert _primary_passages(evaluation, addresses) == {"manual"}

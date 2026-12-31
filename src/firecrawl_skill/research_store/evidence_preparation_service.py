@@ -1476,6 +1476,7 @@ class EvidencePreparationService:
         passages = {p.passage_id: p for p in final_packet.passages}
         supported_passage_ids: set[UUID] = set()
         sources_by_class: dict[str, set[UUID]] = {}
+        missing_primary_questions: set[UUID] = set()
 
         disputed: set[UUID] = set()
         for claim in final_packet.claims:
@@ -1526,6 +1527,8 @@ class EvidencePreparationService:
             if primary:
                 classes.add(PRIMARY_SOURCE_CLASS)
                 sources_by_class.setdefault(PRIMARY_SOURCE_CLASS, set()).update(primary)
+            elif primary_sources is not None:
+                missing_primary_questions.add(item_id)
             self.coverage.apply_evidence_retrieved(
                 run_id,
                 item_id,
@@ -1577,6 +1580,14 @@ class EvidencePreparationService:
                 for pid in sorted(sources_by_class.get(required_class, set()))
             ]
             source_count = len({p.source_url for p in matching})
+            if required_class == PRIMARY_SOURCE_CLASS and missing_primary_questions:
+                unmet(
+                    item_id,
+                    f"the answer cites no {required_class}"
+                    if not matching
+                    else f"not every answer cites a {required_class}",
+                )
+                continue
             if source_count < minimum_count:
                 unmet(
                     item_id,
