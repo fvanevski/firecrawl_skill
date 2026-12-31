@@ -23,6 +23,7 @@ from .temporal_candidate import (
     canonical_temporal_signal_precision,
     extract_document_temporal_signals,
     only_page_labels,
+    only_url_path_dates,
     parse_provider_datetime,
     resolve_consistent_temporal_values,
 )
@@ -60,6 +61,14 @@ class TemporalCorpusService:
             return uow.candidates.get_candidate(candidate_id)
 
     @staticmethod
+    def _document_observation_source(signals: list[dict[str, Any]]) -> str:
+        if only_url_path_dates(signals):
+            return "url_path_date"
+        if only_page_labels(signals):
+            return "page_label"
+        return "document"
+
+    @staticmethod
     def _resolve_authority(
         observations: list[tuple[str, Any, str, str | None]],
         *,
@@ -74,9 +83,12 @@ class TemporalCorpusService:
                 if (stamp := parse_provider_datetime(item[1])) is None
                 or stamp.date().isoformat() not in exclude_dates
             ]
-        others = [item for item in observations if item[0] != "page_label"]
-        if any(v or status in _BLOCKING_SIGNAL_STATUSES for _, v, status, _ in others):
-            observations = others
+        for fallback_source in ("url_path_date", "page_label"):
+            others = [item for item in observations if item[0] != fallback_source]
+            if any(
+                v or status in _BLOCKING_SIGNAL_STATUSES for _, v, status, _ in others
+            ):
+                observations = others
         parsed: list[tuple[str, Any, str | None]] = []
         invalid = False
         conflict = False
@@ -192,9 +204,9 @@ class TemporalCorpusService:
                         candidate_publication_precision,
                     ),
                     (
-                        "page_label"
-                        if only_page_labels(document.get("publication_signals") or [])
-                        else "document",
+                        self._document_observation_source(
+                            document.get("publication_signals") or []
+                        ),
                         document_publication,
                         str(document.get("publication_status") or "unknown"),
                         canonical_temporal_signal_precision(
@@ -202,7 +214,9 @@ class TemporalCorpusService:
                         ),
                     ),
                     (
-                        "document",
+                        self._document_observation_source(
+                            sidecar_document.get("publication_signals") or []
+                        ),
                         sidecar_document.get("published_at"),
                         str(sidecar_document.get("publication_status") or "unknown"),
                         canonical_temporal_signal_precision(

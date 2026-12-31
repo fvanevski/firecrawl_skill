@@ -277,3 +277,43 @@ def test_a_page_that_leads_to_an_excluded_site_is_not_used(
     metadata, outcome, _ = _read()
     assert outcome["http_status"] == 403
     assert "read_by" not in metadata
+
+
+def test_page_fallback_aborts_immediately_on_4xx_without_parsing(
+    service: Service, firecrawl: Any
+) -> None:
+    """When the fallback browser itself gets HTTP 403/404, skip firecrawl parse."""
+    parse_called = False
+
+    def fail_parse(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal parse_called
+        parse_called = True
+        raise AssertionError("firecrawl parse should not be called on 4xx")
+
+    service.reply = _solved("Forbidden", status=403)
+    firecrawl(REFUSED)
+    adapter = BoundedFirecrawlSearchAdapter()
+    assert adapter.page_fallback is not None
+    with pytest.raises(Exception, match="HTTP status 403"):
+        adapter.page_fallback.read(PAGE, fail_parse)
+    assert not parse_called
+
+
+@pytest.mark.parametrize("status_code", [401, 404, 410])
+def test_terminal_4xx_fails_in_single_attempt_without_fallback(
+    service: Service, firecrawl: Any, status_code: int
+) -> None:
+    """Terminal 401/404/410 never retry and never invoke the fallback browser."""
+    firecrawl(
+        f"print(json.dumps({{'markdown': 'Error', 'metadata': {{'statusCode': {status_code}}}}}))"
+    )
+    adapter = BoundedFirecrawlSearchAdapter()
+    result = adapter.scrape_url(PAGE)
+
+    assert not service.asked
+    assert result.http_status == status_code
+    assert result.transport_metadata["attempts"] == 1
+    preflight = result.transport_metadata["preflight"]
+    assert preflight["classification"] == "http_error"
+    assert preflight["terminal"] is True
+    assert str(status_code) in preflight["reason"]

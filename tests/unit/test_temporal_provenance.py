@@ -935,6 +935,76 @@ def test_page_date_after_related_section_is_still_read() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Dec. 24, 2026 · The Rust Release Team\n\nThe Rust team announces 1.101.0.",
+            "2026-12-24",
+        ),
+        ("2026-12-24 — Release Announcement\n\nDetails follow.", "2026-12-24"),
+        ("24 Dec 2026 by Jane Doe\n\nSummary.", "2026-12-24"),
+        (
+            "November 19, 2026: [PostgreSQL 19 Released!](https://www.postgresql.org/)",
+            None,
+        ),
+        (
+            "# Guide\n\n## Related articles\n\nDec. 24, 2026 · The Rust Release Team",
+            None,
+        ),
+        (
+            "\n".join(f"Line {i}" for i in range(12))
+            + "\nDec. 24, 2026 · The Rust Release Team",
+            None,
+        ),
+        ("| Dec. 24, 2026 | Rust 1.101.0 |", None),
+    ],
+)
+def test_header_byline_publication_dates(text: str, expected: str | None) -> None:
+    signals = extract_document_temporal_signals(
+        text.encode(), mime_type="text/markdown"
+    )
+    found = str(signals["published_at"] or "")[:10] or None
+    assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "body", "expected"),
+    [
+        (
+            "https://blog.rust-lang.org/2026/12/24/Rust-1.101.0",
+            "# Announcing Rust 1.101.0\n\nHighlights.",
+            "2026-12-24",
+        ),
+        (
+            "https://blog.rust-lang.org/2026/12/24/Rust-1.101.0",
+            "Published: 2026-12-25\n\nHighlights.",
+            "2026-12-25",
+        ),
+        (
+            "https://web.archive.org/web/2026/12/24/https://example.org/old",
+            "# Old Page",
+            None,
+        ),
+        (
+            "https://example.org/2026/02/30/invalid-date",
+            "# Invalid Date",
+            None,
+        ),
+    ],
+)
+def test_url_path_publication_date_fallback(
+    url: str, body: str, expected: str | None
+) -> None:
+    signals = extract_document_temporal_signals(
+        body.encode(),
+        mime_type="text/markdown",
+        source_context={"final_url": url},
+    )
+    found = str(signals["published_at"] or "")[:10] or None
+    assert found == expected
+
+
+@pytest.mark.parametrize(
     ("text", "mime_type"),
     [
         (
@@ -1027,3 +1097,59 @@ def test_a_labelled_date_gives_way_to_any_other_date(
         )
     )
     assert prepared.metadata["temporal_provenance"]["updated_at"][:10] == updated
+
+
+def test_url_path_date_yields_to_html_meta_and_page_label_without_conflict() -> None:
+    """URL-path fallback dates never conflict with structured meta or byline dates."""
+    url = "https://blog.rust-lang.org/2026/12/24/Rust-1.101.0"
+
+    # Case 1: undated markdown + structured HTML meta 1 day later (UTC offset)
+    cid1 = uuid4()
+    service1 = TemporalCorpusService(
+        _Delegate(),
+        lambda: _Uow(candidate_record(candidate_id=cid1, canonical_url=url)),
+    )
+    prepared1 = service1.prepare_ingest(
+        IngestRequest(
+            url,
+            b"# Announcing Rust 1.101.0\n\nRelease notes without an inline date.",
+            mime_type="text/markdown",
+            metadata={
+                "candidate_id": str(cid1),
+                "_temporal_provenance_sidecar": {
+                    "content": (
+                        '<html><head><meta property="article:published_time" '
+                        'content="2026-12-25T00:30:00Z"></head><body>Hi</body></html>'
+                    ),
+                    "mime_type": "text/html",
+                },
+            },
+        )
+    )
+    prov1 = prepared1.metadata["temporal_provenance"]
+    assert prov1["publication_status"] == "explicit_valid"
+    assert prov1["published_at"].startswith("2026-12-25T00:30:00")
+
+    # Case 2: markdown Published: 2026-12-25 + undated HTML sidecar
+    cid2 = uuid4()
+    service2 = TemporalCorpusService(
+        _Delegate(),
+        lambda: _Uow(candidate_record(candidate_id=cid2, canonical_url=url)),
+    )
+    prepared2 = service2.prepare_ingest(
+        IngestRequest(
+            url,
+            b"Published: 2026-12-25\n\n# Announcing Rust 1.101.0",
+            mime_type="text/markdown",
+            metadata={
+                "candidate_id": str(cid2),
+                "_temporal_provenance_sidecar": {
+                    "content": "<html><head></head><body>No meta date</body></html>",
+                    "mime_type": "text/html",
+                },
+            },
+        )
+    )
+    prov2 = prepared2.metadata["temporal_provenance"]
+    assert prov2["publication_status"] == "explicit_valid"
+    assert prov2["published_at"].startswith("2026-12-25")

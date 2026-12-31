@@ -48,7 +48,7 @@ from .run_budget_authority import (
     load_planned_extraction_attempt_limit,
 )
 from .resume_state_repository import PostgresResumeStateReader
-from .selected_pages import restore_selection
+from .selected_pages import DIRECT_EXACT_SOURCE_REASON, restore_selection
 from .stages import ContextKeys, StageResult
 
 logger = logging.getLogger(__name__)
@@ -165,6 +165,7 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
         metadata: dict[str, Any] | None = None,
         authority_context: Any | None = None,
         replay_existing: bool = True,
+        defer_selection: bool = False,
     ) -> AcquisitionResult:
         if selection_limit is None:
             effective_selection_limit = limit
@@ -222,12 +223,14 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
             result.candidates,
             now=self._persisted_response_reference(result),
         )
-        candidates, selection = self._deterministically_selected_occurrences(
-            run_uuid,
-            result.search_response_id,
-            candidates,
-            max_selected=effective_selection_limit,
-        )
+        selection: dict[str, Any] | None = None
+        if not defer_selection:
+            candidates, selection = self._deterministically_selected_occurrences(
+                run_uuid,
+                result.search_response_id,
+                candidates,
+                max_selected=effective_selection_limit,
+            )
         response = dict(result.search_response)
         if window is not None:
             response["recency"] = window.to_dict()
@@ -507,7 +510,11 @@ class DeterministicPlannedAcquisitionStage:
                 ):
                     raise ValueError("it exceeds the run's extraction-attempt limit")
                 response_ids = sorted(
-                    {str(page.search_response_id) for page in restored.occurrences}
+                    {
+                        str(page.search_response_id)
+                        for page in restored.occurrences
+                        if isinstance(page, CandidateOccurrenceRecord)
+                    }
                 )
                 candidate_count = len(restored.rankings)
         except (CandidatePolicyError, KeyError, TypeError, ValueError) as exc:
@@ -527,14 +534,41 @@ class DeterministicPlannedAcquisitionStage:
                 caps.max_successful_extractions - successful_extraction_count,
             ),
         )
+        # Fetch explicitly named URLs directly before running any web search.
+        direct_exact_scheduled = False
+        if replay is None and outstanding_exact_requirement_ids and page_room > 0:
+            direct_exact_scheduled = self._schedule_direct_exact_sources(
+                run_id=run_id,
+                context=context,
+                exact_requirements=exact_requirements,
+                outstanding_exact_requirement_ids=outstanding_exact_requirement_ids,
+                coverage_by_subject=coverage_by_subject,
+                scheduled_candidates=scheduled_candidates,
+                candidate_ids=candidate_ids,
+                candidate_targets=candidate_targets,
+                planned_selected_candidate_ids=planned_selected_candidate_ids,
+                exact_source_candidate_ids=exact_source_candidate_ids,
+                policy_rankings_by_candidate=policy_rankings_by_candidate,
+                page_room=page_room,
+            )
+            if direct_exact_scheduled:
+                candidate_count += len(planned_selected_candidate_ids)
+                extraction_attempt_count += len(planned_selected_candidate_ids)
+
         searches: list[_PlannedSearch] = []
+        pending_round: list[tuple[Mapping[str, Any], AcquisitionResult, int]] = []
+        batch_selection = (
+            type(self.acquisition_service).execute_search
+            is DeterministicPlannedTemporalAcquisitionService.execute_search
+        )
+        planned_candidate_slots = 0
         failure = failed_service = ""
         with self.run_service.uow_factory() as uow:
             earlier_failures = {
                 item.query_text: item.failures
                 for item in uow.search_responses.failed_searches(run_id)
             }
-        for query in queries if replay is None else ():
+        for query in queries if replay is None and not direct_exact_scheduled else ():
             query_text = str(query.get("query") or "").strip()
             if not query_text or query_text in executed_queries:
                 continue
@@ -561,11 +595,10 @@ class DeterministicPlannedAcquisitionStage:
                 if outstanding_exact_requirement_ids - found_requirement_ids
                 else min(caps.results_per_branch, page_room + len(scheduled_candidates))
             )
-            if policy_rankings_by_candidate:
+            if planned_candidate_slots:
                 selection_limit = min(
                     selection_limit,
-                    authority.candidate_budget.max_candidates
-                    - len(policy_rankings_by_candidate),
+                    authority.candidate_budget.max_candidates - planned_candidate_slots,
                 )
                 if selection_limit <= 0:
                     break
@@ -582,16 +615,29 @@ class DeterministicPlannedAcquisitionStage:
             try:
                 # Search is discovery-only. Semantic facet/purpose is metadata and
                 # can never select a provider scrape operation.
-                result = self.acquisition_service.execute_search(
-                    run_id,
-                    query_text,
-                    backend="firecrawl",
-                    plan_id=plan_id if plan_query_id is not None else None,
-                    plan_query_id=plan_query_id,
-                    idempotency_key=key,
-                    limit=caps.results_per_branch,
-                    selection_limit=selection_limit,
-                )
+                if batch_selection:
+                    result = self.acquisition_service.execute_search(
+                        run_id,
+                        query_text,
+                        backend="firecrawl",
+                        plan_id=plan_id if plan_query_id is not None else None,
+                        plan_query_id=plan_query_id,
+                        idempotency_key=key,
+                        limit=caps.results_per_branch,
+                        selection_limit=selection_limit,
+                        defer_selection=True,
+                    )
+                else:
+                    result = self.acquisition_service.execute_search(
+                        run_id,
+                        query_text,
+                        backend="firecrawl",
+                        plan_id=plan_id if plan_query_id is not None else None,
+                        plan_query_id=plan_query_id,
+                        idempotency_key=key,
+                        limit=caps.results_per_branch,
+                        selection_limit=selection_limit,
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("acquisition query failed: %s — %s", query_text, exc)
                 self.run_service.status(run_id=run_id)  # Stops if PostgreSQL is gone.
@@ -602,6 +648,24 @@ class DeterministicPlannedAcquisitionStage:
                 failed_service = "Firecrawl"
                 continue
             executed_queries.add(query_text)
+            planned_candidate_slots += min(result.candidate_count, selection_limit)
+            pending_round.append((query, result, selection_limit))
+
+        if batch_selection and pending_round:
+            selected_results = self.acquisition_service.select_round_occurrences(
+                run_id,
+                [(res, sel_limit) for _, res, sel_limit in pending_round],
+            )
+            completed_round = [
+                (query, selected_res)
+                for (query, _, _), selected_res in zip(
+                    pending_round, selected_results, strict=True
+                )
+            ]
+        else:
+            completed_round = [(query, res) for query, res, _ in pending_round]
+
+        for query, result in completed_round:
             response_ids.append(str(result.search_response_id))
             candidate_count += result.candidate_count
             exact_requirement_ids_by_candidate: dict[str, set[str]] = {}
@@ -815,6 +879,93 @@ class DeterministicPlannedAcquisitionStage:
                 ContextKeys.CANDIDATE_COUNT: 0,
             },
         )
+
+    def _schedule_direct_exact_sources(
+        self,
+        *,
+        run_id: UUID,
+        context: Mapping[str, Any],
+        exact_requirements: list[dict[str, Any]],
+        outstanding_exact_requirement_ids: set[str],
+        coverage_by_subject: Mapping[str, str],
+        scheduled_candidates: set[str],
+        candidate_ids: list[str],
+        candidate_targets: dict[str, list[str]],
+        planned_selected_candidate_ids: list[UUID],
+        exact_source_candidate_ids: set[UUID],
+        policy_rankings_by_candidate: dict[str, dict[str, Any]],
+        page_room: int,
+    ) -> bool:
+        """Register and select unattempted exact-source URLs without searching."""
+        question_targets = [
+            str(item["coverage_item_id"])
+            for item in context.get("coverage_items", [])
+            if isinstance(item, Mapping)
+            and item.get("item_type") in {"question", "claim"}
+            and item.get("coverage_item_id") is not None
+        ]
+        scheduled_any = False
+        with self.run_service.uow_factory() as uow:
+            candidates_repo = getattr(uow, "candidates", None)
+            if candidates_repo is None or not hasattr(
+                candidates_repo, "register_direct_candidate"
+            ):
+                return False
+            existing_candidates = list(candidates_repo.list_candidates(run_id))
+            attempted_candidates = [
+                cand
+                for cand in existing_candidates
+                if str(cand.candidate_id) in scheduled_candidates
+            ]
+            attempted_groups = requirement_candidate_groups(
+                exact_requirements,
+                candidate_identity_map(attempted_candidates),
+            )
+            for requirement in exact_requirements:
+                if len(planned_selected_candidate_ids) >= page_room:
+                    break
+                requirement_id = str(requirement["requirement_id"])
+                if requirement_id not in outstanding_exact_requirement_ids:
+                    continue
+                if attempted_groups.get(requirement_id):
+                    continue
+                canonical_url = str(requirement.get("canonical_url") or "").strip()
+                if not canonical_url:
+                    continue
+                candidate = candidates_repo.register_direct_candidate(
+                    run_id,
+                    canonical_url,
+                    backend_metadata={"exact_source_requirement_id": requirement_id},
+                )
+                cid_str = str(candidate.candidate_id)
+                if cid_str in scheduled_candidates:
+                    continue
+                scheduled_candidates.add(cid_str)
+                if cid_str not in candidate_ids:
+                    candidate_ids.append(cid_str)
+                planned_selected_candidate_ids.append(candidate.candidate_id)
+                exact_source_candidate_ids.add(candidate.candidate_id)
+                outstanding_exact_requirement_ids.discard(requirement_id)
+                targets = candidate_targets.setdefault(cid_str, [])
+                req_target = coverage_by_subject.get(requirement_id)
+                for target in (
+                    *([req_target] if req_target else ()),
+                    *question_targets,
+                ):
+                    if target not in targets:
+                        targets.append(target)
+                policy_rankings_by_candidate[cid_str] = {
+                    "candidate_id": cid_str,
+                    "url_type": classify_url(canonical_url, "", "").value,
+                    "decision": "selected",
+                    "selected_ordinal": len(planned_selected_candidate_ids) - 1,
+                    "decision_reason": DIRECT_EXACT_SOURCE_REASON,
+                    "coverage_item_ids": list(targets),
+                }
+                scheduled_any = True
+            if scheduled_any:
+                uow.commit()
+        return scheduled_any
 
 
 __all__ = [
