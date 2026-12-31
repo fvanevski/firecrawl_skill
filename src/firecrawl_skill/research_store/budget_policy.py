@@ -32,6 +32,7 @@ POLICY_PATH = (
     if _REPOSITORY_POLICY_PATH.is_file()
     else _PACKAGED_POLICY_PATH
 )
+PRIMARY_SOURCE_CLASS = "primary or controlling source"
 TIER_ORDER = ("focused", "standard", "intensive")
 
 
@@ -416,7 +417,7 @@ def conservative_research_spec(objective: str, research_archetype: str) -> Resea
         time_window=TimeWindow(None, None, "as stated in objective", "unassessed"),
         freshness_requirements=freshness,
         required_source_classes=(
-            SourceRequirement(stable_id("source"), "primary or controlling source", 1),
+            SourceRequirement(stable_id("source"), PRIMARY_SOURCE_CLASS, 1),
         ),
         corroboration_requirements=corroboration,
         contradiction_requirements=contradiction,

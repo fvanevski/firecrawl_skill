@@ -325,6 +325,70 @@ def test_an_answer_is_compared_with_what_other_pages_say(
         assert "something else" in packet.claims[0].uncertainty
 
 
+@pytest.mark.parametrize(
+    ("cite_manual", "changes", "status"),
+    [
+        (True, False, "supported"),
+        (False, False, "supported"),
+        (True, True, "unsupported"),
+    ],
+)
+def test_manual_settles_stable_answer_and_keeps_conflicting_blog(
+    service, mock_packet, ids, monkeypatch, cite_manual, changes, status
+):
+    claim, manual, blog = ids
+    manual_url = "https://docs.zeddb.example/manual"
+    mock_packet["passages"][0]["source_url"] = manual_url
+    mock_packet["passages"][1]["source_url"] = "https://hosting.example/post"
+    mock_packet["claims"][0]["statement"] = "4141" if cite_manual else "1234"
+
+    def answer(**kwargs):
+        payload = json.loads(kwargs["user_prompt"])
+        proposed = payload["claims"][0]
+        correct = proposed["statement"] == "4141"
+        statements = {
+            manual: _says("same" if correct else "different", "2026-09-01", says="4141")
+            | {"issued": True},
+            blog: _says("different" if correct else "same", "2026-12-01", says="1234")
+            | {"issued": False},
+        }
+        evaluation = _evaluation(
+            {pid: _judged() for pid in proposed["required_passage_ids"]},
+            statements=statements,
+            changes=changes,
+        ) | {"owner": "Zeddb", "publications": ["https://docs.zeddb.example"]}
+        return HostArtifactResult(
+            value={"evaluations": {claim: evaluation}},
+            provenance={},
+            attempts=(),
+            error="",
+        )
+
+    monkeypatch.setattr(
+        "firecrawl_skill.research_store.assessment.binding.call_structured", answer
+    )
+    primary = {}
+    service.evaluate_claims(
+        UUID(mock_packet["run_id"]),
+        1,
+        "claim-binding-v4",
+        "test",
+        questions={claim: "Which port?"},
+        today="2026-12-30",
+        primary_sources=primary,
+        required_passage_ids_by_claim={claim: [manual if cite_manual else blog]},
+    )
+    packet = service.evidence.persisted[0]
+    assert packet.claims[0].statement == "4141"
+    assert packet.claims[0].semantic_status == status
+    assert {
+        str(b.passage_ids[0]): b.relationship.value
+        for b in packet.claim_evidence_bindings
+    } == {manual: "supports", blog: "contradicts"}
+    assert primary[claim] == {manual}
+    assert "1234" in packet.claims[0].uncertainty
+
+
 def test_two_cited_passages_that_disagree_dispute_the_answer(service, check, ids):
     claim, one, two = ids
     statements = {one: _says("same"), two: _says("different", says="the opposite")}

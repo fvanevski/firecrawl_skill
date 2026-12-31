@@ -74,6 +74,7 @@ class World:
         self.events: Counter[str] = Counter()
         self.prompts: list[tuple[str, str]] = []
         self.bad_plans = 0
+        self.secondary_pages: set[str] = set()
         self.official_rounds = 99
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
@@ -205,6 +206,9 @@ class World:
 
     def model(self, body: dict[str, Any]) -> dict[str, Any]:
         schema = body["response_format"]["json_schema"]["schema"]["properties"]
+        if "evaluations" in schema:
+            evaluation = next(iter(schema["evaluations"]["properties"].values()))
+            self.check_sources = "owner" in evaluation["properties"]
         # Some model servers refuse a request with this keyword.
         assert '"format":' not in json.dumps(schema)
         prompt = body["messages"][-1]["content"]
@@ -317,8 +321,6 @@ class World:
     def _claims(self, prompt: str) -> dict[str, Any]:
         payload = _json_after(prompt)
         classes = [need["source_class"] for need in payload["required_source_classes"]]
-        if self.events["planned round"] > self.official_rounds:
-            classes = []
         claims = []
         for item in payload["coverage_items"]:
             answer = self.answers.get(item.get("text", ""), "")
@@ -358,6 +360,27 @@ class World:
         return {
             "evaluations": {
                 claim["claim_id"]: {
+                    **(
+                        {
+                            "owner": "Zeddb",
+                            "publications": list(
+                                dict.fromkeys(
+                                    p["address"]
+                                    for p in sorted(
+                                        payload["passages"],
+                                        key=lambda p: (
+                                            p["passage_id"]
+                                            not in claim["required_passage_ids"]
+                                        ),
+                                    )
+                                )
+                            )[:6]
+                            if self.events["planned round"] <= self.official_rounds
+                            else ["https://zeddb.example"],
+                        }
+                        if self.check_sources
+                        else {}
+                    ),
                     "unstated": (
                         unstated := "the date"
                         if self.beside_the_question
@@ -385,6 +408,14 @@ class World:
                     "changes": False,
                     "statements": {
                         passage["passage_id"]: {
+                            **(
+                                {
+                                    "issued": passage["address"]
+                                    not in self.secondary_pages
+                                }
+                                if self.check_sources
+                                else {}
+                            ),
                             "says": self.disputing or claim["statement"][:100],
                             "as_of": "",
                             "compared": "different"
@@ -1008,6 +1039,21 @@ def test_a_curated_run_finished_as_partial_returns_what_it_found(lab: Any) -> No
     result = run.run("result", run_id)
     assert _statements(result) == [ANSWER]
     assert _open_questions(result) == {SECOND_QUESTION: "no page states it"}
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://hosting.example/zeddb", "https://github.com/unrelated/zeddb-copy"],
+)
+def test_secondary_source_keeps_answer_and_leaves_source_gap(
+    lab: Any, url: str
+) -> None:
+    world = World({QUESTION: ANSWER}, [{url: ANSWER}])
+    world.official_rounds = 0
+    result = lab(world).run("run", QUESTION)
+    assert _statements(result) == [ANSWER]
+    assert result["objective_satisfied"] is False
+    assert "no primary or controlling source" in json.dumps(result["handoff"])
 
 
 def test_a_source_requirement_is_judged_on_the_final_evidence(lab: Any) -> None:
@@ -2017,6 +2063,21 @@ def test_an_answer_that_another_page_disputes_is_shown_with_both_pages(
         host[item["passage_refs"][0]]: item["relationship"]
         for item in ready["bindings"]
     } == {"docs1.example.org": "supports", "notes1.example.org": "contradicts"}
+
+
+def test_an_official_answer_keeps_the_conflicting_page_in_the_handoff(lab: Any) -> None:
+    manual, message = "https://zeddb.example/docs", "https://zeddb.example/list/42"
+    world = World({QUESTION: ANSWER}, [{manual: ANSWER, message: OTHER_ANSWER}])
+    world.secondary_pages.add(message)
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", QUESTION)
+    _assert_completed(result, world, ANSWER)
+    ready = result["handoff"]["citation_ready"]
+    urls = {p["passage_ref"]: p["source_url"] for p in ready["passages"]}
+    assert {
+        urls[b["passage_refs"][0]]: b["relationship"] for b in ready["bindings"]
+    } == {manual: "supports", message: "contradicts"}
+    assert OTHER_ANSWER in ready["claims"][0]["uncertainty"]
 
 
 def test_only_the_undisputed_question_gets_another_search(lab: Any) -> None:

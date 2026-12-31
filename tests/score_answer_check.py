@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
 from firecrawl_skill.research_store.assessment.binding import ClaimBindingService
@@ -22,6 +22,42 @@ PAGES, CASES = DATA["pages"], DATA["cases"]
 PACKET = json.loads((FIXTURES / "research_domain/valid.json").read_text())[
     "evidence-packet-v1"
 ]
+
+
+# Some weak=False cases concern facts nobody controls. These cited pages are
+# positive controls with an identifiable publisher responsible for the answer.
+OFFICIAL_PAGES = {
+    "ca-2019",
+    "cass",
+    "innodb-docs",
+    "intel-csr",
+    "intel-news",
+    "k8s",
+    "lic-redis",
+    "nginx-f5",
+    "node-rel",
+    "pg-limits",
+    "py-312",
+    "py-legacy",
+    "py-org",
+    "rabbit",
+    "rate-boe",
+    "redis-conf",
+    "samples-conf",
+    "sat-facts",
+    "sat-moons",
+    "sqlite",
+    "un-news",
+    "vault",
+}
+
+
+class CheckedAnswer(NamedTuple):
+    status: str
+    note: str
+    primary: set[str]
+    conflict: bool
+    statement: str
 
 
 class NothingStored:
@@ -41,7 +77,7 @@ class NothingStored:
         return []
 
 
-def check(cases: list[dict[str, Any]]) -> list[tuple[str, str]]:
+def check(cases: list[dict[str, Any]]) -> list[CheckedAnswer]:
     """Return the status and the note that each answer gets."""
     names = list(dict.fromkeys(n for c in cases for n in c["cited"] + c["others"]))
     ids = {name: str(uuid4()) for name in names}
@@ -75,7 +111,9 @@ def check(cases: list[dict[str, Any]]) -> list[tuple[str, str]]:
         persist_packet=lambda value: stored.append(value) or 1,
     )
     service = ClaimBindingService(NothingStored(), evidence)  # type: ignore[arg-type]
+    primary: dict[str, set[str]] = {}
     service.evaluate_claims(
+        primary_sources=primary,
         run_id=UUID(PACKET["run_id"]),
         packet_revision=1,
         prompt_version="score",
@@ -89,7 +127,21 @@ def check(cases: list[dict[str, Any]]) -> list[tuple[str, str]]:
         },
     )
     return [
-        (claim.semantic_status.value, claim.uncertainty) for claim in stored[0].claims
+        CheckedAnswer(
+            claim.semantic_status.value,
+            claim.uncertainty,
+            {
+                name
+                for name in claims[str(claim.claim_id)]["cited"]
+                if ids[name] in primary[str(claim.claim_id)]
+            },
+            any(
+                b.claim_id == claim.claim_id and b.relationship == "contradicts"
+                for b in stored[0].claim_evidence_bindings
+            ),
+            claim.statement,
+        )
+        for claim in stored[0].claims
     ]
 
 
@@ -104,14 +156,30 @@ def main() -> None:
         checked = [found for group in lanes.map(check, groups) for found in group]
 
     caught = disputes = noticed = replaced = false = right = 0
-    for case, (status, note) in zip(mixed, checked, strict=True):
+    weak = false_primary = settled_conflicts = 0
+    official_cases = official_accepted = 0
+    for case, (status, note, primary, conflict, statement) in zip(
+        mixed, checked, strict=True
+    ):
+        official = OFFICIAL_PAGES.intersection(case["cited"])
+        if official:
+            official_cases += 1
+            official_accepted += bool(official & primary)
+            if not official & primary:
+                print(f"official source refused: {case['id']}")
+        if case["weak"] is True:
+            weak += 1
+            false_primary += bool(primary)
+            if primary:
+                print(f"weak source counted as primary: {case['id']}")
         passed = status in ANSWERING_STATUSES
         disputed = status == "contradicted"
         wrong = ""
         if case["disputed"]:
             disputes += 1
             caught += disputed
-            wrong = "" if disputed else "missed"
+            settled_conflicts += passed and conflict
+            wrong = "" if disputed else "settled" if passed and conflict else "missed"
         elif case["outdated"]:
             # An answer that only an old page states is a matter for later checks.
             replaced += bool(case["others"])
@@ -122,7 +190,16 @@ def main() -> None:
             false += not passed
             wrong = "" if passed else "false alarm"
         if wrong:
-            print(f"{wrong:12} {case['id']:24} {status}: {note[:200]}")
+            print(
+                f"{wrong:12} {case['id']:24} {status}: {statement[:140]} | {note[:200]}"
+            )
+    print(
+        f"Labelled disputes settled with conflicting passage shown: {settled_conflicts}"
+    )
+    print(
+        f"Official cited pages recognized (cases): {official_accepted} of {official_cases}"
+    )
+    print(f"Weak sources counted as primary: {false_primary} of {weak}")
     print(f"disputed answers caught: {caught} of {disputes}")
     print(f"answers refused that a newer page replaces: {noticed} of {replaced}")
     print(f"right answers refused: {false} of {right}")

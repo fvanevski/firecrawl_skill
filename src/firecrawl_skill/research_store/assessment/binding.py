@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from firecrawl_skill.research_domain.models import EvidenceRelationship, SemanticStatus
@@ -59,6 +60,70 @@ _COMPARE = (
     "question is about another time. "
     "nothing: it does not answer the question. "
 )
+
+
+_SOURCE = (
+    "Identify the owner independently of the pages found: who sets the rule, issues "
+    "the product, maintains the official count or publishes the original finding? "
+    "Give their name and the root URLs of their own relevant publications. Include "
+    "the exact subdomain or, on a code host, the project repository. A distributor, "
+    "consultancy, mirror or news reporter does not own someone else's fact. If there "
+    "is no identifiable primary publisher, leave owner and publications empty. "
+    "An independent study or measurement is primary for its own published findings "
+    "only if the question asks for that study or that publisher's figure. "
+    "For a vendor-maintained product, the vendor's documentation and first-party "
+    "engineering articles both count. For national population, use the statistical "
+    "agency or organisation that produces the official figure. A site that copies "
+    "the figure or projects its own number from that dataset is secondary. "
+    "For each statement set issued only if the owner actually issued the page in its "
+    "own capacity. An archived user's message, repost or copy is not issued by the "
+    "owner, even on the same host. Judge what each page says independently of who "
+    "published it. "
+)
+
+
+def _published_at(address: str, publication: str) -> bool:
+    """Match a named publishing site or repository against a stored page address."""
+    try:
+        root, page = (urlsplit(url) for url in (publication, address))
+        hosts = []
+        for url in (root, page):
+            if (
+                url.scheme not in {"http", "https"}
+                or not url.hostname
+                or url.username is not None
+            ):
+                return False
+            host = url.hostname.removeprefix("www.")
+            hosts.append("github.com" if host == "raw.githubusercontent.com" else host)
+        if (
+            hosts[0] != hosts[1]
+            or root.port != page.port
+            or root.query
+            or root.fragment
+        ):
+            return False
+    except ValueError:
+        return False
+    path = root.path.rstrip("/")
+    if hosts[0] in {"github.com", "gitlab.com"} and len(path.strip("/").split("/")) < 2:
+        return False
+    return not path or page.path == path or page.path.startswith(path + "/")
+
+
+def _primary_passages(
+    evaluation: Mapping[str, Any], addresses: Mapping[str, str]
+) -> set[str]:
+    if not evaluation.get("owner", "").strip():
+        return set()
+    return {
+        pid
+        for pid, statement in evaluation["statements"].items()
+        if statement["issued"]
+        and any(
+            _published_at(addresses[pid], site) for site in evaluation["publications"]
+        )
+    }
 
 
 class UnusableBindings(UnusableModelAnswer, ValueError):
@@ -136,6 +201,46 @@ def _disagreement(
     return bool(newer), newer or disputing
 
 
+def _replacement_source(
+    evaluation: Mapping[str, Any], cited: Collection[str], primary: set[str], today: str
+) -> str | None:
+    """Choose a primary passage for one recheck of a mixed or secondary draft."""
+    if not primary or set(cited) <= primary:
+        return None
+    _, conflicts = _disagreement(evaluation, cited, today)
+    if not conflicts:
+        return None
+    statements = evaluation["statements"]
+    agreeing = {pid for pid in primary if statements[pid]["compared"] == "same"}
+    opposing = primary.intersection(conflicts)
+    if agreeing and opposing:
+        return None
+    return next(
+        (
+            pid
+            for pid in statements
+            if pid in (agreeing or opposing) and statements[pid]["says"].strip()
+        ),
+        None,
+    )
+
+
+def _supported_by_primary(
+    evaluation: Mapping[str, Any], cited: Collection[str], primary: set[str]
+) -> bool:
+    return (
+        set(cited) <= primary
+        and evaluation["all_stated"]
+        and evaluation["answers_question"]
+        and not evaluation["outdated"]
+        and evaluation["semantic_status"] in ANSWERING_STATUSES
+        and all(
+            binding["relationship"] == "supports" for binding in evaluation["bindings"]
+        )
+        and all(evaluation["statements"][pid]["compared"] == "same" for pid in cited)
+    )
+
+
 def _removed(before: str, after: str) -> str:
     """Return the words a correction took out of an answer."""
     words = before.split()
@@ -161,6 +266,7 @@ class ClaimBindingService:
         self.evidence = evidence_service
         schemas = Path(__file__).resolve().parents[4] / "schemas/research-workflow"
         self.schema = json.loads((schemas / "claim-binding-v3.json").read_text())
+        self.source_schema = json.loads((schemas / "claim-binding-v4.json").read_text())
         self.correction_schema = json.loads(
             (schemas / "claim-correction-v1.json").read_text()
         )
@@ -178,6 +284,7 @@ class ClaimBindingService:
         required_passage_ids_by_claim: Mapping[str, list[str]],
         page_dates: Mapping[str, str | None] | None = None,
         compare_with_others: bool = True,
+        primary_sources: dict[str, set[str]] | None = None,
         idempotency_key: str | None = None,
     ) -> int:
         """Check each claim against its passages, and take out what they lack.
@@ -199,8 +306,11 @@ class ClaimBindingService:
         if not claims:
             return packet_revision
 
-        required = required_passage_ids_by_claim
+        required = dict(required_passage_ids_by_claim)
+        version = 4 if primary_sources is not None else BINDING_SCHEMA_VERSION
         key = idempotency_key or f"{run_id}-r{packet_revision}-binding"
+        if version == 4:
+            key += "-v4"
         check = partial(
             self._check,
             run_id=run_id,
@@ -210,6 +320,7 @@ class ClaimBindingService:
             today=today,
             page_dates=page_dates or {},
             compare_with_others=compare_with_others,
+            check_sources=primary_sources is not None,
             provider=provider,
             model_name=model_name,
             prompt_version=prompt_version,
@@ -252,12 +363,64 @@ class ClaimBindingService:
                     },
                     idempotency_key=f"{key}-corrected",
                 )
+        if primary_sources is not None:
+            addresses = {
+                p["passage_id"]: p["source_url"] for p in packet_dict["passages"]
+            }
+            primary_sources.update(
+                {
+                    cid: _primary_passages(evaluation, addresses)
+                    for cid, evaluation in evaluations.items()
+                }
+            )
+            proposals = []
+            proposal_sources = {}
+            for claim in claims if compare_with_others else ():
+                cid = claim["claim_id"]
+                source = _replacement_source(
+                    evaluations[cid], required[cid], primary_sources[cid], today
+                )
+                if source:
+                    proposals.append(
+                        dict(
+                            claim,
+                            statement=evaluations[cid]["statements"][source]["says"],
+                        )
+                    )
+                    proposal_sources[cid] = [source]
+            if proposals:
+                verified = check(
+                    claims=proposals,
+                    required=proposal_sources,
+                    idempotency_key=f"{key}-primary",
+                )
+                by_id = {claim["claim_id"]: claim for claim in claims}
+                for proposal in proposals:
+                    cid = proposal["claim_id"]
+                    review = verified[cid]
+                    official = _primary_passages(review, addresses)
+                    sources = proposal_sources[cid]
+                    # If the proposed answer fails, or the other side disappears
+                    # when checked again, keep the original disagreement.
+                    newer, conflicts = _disagreement(review, sources, today)
+                    if (
+                        conflicts
+                        and not newer
+                        and _supported_by_primary(review, sources, official)
+                    ):
+                        by_id[cid]["statement"] = proposal["statement"]
+                        evaluations[cid] = review
+                        primary_sources[cid] = official
+                        required[cid] = sources
+                        notes.pop(cid, None)
         return self._store_evaluations(
             packet_dict=packet_dict,
             evaluations=evaluations,
             cited=required,
             today=today,
             notes=notes,
+            preferred=primary_sources if compare_with_others else None,
+            schema_version=version,
             model_name=model_name,
             prompt_version=prompt_version,
             packet_revision=packet_revision,
@@ -389,6 +552,7 @@ class ClaimBindingService:
         required: Mapping[str, list[str]],
         page_dates: Mapping[str, str | None],
         compare_with_others: bool,
+        check_sources: bool,
         provider: str,
         model_name: str,
         prompt_version: str,
@@ -437,6 +601,7 @@ class ClaimBindingService:
             "unstated detail that the question does not ask for makes a claim "
             "qualified, not contradicted. "
             + _COMPARE
+            + (_SOURCE if check_sources else "")
             + "Never repeat identifiers. Keep uncertainty concise. Respond strictly "
             "using the supplied JSON schema and do not invent IDs."
         )
@@ -466,13 +631,13 @@ class ClaimBindingService:
             run_id,
             packet_revision,
             "claim_binding",
-            "claim-binding-v3",
-            BINDING_SCHEMA_VERSION,
+            "claim-binding-v4" if check_sources else "claim-binding-v3",
+            4 if check_sources else BINDING_SCHEMA_VERSION,
             idempotency_key,
         )
         # Each claim and passage has its own field, so the model can neither leave
         # one out nor mix up two long IDs.
-        schema = deepcopy(self.schema)
+        schema = deepcopy(self.source_schema if check_sources else self.schema)
         evaluation = schema["properties"]["evaluations"]["additionalProperties"]
         fields = evaluation["properties"]
         judgement = fields["bindings"]["additionalProperties"]
@@ -490,9 +655,25 @@ class ClaimBindingService:
                 for claim_id, passage_ids in required.items()
             }
         )
+        fixture_addresses = {
+            p["passage_id"]: p["source_url"].split("?", 1)[0].split("#", 1)[0]
+            for p in prompt_passages
+        }
         deterministic_fixture = {
             "evaluations": {
                 claim_id: {
+                    **(
+                        {
+                            "owner": "deterministic fixture publisher",
+                            "publications": list(
+                                dict.fromkeys(
+                                    fixture_addresses[pid] for pid in passage_ids
+                                )
+                            )[:6],
+                        }
+                        if check_sources
+                        else {}
+                    ),
                     "unstated": "",
                     "all_stated": True,
                     "outdated": False,
@@ -508,7 +689,16 @@ class ClaimBindingService:
                     },
                     "changes": False,
                     "statements": {
-                        passage_id: {"says": "", "as_of": "", "compared": "nothing"}
+                        passage_id: {
+                            "says": "",
+                            "as_of": "",
+                            "compared": "nothing",
+                            **(
+                                {"issued": passage_id in passage_ids}
+                                if check_sources
+                                else {}
+                            ),
+                        }
                         for passage_id in shown
                     },
                 }
@@ -558,6 +748,8 @@ class ClaimBindingService:
         cited: Mapping[str, list[str]],
         today: str,
         notes: Mapping[str, str],
+        preferred: Mapping[str, set[str]] | None = None,
+        schema_version: int = BINDING_SCHEMA_VERSION,
         model_name: str,
         prompt_version: str,
         packet_revision: int,
@@ -589,15 +781,33 @@ class ClaimBindingService:
                 said = said or ["the passages do not state the answer"]
             newer, others = _disagreement(evaluation, cited[claim_id_value], today)
             if answers and others:
-                semantic_status = (
-                    SemanticStatus.UNSUPPORTED if newer else SemanticStatus.CONTRADICTED
-                ).value
+                primary = (preferred or {}).get(claim_id_value, set())
+                settled = (
+                    not newer
+                    and _supported_by_primary(
+                        evaluation, cited[claim_id_value], primary
+                    )
+                    and not any(
+                        pid in primary and st["compared"] == "different"
+                        for pid, st in evaluation["statements"].items()
+                    )
+                )
+                if not settled:
+                    semantic_status = (
+                        SemanticStatus.UNSUPPORTED
+                        if newer
+                        else SemanticStatus.CONTRADICTED
+                    ).value
                 found = {
                     passage_id: f"{addresses[passage_id]} says: "
                     + evaluation["statements"][passage_id]["says"]
                     for passage_id in others
                 }
                 kind = "a newer page" if newer else "another page"
+                if settled:
+                    kind = (
+                        "the primary source supports this answer, but a secondary page"
+                    )
                 said = [
                     f"{kind} gives another answer: {'; '.join(found.values())}",
                     *said,
@@ -633,7 +843,7 @@ class ClaimBindingService:
                         "uncertainty": binding.get("uncertainty", ""),
                         "model": model_name,
                         "prompt_version": prompt_version,
-                        "schema_version": BINDING_SCHEMA_VERSION,
+                        "schema_version": schema_version,
                         "input_packet_revision": packet_revision,
                     }
                 )
