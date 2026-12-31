@@ -227,7 +227,8 @@ def _split_or_site_proposals(
             expanded.append(item)
             continue
         positives = parsed["domain_restrictions"]
-        if len(positives) < 2:
+        has_or_site = bool(re.search(r"(?i)\bsite:[^\s)\]}]+\s+OR\s+site:", query))
+        if len(positives) < 2 and not has_or_site:
             key = parsed["query"].casefold()
             if key not in seen:
                 seen.add(key)

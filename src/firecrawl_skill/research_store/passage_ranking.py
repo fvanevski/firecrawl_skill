@@ -91,10 +91,10 @@ def rank_passages(questions: Sequence[str], texts: Sequence[str]) -> list[int]:
     return list(ordered)
 
 
-def share_between_pages[Passage](
-    ranked: Sequence[tuple[Passage, Hashable]],
+def share_between_pages[Passage, Page: Hashable](
+    ranked: Sequence[tuple[Passage, Page]],
     questions: int = 1,
-    leads: Mapping[Hashable, Passage] | None = None,
+    leads: Mapping[Page, Passage] | None = None,
 ) -> list[Passage]:
     """Reorder ``(passage, page)`` pairs, best first, so that every page is heard.
 
@@ -104,7 +104,7 @@ def share_between_pages[Passage](
     place and hide what the others say, or a deep keyword match on a changelog
     can hide the current release at the top of the page.
     """
-    best_of_page: dict[Hashable, Passage] = {}
+    best_of_page: dict[Page, Passage] = {}
     for passage, page in ranked:
         best_of_page.setdefault(page, passage)
     passages = [passage for passage, _ in ranked]

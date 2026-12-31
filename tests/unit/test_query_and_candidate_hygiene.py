@@ -119,6 +119,23 @@ def test_or_site_proposal_at_max_queries_keeps_single_site_without_exceeding_cap
     assert cleaned[1]["query"] == "Rust release highlights December 2026"
 
 
+def test_duplicate_or_site_proposal_is_cleaned_to_single_site() -> None:
+    qid = str(uuid4())
+    proposals = [
+        {
+            "query": "Rust release site:github.com OR site:github.com",
+            "facet": "official",
+            "target_question_ids": [qid],
+            "target_claim_ids": [],
+            "intended_source_class": "primary",
+            "expected_organizations": ["Rust"],
+            "expected_contribution": "notes",
+        }
+    ]
+    cleaned = _split_or_site_proposals(proposals, max_queries=2)
+    assert [item["query"] for item in cleaned] == ["Rust release site:github.com"]
+
+
 def test_dictionary_noise_excluded_for_factual_queries_but_kept_for_definitions() -> (
     None
 ):
