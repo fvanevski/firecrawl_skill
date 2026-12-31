@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from typing import Any
@@ -105,6 +105,25 @@ _PAGE_DATE_LINE = re.compile(
     re.IGNORECASE,
 )
 _PAGE_HEAD_LINES = 10
+_PAGE_BYLINE_DATE = re.compile(
+    r"^[\W_]*"
+    r"(?P<value>\d{4}-\d{2}-\d{2}"
+    r"|[a-z]{3,9}\.? \d{1,2},? \d{4}|\d{1,2} [a-z]{3,9}\.?,? \d{4})"
+    r"(?:\s*(?:[·|•—–-]|by\b)\s*.*)?$",
+    re.IGNORECASE,
+)
+_URL_PATH_DATE = re.compile(
+    r"/(?P<year>199\d|20\d\d)/(?P<month>0[1-9]|1[0-2])/(?P<day>0[1-9]|[12]\d|3[01])(?:/|$)"
+)
+_ARCHIVE_HOSTS = frozenset(
+    {
+        "web.archive.org",
+        "archive.is",
+        "archive.ph",
+        "archive.today",
+        "webcache.googleusercontent.com",
+    }
+)
 _PAGE_DATE_LABEL = re.compile(
     r"^(?:date |last )?(?:updated|modified|published)\W*$", re.I
 )
@@ -512,6 +531,37 @@ def _page_date_lines(lines: Sequence[tuple[int, str]]) -> list[tuple[int, str]]:
     return page
 
 
+def _url_path_publication_date(
+    source_context: Mapping[str, Any] | None,
+) -> str | None:
+    """Return a valid ``/YYYY/MM/DD/`` publication date from a non-archive URL path."""
+    if not isinstance(source_context, Mapping):
+        return None
+    for key in ("final_url", "canonical_url", "requested_url", "url"):
+        raw = source_context.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            parsed = urlsplit(raw.strip())
+        except ValueError:
+            continue
+        host = (parsed.hostname or "").casefold()
+        if not host or host in _ARCHIVE_HOSTS:
+            continue
+        match = _URL_PATH_DATE.search(parsed.path)
+        if match is None:
+            continue
+        try:
+            return date(
+                int(match.group("year")),
+                int(match.group("month")),
+                int(match.group("day")),
+            ).isoformat()
+        except ValueError:
+            continue
+    return None
+
+
 def _collect_page_dates(
     lines: Sequence[tuple[int, str]],
     publications: list[dict[str, Any]],
@@ -519,13 +569,19 @@ def _collect_page_dates(
 ) -> None:
     """Read a page's own labelled dates if it gives none in a stricter form."""
     found: dict[str, list[tuple[str, str]]] = {"publication": [], "update": []}
+    bylines: list[tuple[str, str]] = []
+    skip_next = False
     for index, (position, text) in enumerate(lines):
+        if skip_next:
+            skip_next = False
+            continue
         if (
             _PAGE_DATE_LABEL.match(text)
             and index + 1 < len(lines)
             and lines[index + 1][0] == position + 1
         ):
             text = f"{text} {lines[index + 1][1]}"
+            skip_next = True
         match = _PAGE_DATE_LINE.match(text)
         if (
             match
@@ -542,6 +598,17 @@ def _collect_page_dates(
             if label.startswith("release") and text.startswith("|"):
                 continue
             found[kind].append((label, value))
+            continue
+        if (
+            position < _PAGE_HEAD_LINES
+            and not text.startswith("|")
+            and (byline := _PAGE_BYLINE_DATE.match(text))
+            and not _build_marker(text, byline.start("value"), byline.end("value"))
+            and (value := _page_date(byline["value"]))
+        ):
+            bylines.append(("byline", value))
+    if not found["publication"] and bylines:
+        found["publication"].extend(bylines)
     for kind, target in (("publication", publications), ("update", updates)):
         if found[kind] and not any(item["status"] == "valid" for item in target):
             target.clear()
@@ -1016,6 +1083,16 @@ def extract_document_temporal_signals(
                 segment = _segment_payload(structured, source=source)
                 if segment is not None:
                     structured_segments.append(segment)
+
+    if not any(item["status"] == "valid" for item in publications):
+        if (url_date := _url_path_publication_date(source_context)) is not None:
+            _signal(
+                publications,
+                signal_class="publication",
+                source="url_path_date",
+                field="url_path",
+                value=url_date,
+            )
 
     build_dates.update(known_build_dates)
 

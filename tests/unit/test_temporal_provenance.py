@@ -935,6 +935,76 @@ def test_page_date_after_related_section_is_still_read() -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "Dec. 24, 2026 · The Rust Release Team\n\nThe Rust team announces 1.101.0.",
+            "2026-12-24",
+        ),
+        ("2026-12-24 — Release Announcement\n\nDetails follow.", "2026-12-24"),
+        ("24 Dec 2026 by Jane Doe\n\nSummary.", "2026-12-24"),
+        (
+            "November 19, 2026: [PostgreSQL 19 Released!](https://www.postgresql.org/)",
+            None,
+        ),
+        (
+            "# Guide\n\n## Related articles\n\nDec. 24, 2026 · The Rust Release Team",
+            None,
+        ),
+        (
+            "\n".join(f"Line {i}" for i in range(12))
+            + "\nDec. 24, 2026 · The Rust Release Team",
+            None,
+        ),
+        ("| Dec. 24, 2026 | Rust 1.101.0 |", None),
+    ],
+)
+def test_header_byline_publication_dates(text: str, expected: str | None) -> None:
+    signals = extract_document_temporal_signals(
+        text.encode(), mime_type="text/markdown"
+    )
+    found = str(signals["published_at"] or "")[:10] or None
+    assert found == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "body", "expected"),
+    [
+        (
+            "https://blog.rust-lang.org/2026/12/24/Rust-1.101.0",
+            "# Announcing Rust 1.101.0\n\nHighlights.",
+            "2026-12-24",
+        ),
+        (
+            "https://blog.rust-lang.org/2026/12/24/Rust-1.101.0",
+            "Published: 2026-12-25\n\nHighlights.",
+            "2026-12-25",
+        ),
+        (
+            "https://web.archive.org/web/2026/12/24/https://example.org/old",
+            "# Old Page",
+            None,
+        ),
+        (
+            "https://example.org/2026/02/30/invalid-date",
+            "# Invalid Date",
+            None,
+        ),
+    ],
+)
+def test_url_path_publication_date_fallback(
+    url: str, body: str, expected: str | None
+) -> None:
+    signals = extract_document_temporal_signals(
+        body.encode(),
+        mime_type="text/markdown",
+        source_context={"final_url": url},
+    )
+    found = str(signals["published_at"] or "")[:10] or None
+    assert found == expected
+
+
+@pytest.mark.parametrize(
     ("text", "mime_type"),
     [
         (
