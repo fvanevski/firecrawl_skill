@@ -39,6 +39,7 @@ from ..candidate_selection_policy import (
 )
 from ..candidate_temporal_policy import assess_candidate_temporal
 from ..plan_recency import plan_query_recency_tbs
+from ..postgres import _SHARED_CONNECTION
 from ..read_models import CandidateOccurrenceRecord
 from ..recency import RecencyWindow, normalize_recency_window
 from ...redaction import redact_sensitive
@@ -725,8 +726,8 @@ class TemporalAcquisitionService:
                     ],
                 }
 
-        if len(chunks) == 1:
-            chunk_results = [run_chunk(0, chunks[0])]
+        if len(chunks) == 1 or _SHARED_CONNECTION.get() is not None:
+            chunk_results = [run_chunk(idx, chunk) for idx, chunk in enumerate(chunks)]
         else:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [
@@ -737,6 +738,8 @@ class TemporalAcquisitionService:
 
         labels_by_id: dict[str, dict[str, Any]] = {}
         statuses: list[str] = []
+        semantic_call_ids: list[str] = []
+        artifact_ids: list[str] = []
         last_provenance: dict[str, Any] = {
             "status": "not_needed",
             "schema_version": "candidate-semantic-labels-v1",
@@ -744,6 +747,11 @@ class TemporalAcquisitionService:
         for chunk_labels, provenance in chunk_results:
             last_provenance = provenance
             statuses.append(str(provenance.get("status") or ""))
+            if provenance.get("semantic_call_id"):
+                semantic_call_ids.append(str(provenance["semantic_call_id"]))
+            for artifact_id in provenance.get("artifact_ids") or ():
+                if str(artifact_id) not in artifact_ids:
+                    artifact_ids.append(str(artifact_id))
             for label in chunk_labels:
                 labels_by_id[str(label["candidate_id"])] = label
         if len(chunks) > 1:
@@ -751,6 +759,8 @@ class TemporalAcquisitionService:
                 "status": "degraded" if "degraded" in statuses else statuses[-1],
                 "schema_version": "candidate-semantic-labels-v1",
                 "batched_chunks": len(chunks),
+                "semantic_call_ids": semantic_call_ids,
+                "artifact_ids": artifact_ids,
             }
         return labels_by_id, last_provenance
 

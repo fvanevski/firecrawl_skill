@@ -1097,3 +1097,59 @@ def test_a_labelled_date_gives_way_to_any_other_date(
         )
     )
     assert prepared.metadata["temporal_provenance"]["updated_at"][:10] == updated
+
+
+def test_url_path_date_yields_to_html_meta_and_page_label_without_conflict() -> None:
+    """URL-path fallback dates never conflict with structured meta or byline dates."""
+    url = "https://blog.rust-lang.org/2026/12/24/Rust-1.101.0"
+
+    # Case 1: undated markdown + structured HTML meta 1 day later (UTC offset)
+    cid1 = uuid4()
+    service1 = TemporalCorpusService(
+        _Delegate(),
+        lambda: _Uow(candidate_record(candidate_id=cid1, canonical_url=url)),
+    )
+    prepared1 = service1.prepare_ingest(
+        IngestRequest(
+            url,
+            b"# Announcing Rust 1.101.0\n\nRelease notes without an inline date.",
+            mime_type="text/markdown",
+            metadata={
+                "candidate_id": str(cid1),
+                "_temporal_provenance_sidecar": {
+                    "content": (
+                        '<html><head><meta property="article:published_time" '
+                        'content="2026-12-25T00:30:00Z"></head><body>Hi</body></html>'
+                    ),
+                    "mime_type": "text/html",
+                },
+            },
+        )
+    )
+    prov1 = prepared1.metadata["temporal_provenance"]
+    assert prov1["publication_status"] == "explicit_valid"
+    assert prov1["published_at"].startswith("2026-12-25T00:30:00")
+
+    # Case 2: markdown Published: 2026-12-25 + undated HTML sidecar
+    cid2 = uuid4()
+    service2 = TemporalCorpusService(
+        _Delegate(),
+        lambda: _Uow(candidate_record(candidate_id=cid2, canonical_url=url)),
+    )
+    prepared2 = service2.prepare_ingest(
+        IngestRequest(
+            url,
+            b"Published: 2026-12-25\n\n# Announcing Rust 1.101.0",
+            mime_type="text/markdown",
+            metadata={
+                "candidate_id": str(cid2),
+                "_temporal_provenance_sidecar": {
+                    "content": "<html><head></head><body>No meta date</body></html>",
+                    "mime_type": "text/html",
+                },
+            },
+        )
+    )
+    prov2 = prepared2.metadata["temporal_provenance"]
+    assert prov2["publication_status"] == "explicit_valid"
+    assert prov2["published_at"].startswith("2026-12-25")

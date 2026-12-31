@@ -481,6 +481,11 @@ def only_page_labels(signals: Sequence[Mapping[str, Any]]) -> bool:
     return bool(signals) and all(item["source"] == _PAGE_LABEL for item in signals)
 
 
+def only_url_path_dates(signals: Sequence[Mapping[str, Any]]) -> bool:
+    """Say whether a URL path date is all that dates the page."""
+    return bool(signals) and all(item["source"] == "url_path_date" for item in signals)
+
+
 def _page_date(value: str) -> str | None:
     """Return a written date such as ``Dec. 8, 2026`` in ISO form."""
     words = value.replace(".", "").replace(",", "")
@@ -1149,6 +1154,7 @@ __all__ = [
     "canonical_temporal_signal_precision",
     "extract_document_temporal_signals",
     "only_page_labels",
+    "only_url_path_dates",
     "parse_provider_datetime",
     "ranking_safe_raw_item",
     "resolve_consistent_temporal_values",

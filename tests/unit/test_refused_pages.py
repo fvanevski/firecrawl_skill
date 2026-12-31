@@ -299,29 +299,20 @@ def test_page_fallback_aborts_immediately_on_4xx_without_parsing(
     assert not parse_called
 
 
-@pytest.mark.parametrize("status_code", [404, 410])
-def test_head_preflight_fast_fails_terminal_404_and_410_without_scraping(
-    monkeypatch: pytest.MonkeyPatch, status_code: int
+@pytest.mark.parametrize("status_code", [401, 404, 410])
+def test_terminal_4xx_fails_in_single_attempt_without_fallback(
+    service: Service, firecrawl: Any, status_code: int
 ) -> None:
-    """Public 404/410 URLs fail fast via HEAD without launching Firecrawl."""
-    from firecrawl_skill.research_store.acquisition.adapters import (
-        bounded_firecrawl as bf,
+    """Terminal 401/404/410 never retry and never invoke the fallback browser."""
+    firecrawl(
+        f"print(json.dumps({{'markdown': 'Error', 'metadata': {{'statusCode': {status_code}}}}}))"
     )
-
-    scrape_called = False
-
-    def fail_run(*_args: Any, **_kwargs: Any) -> Any:
-        nonlocal scrape_called
-        scrape_called = True
-        raise AssertionError("firecrawl scrape should not run on HEAD 404/410")
-
-    monkeypatch.setattr(bf, "_head_terminal_status", lambda _url: status_code)
     adapter = BoundedFirecrawlSearchAdapter()
-    monkeypatch.setattr(adapter, "_run_command", fail_run)
-    result = adapter.scrape_url("https://docs.postgresql.org/missing-page")
+    result = adapter.scrape_url(PAGE)
 
-    assert not scrape_called
+    assert not service.asked
     assert result.http_status == status_code
+    assert result.transport_metadata["attempts"] == 1
     preflight = result.transport_metadata["preflight"]
     assert preflight["classification"] == "http_error"
     assert preflight["terminal"] is True

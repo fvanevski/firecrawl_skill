@@ -142,7 +142,11 @@ def _failed_exact_source_gap(
     ]
     if not missing_reqs:
         return None
-    with orchestrator.run_service.uow_factory() as uow:
+    run_service = getattr(orchestrator, "run_service", None)
+    uow_factory = getattr(run_service, "uow_factory", None)
+    if not callable(uow_factory):
+        return None
+    with uow_factory() as uow:
         if not hasattr(uow, "candidates") or not hasattr(uow, "extraction_attempts"):
             return None
         candidates = list(uow.candidates.list_candidates(run_id))
