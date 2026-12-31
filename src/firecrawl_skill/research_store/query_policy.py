@@ -35,7 +35,9 @@ QUERY_PLANNER_SYSTEM_PROMPT = (
     "site: or -site: syntax when semantically useful. Each site: or -site: "
     "operand must be a bare domain/hostname only; path, query, and fragment "
     "components are prohibited. Valid examples: site:github.com and "
-    "-site:example.com. Invalid example: site:github.com/org/repo. Application "
+    "-site:example.com. Invalid example: site:github.com/org/repo. Use at most "
+    "one positive site: operator per query; never combine site: operators with "
+    "OR (emit separate queries for multiple domains). Application "
     "code parses that syntax and owns its meaning."
 )
 _MAX_QUERY_LENGTH = 512
@@ -199,6 +201,57 @@ def _canonicalize_planner_site_paths(query: str) -> str:
         return f"{match.group('prefix')}{match.group('negative')}site:{domain}"
 
     return _ANY_OPERATOR_RE.sub(_replace, text)
+
+
+def _split_or_site_proposals(
+    proposals: Sequence[Mapping[str, Any]], *, max_queries: int
+) -> list[dict[str, Any]]:
+    """Split planner proposals combining multiple positive ``site:`` operators.
+
+    Combined ``site:a OR site:b`` chains frequently return zero results. Each
+    positive domain gets its own single-``site:`` query within ``max_queries``
+    while preserving any negative ``-site:`` exclusions.
+    """
+    expanded: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    spare = max(0, max_queries - len(proposals))
+    for raw in proposals:
+        item = dict(raw)
+        query = item.get("query")
+        if not isinstance(query, str):
+            expanded.append(item)
+            continue
+        try:
+            parsed = parse_query_structure(query)
+        except ValueError:
+            expanded.append(item)
+            continue
+        positives = parsed["domain_restrictions"]
+        if len(positives) < 2:
+            key = parsed["query"].casefold()
+            if key not in seen:
+                seen.add(key)
+                expanded.append(item)
+            continue
+        base = _strip_search_operators(query)
+        negatives = " ".join(f"-{term}" for term in parsed["negative_terms"])
+        allowed_here = 1 + spare
+        emitted = 0
+        for domain in positives:
+            if emitted >= allowed_here:
+                break
+            candidate_query = " ".join(
+                part for part in (base, f"site:{domain}", negatives) if part
+            )
+            key = candidate_query.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            expanded.append({**item, "query": candidate_query})
+            emitted += 1
+        if emitted > 1:
+            spare -= emitted - 1
+    return expanded[:max_queries]
 
 
 def parse_query_structure(query: str) -> dict[str, Any]:
@@ -688,6 +741,10 @@ def semantic_query_proposals(
                     proposal["query"] = _canonicalize_planner_site_paths(
                         proposal["query"]
                     )
+            if isinstance(payload, dict):
+                payload["queries"] = _split_or_site_proposals(
+                    queries, max_queries=max_queries
+                )
         validate_query_proposal_payload(payload, spec, max_queries=max_queries)
 
     result = call_local_structured(
