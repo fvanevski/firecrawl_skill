@@ -88,8 +88,19 @@ def _judged(relationship: str = "supports") -> dict:
     return {"relationship": relationship, "confidence": 0.95, "uncertainty": "none"}
 
 
-def _evaluation(bindings: dict, status: str = "supported") -> dict:
+def _says(compared: str = "nothing", as_of: str = "", says: str = "") -> dict:
+    return {"says": says, "as_of": as_of, "compared": compared}
+
+
+def _evaluation(
+    bindings: dict,
+    status: str = "supported",
+    changes: bool = False,
+    statements: dict | None = None,
+) -> dict:
     return {
+        "changes": changes,
+        "statements": statements or {passage: _says() for passage in bindings},
         "unstated": "",
         "all_stated": True,
         "outdated": False,
@@ -103,7 +114,7 @@ def _evaluation(bindings: dict, status: str = "supported") -> dict:
 def check(service, mock_packet, monkeypatch):
     """Check the packet's first claim against ``cited`` with this model answer."""
 
-    def run(value, cited, error=""):
+    def run(value, cited, error="", **options):
         asked = {}
 
         def answer(**kwargs):
@@ -123,6 +134,7 @@ def check(service, mock_packet, monkeypatch):
             prompt_version="v1",
             model_name="test-model",
             required_passage_ids_by_claim=cited,
+            **options,
         )
         return revision, asked
 
@@ -161,7 +173,7 @@ def test_each_cited_passage_keeps_its_own_judgement(service, mock_packet, check,
     assert {
         (item.confidence, item.model, item.prompt_version, item.schema_version)
         for item in bindings
-    } == {(0.95, "test-model", "v1", 2)}
+    } == {(0.95, "test-model", "v1", 3)}
     assert {item.input_packet_revision for item in bindings} == {
         mock_packet["coverage_revision"]
     }
@@ -234,11 +246,13 @@ def test_a_failed_model_call_is_reported(check, ids):
 def test_the_model_can_only_answer_for_what_it_was_asked(check, ids):
     claim, one, two = ids
     _, asked = check(
-        {"evaluations": {claim: _evaluation({two: _judged()})}}, {claim: [two]}
+        {"evaluations": {claim: _evaluation({two: _judged()})}},
+        {claim: [two]},
+        compare_with_others=False,
     )
     prompt = json.loads(asked["user_prompt"])
     assert [item["passage_id"] for item in prompt["passages"]] == [two]
-    assert asked["max_output_tokens"] == 1024
+    assert asked["max_output_tokens"] == 1024 + 64
     assert asked["expand_output_on_length"] is False
     evaluations = asked["schema"]["properties"]["evaluations"]
     assert evaluations["required"] == [claim]
@@ -248,6 +262,94 @@ def test_the_model_can_only_answer_for_what_it_was_asked(check, ids):
     assert bindings["additionalProperties"] is False
     assert bindings["properties"][two]["properties"]["uncertainty"]["maxLength"] == 240
     assert one not in json.dumps(asked["schema"])
+
+
+@pytest.mark.parametrize(
+    ("changes", "cited_as_of", "other", "status"),
+    [
+        (False, "", _says("same"), "supported"),
+        (False, "", _says("other_thing"), "supported"),
+        (False, "", _says("nothing"), "supported"),
+        # A lasting fact has one answer, whatever the dates of the pages.
+        (False, "2021", _says("different", "2010"), "contradicted"),
+        (False, "", _says("different"), "contradicted"),
+        # What changes over time may differ because one page is older.
+        (True, "2026-08", _says("different", "2025-03"), "supported"),
+        (True, "2026-08", _says("different"), "supported"),
+        (True, "2026-10-09", _says("different", "2026-10"), "supported"),
+        (True, "2026-12-30", _says("different", "2026-12-30"), "contradicted"),
+        (True, "2025-03", _says("different", "2026-08"), "unsupported"),
+        # The cited page may be a live one.
+        (True, "", _says("different", "2023-10-02"), "supported"),
+        (True, "", _says("different", "2025-08-07"), "unsupported"),
+        (True, "", _says("different"), "contradicted"),
+        (True, "", _says("different", "yesterday"), "contradicted"),
+    ],
+)
+def test_an_answer_is_compared_with_what_other_pages_say(
+    service, check, ids, changes, cited_as_of, other, status
+):
+    claim, one, two = ids
+    _, asked = check(
+        {
+            "evaluations": {
+                claim: _evaluation(
+                    {one: _judged()},
+                    changes=changes,
+                    statements={
+                        one: _says("same", cited_as_of),
+                        two: other | {"says": "something else"},
+                    },
+                )
+            }
+        },
+        {claim: [one]},
+        page_dates={two: "2026-01-02"},
+    )
+    shown = {
+        item["passage_id"]: item["page_date"]
+        for item in json.loads(asked["user_prompt"])["passages"]
+    }
+    assert shown == {one: "unknown", two: "2026-01-02"}
+    (packet,) = service.evidence.persisted
+    assert packet.claims[0].semantic_status == status
+    found = {
+        str(item.passage_ids[0]): item.relationship
+        for item in packet.claim_evidence_bindings
+    }
+    if status == "supported":
+        assert found == {one: "supports"}
+        assert "something else" not in packet.claims[0].uncertainty
+    else:
+        assert found == {one: "supports", two: "contradicts"}
+        assert "something else" in packet.claims[0].uncertainty
+
+
+def test_two_cited_passages_that_disagree_dispute_the_answer(service, check, ids):
+    claim, one, two = ids
+    statements = {one: _says("same"), two: _says("different", says="the opposite")}
+    evaluation = _evaluation({one: _judged(), two: _judged()}, statements=statements)
+    check({"evaluations": {claim: evaluation}}, {claim: [one, two]})
+    (packet,) = service.evidence.persisted
+    assert packet.claims[0].semantic_status == "contradicted"
+    assert [str(i.relationship.value) for i in packet.claim_evidence_bindings] == [
+        "supports",
+        "contradicts",
+    ]
+
+
+def test_an_answer_is_not_disputed_by_the_only_passage_it_cites(service, check, ids):
+    claim, one, _two = ids
+    evaluation = _evaluation(
+        {one: _judged()}, statements={one: _says("different", "2026")}
+    )
+    check(
+        {"evaluations": {claim: evaluation}},
+        {claim: [one]},
+        compare_with_others=False,
+    )
+    (packet,) = service.evidence.persisted
+    assert packet.claims[0].semantic_status == "supported"
 
 
 def test_missing_packet_raises_value_error(mock_packet, monkeypatch):

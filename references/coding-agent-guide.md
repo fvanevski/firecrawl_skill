@@ -171,6 +171,14 @@ Before a claim counts as an answer, a second model call compares it with its pas
 
 If a claim answers the question but also says things its passages do not state, a third call takes those out, and the corrected claim is checked once more. There is one correction, never a second. The claim's `uncertainty` says what was left out. Doubts that remain about an answer that passed are not shown: none of the 15 examined was right. A claim about the present is refused when its own passages give a past date on which that state ended. When a cited source contradicts an answer that is kept, the result says so under `limitations`.
 
+The same call compares each claim with every passage in the packet, not only the cited ones. The model reports what each passage says, for which date, and whether both can be right. Code decides from that, because the model often described a disagreement and then denied it. If another page gives a different answer about the same thing, the claim is recorded as `contradicted`. If a newer page gives another answer to something that changes, it is `unsupported`. Either way the question stays open, and the claim's `uncertainty` and bindings name both sides. An older or undated page does not dispute a dated answer about something that changes. A question that names its pages is not compared with other pages.
+
+The packet therefore holds the cited passages and as many of the best others as its token limit allows. The hand-off shows only the passages that a claim is bound to.
+
+A disputed answer gets no follow-up search. Its coverage item becomes `contradicted`, and a run whose only open questions are disputed ends as partial. In four live runs, more rounds never settled a dispute; twice they hid it. An answer disputed among pages kept from earlier runs still gets the planned web search first, because those pages may be out of date.
+
+Measure a change to this check with `scripts/score-answer-check` (see `testing.md`).
+
 ## 9. The result
 
 The skill returns checked claims with their sources and does not write reports. `handoff.build_handoff` is the only builder: it reads the evidence packet and its coverage snapshot, and gives every completed or partial run the claims found and the items still open. `completion_provenance` proves what a completed run rests on. See `authoritative-workflows.md` and `completion-provenance.md`.

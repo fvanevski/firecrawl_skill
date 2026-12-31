@@ -610,6 +610,13 @@ class CoverageReviewStage:
         decision_type, reason = _coverage_decision(
             overall_status,
             budget_exhausted=context.get("_budget_exhausted", False),
+            only_disputes_open={
+                item.status.value
+                for item in (ledger.items if ledger else ())
+                if item.item_type.value in {"question", "claim"}
+                and item.status.value not in ("satisfied", "waived")
+            }
+            == {"contradicted"},
         )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):
@@ -693,14 +700,13 @@ class CoverageReviewStage:
         reason: str,
         context: dict[str, Any],
     ) -> UUID | None:
-        target_items = []
         ledger = context.get(ContextKeys.COVERAGE_LEDGER)
-        if ledger:
-            target_items = [
-                str(item.coverage_item_id)
-                for item in ledger.items
-                if item.status.value not in ("satisfied", "waived")
-            ]
+        unresolved = [
+            item
+            for item in (ledger.items if ledger else ())
+            if item.status.value not in ("satisfied", "waived", "contradicted")
+        ]
+        target_items = [str(item.coverage_item_id) for item in unresolved]
         if (
             not target_items
             and decision_type == STRATEGY_DECISION_SYNTHESIZE
@@ -711,11 +717,6 @@ class CoverageReviewStage:
             return None
         proposed_queries = []
         if decision_type == STRATEGY_DECISION_SEARCH and target_items:
-            unresolved = [
-                item
-                for item in (ledger.items if ledger else [])
-                if item.status.value not in ("satisfied", "waived")
-            ]
             try:
                 proposed_queries = self._generate_adaptive_queries(
                     run_id=run_id,

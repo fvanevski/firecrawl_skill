@@ -955,6 +955,42 @@ def test_local_gateway_can_hold_output_budget_after_length_retry(monkeypatch):
     assert result.provenance["expand_output_on_length"] is False
 
 
+@pytest.mark.parametrize("content", ['{"result": "Mbapp\\u0000"}', '{"result": "\0"}'])
+def test_a_reply_with_a_lost_character_is_asked_for_again(monkeypatch, content):
+    # A model server put NUL where a letter belonged. PostgreSQL cannot store it.
+    replies = iter([content, '{"result": "Mbappé writes \\\\u0000"}'])
+    monkeypatch.setattr(
+        gateway,
+        "_request_json",
+        lambda *_args: (
+            {
+                "choices": [
+                    {"finish_reason": "stop", "message": {"content": next(replies)}}
+                ]
+            },
+            "request",
+            200,
+        ),
+    )
+    monkeypatch.setattr(
+        gateway, "probe_local", lambda *_args, **_kwargs: {"status": "available"}
+    )
+    result = gateway.call_structured(
+        provider="local",
+        model="chat",
+        system_prompt="Return the result.",
+        user_prompt="Who scored?",
+        schema={
+            "type": "object",
+            "properties": {"result": {"type": "string"}},
+            "required": ["result"],
+        },
+    )
+    assert result.value == {"result": "Mbappé writes \\u0000"}
+    assert [attempt["schema_valid"] for attempt in result.attempts] == [False, True]
+    assert "\0" not in repr(result.attempts) and "\0" not in str(result.attempts[0])
+
+
 def test_fsearch_help_exposes_authoritative_controls_not_scratch_options(fake_cli):
     env, _ = fake_cli
 

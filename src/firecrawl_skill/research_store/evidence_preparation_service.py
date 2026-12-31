@@ -144,10 +144,6 @@ class EvidencePreparationService:
     MAX_POOL_TOKENS = 16000
     ANSWERING_FIRST = 8
 
-    # Uncited passages kept in the packet as context.
-    MAX_CONTEXT_PASSAGES = 20
-    MAX_CONTEXT_TOKENS = 3000
-
     def __init__(
         self,
         *,
@@ -484,7 +480,8 @@ class EvidencePreparationService:
         """Return the passages that supported an answer in the round before.
 
         Every round answers all questions again, so without them a page found
-        later could replace a good answer with a worse one.
+        later could replace a good answer with a worse one. For the same reason
+        the passages on both sides of a disputed answer are kept.
         """
         packet = self.evidence.export_packet(run_id)
         while packet and not packet["payload"]["claim_evidence_bindings"]:
@@ -500,7 +497,8 @@ class EvidencePreparationService:
         return {
             UUID(str(passage_id))
             for binding in packet["payload"]["claim_evidence_bindings"]
-            if exact_source_binding_is_authoritative(
+            if status[binding["claim_id"]] == "contradicted"
+            or exact_source_binding_is_authoritative(
                 status[binding["claim_id"]], binding["relationship"]
             )
             for passage_id in binding["passage_ids"]
@@ -1042,14 +1040,21 @@ class EvidencePreparationService:
                 )
             )
 
+        spec_model = load_model(spec)
+        budget = DEFAULT_POLICY.evaluate(
+            spec_model,
+            spec_revision=1,
+            run_revision=run_revision,
+        )
         if not exact_requirements:
             passages = self._packet_passages(
-                passages,
+                semantic_passages,
                 cited_ids={
                     passage_id
                     for item_id in answered_ids
                     for passage_id in by_item[item_id]["source_passage_ids"]
                 },
+                max_tokens=budget.effective_caps.max_evidence_packet_tokens,
             )
         candidate_rows = [
             _evidence_candidate_row(
@@ -1061,12 +1066,6 @@ class EvidencePreparationService:
             )
             for passage in passages
         ]
-        spec_model = load_model(spec)
-        budget = DEFAULT_POLICY.evaluate(
-            spec_model,
-            spec_revision=1,
-            run_revision=run_revision,
-        )
         packet = self.evidence.build_evidence_packet(
             run_id=run_id,
             research_spec_id=research_spec_id,
@@ -1119,7 +1118,7 @@ class EvidencePreparationService:
             bound_revision = binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=initial_revision,
-                prompt_version="claim-binding-v2",
+                prompt_version="claim-binding-v3",
                 model_name=self.config.generative_model,
                 provider="local",
                 questions={
@@ -1127,6 +1126,13 @@ class EvidencePreparationService:
                     for claim_id, item_id in claim_to_item.items()
                 },
                 today=temporal_reference.date().isoformat(),
+                page_dates={
+                    str(passage["chunk_id"]): str(passage["published_at"])[:10]
+                    for passage in passages
+                    if passage.get("published_at")
+                },
+                # Whoever names a page wants to know what that page says.
+                compare_with_others=not exact_requirements,
                 required_passage_ids_by_claim={
                     str(claim_id): list(
                         required_exact_passage_ids_by_item.get(
@@ -1325,25 +1331,28 @@ class EvidencePreparationService:
         )
 
     def _packet_passages(
-        self, passages: list[dict[str, Any]], *, cited_ids: set[str]
+        self,
+        passages: list[dict[str, Any]],
+        *,
+        cited_ids: set[str],
+        max_tokens: int,
     ) -> list[dict[str, Any]]:
-        """Keep every cited passage plus a small allowance of the best others."""
+        """Keep the cited passages, and the best others that the packet has room for.
 
-        kept: list[dict[str, Any]] = []
-        context_count = context_tokens = 0
-        for passage in passages:
-            if str(passage["chunk_id"]) in cited_ids:
-                kept.append(passage)
-                continue
-            tokens = int(passage.get("token_count") or 0)
-            if (
-                context_count < self.MAX_CONTEXT_PASSAGES
-                and context_tokens + tokens <= self.MAX_CONTEXT_TOKENS
-            ):
-                kept.append(passage)
-                context_count += 1
-                context_tokens += tokens
-        return kept or passages[:1]
+        The check can only find a page that disagrees if the packet holds it.
+        """
+
+        cited = [item for item in passages if str(item["chunk_id"]) in cited_ids]
+        others = [item for item in passages if str(item["chunk_id"]) not in cited_ids]
+        size = self.evidence.tokenizer.encode
+        room = max_tokens - sum(len(size(item["text"])) for item in cited)
+        kept = cited
+        for item in others:
+            tokens = len(size(item["text"]))
+            if tokens <= room:
+                kept.append(item)
+                room -= tokens
+        return kept
 
     def _apply_coverage(
         self,
@@ -1367,12 +1376,12 @@ class EvidencePreparationService:
         withdrawn if its evidence is no longer cited.
         """
 
-        def unmet(item_id: UUID, gap: str) -> None:
+        def unmet(item_id: UUID, gap: str, status: str = "acquired") -> None:
             self.coverage.apply_event(
                 run_id,
                 "item_status_changed",
                 item_id=item_id,
-                new_status="acquired",
+                new_status=status,
                 payload={
                     "snapshot_ids": [],
                     "passage_ids": [],
@@ -1394,6 +1403,7 @@ class EvidencePreparationService:
         supported_sources: set[str] = set()
         authority_classes: set[str] = set()
 
+        disputed: set[UUID] = set()
         for claim in final_packet.claims:
             item_id = claim_to_item[claim.claim_id]
             claim_bindings = bindings.get(claim.claim_id, [])
@@ -1401,6 +1411,12 @@ class EvidencePreparationService:
                 raise EvidencePreparationError(
                     f"claim {claim.claim_id} has no authoritative evidence binding"
                 )
+            if (
+                claim.semantic_status is SemanticStatus.CONTRADICTED
+                and len({binding.relationship for binding in claim_bindings}) > 1
+            ):
+                # One page states the answer and another page states a different one.
+                disputed.add(item_id)
             claim_bindings = [
                 binding
                 for binding in claim_bindings
@@ -1410,10 +1426,11 @@ class EvidencePreparationService:
             ]
             if not claim_bindings:
                 gaps[str(item_id)] = (
-                    "the cited passage does not support the proposed answer "
+                    "a page contradicts the proposed answer"
+                    if claim.semantic_status is SemanticStatus.CONTRADICTED
+                    else "the cited passage does not support the proposed answer "
                     f"({claim.semantic_status.value})"
-                    + (f": {claim.uncertainty[:300]}" if claim.uncertainty else "")
-                )
+                ) + (f": {claim.uncertainty[:300]}" if claim.uncertainty else "")
                 continue
             bound_ids = list(
                 dict.fromkeys(
@@ -1459,7 +1476,8 @@ class EvidencePreparationService:
             )
 
         for unresolved_id, gap in gaps.items():
-            unmet(UUID(unresolved_id), gap)
+            item_id = UUID(unresolved_id)
+            unmet(item_id, gap, "contradicted" if item_id in disputed else "acquired")
 
         for item in coverage_items:
             if item.get("item_type") != "source_requirement":

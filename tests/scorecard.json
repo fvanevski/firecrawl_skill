@@ -6,7 +6,7 @@
   {"id": "pg-limits", "ask": "What is the maximum size of a single field and of a single table in PostgreSQL?", "expect": ["1 ?GB", "32 ?TB"]},
   {"id": "redis-licence", "ask": "Under which licences is Redis 8 released?", "expect": ["AGPL", "SSPL", "RSAL"]},
   {"id": "light", "ask": "What is the exact speed of light in vacuum, and in which year was it fixed by definition?", "expect": ["299[ ,]?792[ ,]?458", "1983"]},
-  {"id": "connections", "ask": "Which has the higher default connection limit, MySQL or PostgreSQL?", "expect": ["\\b151\\b", "\\b100\\b"]},
+  {"id": "connections", "ask": "Which has the higher default connection limit, MySQL or PostgreSQL?", "expect": ["\\b151\\b", "\\b100\\b", "MySQL(?:(?!PostgreSQL)[^.]){0,80}\\b(?:higher|larger)\\b"]},
   {"id": "vectors", "ask": "What are the main trade-offs between HNSW and IVF vector indexes?", "check": "Speed, memory, build time and recall, from more than one source"},
   {"id": "saturn", "ask": "How many confirmed moons does Saturn have?", "check": "Current NASA count"},
   {"id": "python", "ask": "What is the latest stable release of Python, using sources published or updated within the last 90 days?", "check": "Full version number on python.org"},

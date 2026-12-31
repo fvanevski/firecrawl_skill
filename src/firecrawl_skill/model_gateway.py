@@ -71,6 +71,15 @@ def _redact(value):
     return redact_sensitive(text)
 
 
+def _has_nul(value):
+    """Whether a text in a reply holds NUL, which PostgreSQL cannot store."""
+    if isinstance(value, dict):
+        return any(_has_nul(item) for item in (*value, *value.values()))
+    if isinstance(value, list):
+        return any(map(_has_nul, value))
+    return isinstance(value, str) and "\0" in value
+
+
 def _json_content(raw):
     choices = raw.get("choices") or []
     if choices:
@@ -399,7 +408,10 @@ def call_structured(
             )
             try:
                 parsed = json.loads(content) if content else None
+                if _has_nul(parsed):
+                    raise json.JSONDecodeError("a character was lost", "", 0)
             except json.JSONDecodeError as exc:
+                content = (content or "").replace("\0", "\N{REPLACEMENT CHARACTER}")
                 last_error = f"JSONDecodeError: {exc}"
                 attempts.append(
                     {

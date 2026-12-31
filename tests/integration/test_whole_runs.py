@@ -92,6 +92,7 @@ class World:
         self.extra_citations: list[str] = []
         self.beside_the_question = False
         self.last_disagrees = False
+        self.disputing = ""
         self.outdated = False
         self.invented = ""
         self.no_answers: set[str] = set()
@@ -380,6 +381,19 @@ class World:
                         for number, passage in enumerate(
                             claim["required_passage_ids"][skipped:]
                         )
+                    },
+                    "changes": False,
+                    "statements": {
+                        passage["passage_id"]: {
+                            "says": self.disputing or claim["statement"][:100],
+                            "as_of": "",
+                            "compared": "different"
+                            if self.disputing
+                            and self.disputing in passage["text"]
+                            and claim["statement"] == ANSWER
+                            else "same",
+                        }
+                        for passage in payload["passages"]
                     },
                 }
                 for claim in payload["claims"]
@@ -1975,6 +1989,65 @@ def test_a_source_that_disagrees_with_the_answer_is_mentioned(lab: Any) -> None:
     assert "contradicts" in said and ANSWER in said
 
 
+OTHER_ANSWER = "The default port of Zeddb is 5252."
+
+
+def test_an_answer_that_another_page_disputes_is_shown_with_both_pages(
+    lab: Any,
+) -> None:
+    pages = {**_pages("docs", ANSWER), **_pages("notes", OTHER_ANSWER)}
+    world = World({QUESTION: ANSWER}, [pages])
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", QUESTION)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
+    (gap,) = _open_questions(result).values()
+    assert OTHER_ANSWER in gap and "https://notes1.example.org" in gap
+    assert world.events["planned round"] == 1, "asking again hides a disagreement"
+
+    ready = result["handoff"]["citation_ready"]
+    (claim,) = ready["claims"]
+    assert (claim["statement"], claim["semantic_status"]) == (ANSWER, "contradicted")
+    assert OTHER_ANSWER in claim["uncertainty"]
+    host = {
+        item["passage_ref"]: item["source_url"].split("/")[2]
+        for item in ready["passages"]
+    }
+    assert {
+        host[item["passage_refs"][0]]: item["relationship"]
+        for item in ready["bindings"]
+    } == {"docs1.example.org": "supports", "notes1.example.org": "contradicts"}
+
+
+def test_only_the_undisputed_question_gets_another_search(lab: Any) -> None:
+    disputed = {**_pages("docs", ANSWER), **_pages("notes", OTHER_ANSWER)}
+    world = World(
+        {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER},
+        [disputed, _pages("late", SECOND_ANSWER)],
+    )
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", BOTH)
+    assert result["lifecycle_state"] == "partial", result
+    assert world.events["claims"] == 2
+    assert SECOND_ANSWER in _statements(result)
+    (gap,) = _open_questions(result).values()
+    assert OTHER_ANSWER in gap
+    # Two searches in the first round, and only one in the second.
+    assert world.events["search"] == 3
+
+
+def test_a_question_that_names_its_page_is_not_disputed_by_other_pages(
+    lab: Any,
+) -> None:
+    pages = {**_pages("docs", ANSWER), **_pages("notes", OTHER_ANSWER)}
+    (named, _other) = pages
+    world = World({QUESTION: ANSWER}, [pages])
+    world.named_pages = [named]
+    world.disputing = OTHER_ANSWER
+    result = lab(world).run("run", f"{QUESTION} Use {named}")
+    _assert_completed(result, world, ANSWER)
+
+
 @pytest.mark.parametrize("curated", [False, True])
 def test_a_contradicted_claim_answers_nothing(lab: Any, curated: bool) -> None:
     world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER)])
@@ -1989,7 +2062,7 @@ def test_a_contradicted_claim_answers_nothing(lab: Any, curated: bool) -> None:
         result = lab(world).run("run", QUESTION)
     assert result["lifecycle_state"] == "partial", result
     assert result["objective_satisfied"] is False
-    assert "contradicted" in _open_questions(result)[QUESTION]
+    assert "contradicts" in _open_questions(result)[QUESTION]
 
 
 @pytest.mark.parametrize("pages", [1, 3])

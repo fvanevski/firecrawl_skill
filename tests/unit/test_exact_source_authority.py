@@ -779,8 +779,8 @@ def test_required_exact_passages_keep_independent_binding_relationships(
             }
         ],
         "passages": [
-            {"passage_id": passage_a},
-            {"passage_id": passage_b},
+            {"passage_id": passage_a, "source_url": "https://a.test/"},
+            {"passage_id": passage_b, "source_url": "https://b.test/"},
         ],
         "claim_evidence_bindings": [],
     }
@@ -808,11 +808,18 @@ def test_required_exact_passages_keep_independent_binding_relationships(
                         "uncertainty": "second exact source does not support this claim",
                     },
                 ],
+                "changes": False,
+                "statements": {
+                    passage_id: {"says": "", "as_of": "", "compared": "nothing"}
+                    for passage_id in (passage_a, passage_b)
+                },
             }
         },
+        cited={claim_id: [passage_a, passage_b]},
+        today="2026-12-30",
         notes={},
         model_name="test-model",
-        prompt_version="claim-binding-v2",
+        prompt_version="claim-binding-v3",
         packet_revision=1,
     )
 

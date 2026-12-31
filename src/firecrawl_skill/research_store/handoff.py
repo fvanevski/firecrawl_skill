@@ -171,6 +171,17 @@ def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
         item for item in ready["claims"] if item["semantic_status"] != "unassessed"
     ]
     ready["metadata"]["claim_count"] = len(ready["claims"])
+    # The packet also holds the pages that the answers were compared with.
+    used = {
+        passage_id
+        for claim in ready["claims"]
+        for binding in ready["bindings"].get(claim["claim_id"], ())
+        for passage_id in binding["passage_ids"]
+    }
+    ready["passages"] = [
+        item for item in ready["passages"] if item["passage_id"] in used
+    ]
+    ready["metadata"]["passage_count"] = len(ready["passages"])
     claim_refs = {
         item["claim_id"]: f"claim_{index}"
         for index, item in enumerate(ready["claims"], start=1)

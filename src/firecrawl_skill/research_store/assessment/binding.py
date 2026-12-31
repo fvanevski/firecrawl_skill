@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 from difflib import SequenceMatcher
 from functools import partial
@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from firecrawl_skill.research_domain.models import SemanticStatus
+from firecrawl_skill.research_domain.models import EvidenceRelationship, SemanticStatus
 from firecrawl_skill.research_domain.registry import load_model
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
@@ -26,10 +26,38 @@ from ..semantic_service import (
 
 logger = logging.getLogger(__name__)
 
-BINDING_SCHEMA_VERSION = 2
+BINDING_SCHEMA_VERSION = 3
+_RECENT_YEARS = 2
 _PRESENT = (
     "A page that shows a state as present makes it certain for today, unless a "
     "passage says that it has ended or was due to end by today. "
+)
+
+_COMPARE = (
+    "After that, compare the claim with every passage. First set changes: true if "
+    "the question asks how something is at present and the answer is of a kind that "
+    "changes within months or a few years, such as a count, a price or rate, who holds "
+    "a post, or the latest version. False for lasting facts, for settings, limits and "
+    "rules in documentation, and for questions about the past or a named version. "
+    "Then fill in statements for every passage, whether or not the claim cites it. "
+    "says: the words or value with which the passage answers the question itself, in a "
+    "few words, empty if it does not. as_of: the date for which it says so, as "
+    "YYYY-MM-DD, YYYY-MM or YYYY: the latest date by which its own words say it held, "
+    "or else its page date; empty if neither shows one. compared: how that stands to "
+    "the claim. "
+    "same: both can be right at once. The passage may round the value, use another "
+    "unit or other words, explain it differently, say more or less, name the "
+    "claim's answer beside something else, or differ only in a detail that the "
+    "question does not ask about. "
+    "different: both cannot be right at once: another length, number, date, name or "
+    "rule for exactly the same thing. This holds also if the sources merely measured, "
+    "counted or estimated differently or speak of different days, and if only a part "
+    "of the answer is affected. "
+    "other_thing: it is about something else than the question: another version, "
+    "product, service, place or stage, such as a preview, a successor who has not "
+    "started yet, or a hosted service built on the product; or a past state while the "
+    "question is about another time. "
+    "nothing: it does not answer the question. "
 )
 
 
@@ -60,6 +88,54 @@ def _overstated(
     )
 
 
+def _first_and_last_day(as_of: str) -> tuple[str, str] | None:
+    """Return the days that a date like 2026, 2026-10 or 2026-10-09 can mean."""
+    known = as_of.strip()
+    if not re.fullmatch(r"\d{4}(-\d\d){0,2}", known):
+        return None
+    missing = len(known) - len("YYYY")
+    return known + "-01-01"[missing:], known + "-12-31"[missing:]
+
+
+def _disagreement(
+    evaluation: Mapping[str, Any], cited: Collection[str], today: str
+) -> tuple[bool, list[str]]:
+    """Return the passages that give another answer, and whether they are newer.
+
+    The model reports what each passage says and for when. Asked for the verdict
+    itself, it often described a disagreement and then denied it.
+    """
+    statements = evaluation["statements"]
+    dates = [
+        days
+        for passage_id in cited
+        if (days := _first_and_last_day(statements[passage_id]["as_of"]))
+    ]
+    # A cited page without a date may well be a live one, so only a recent page
+    # can be taken as newer than it.
+    recently = f"{int(today[:4]) - _RECENT_YEARS}{today[4:]}"
+    first = max((days[0] for days in dates), default=recently)
+    last = max((days[1] for days in dates), default=recently)
+    newer, disputing = [], []
+    for passage_id, statement in statements.items():
+        if statement["compared"] != "different":
+            continue
+        if passage_id in cited:
+            # The claim passed the check against its only passage.
+            if len(cited) > 1:
+                disputing.append(passage_id)
+            continue
+        days = _first_and_last_day(statement["as_of"])
+        if not evaluation["changes"]:
+            disputing.append(passage_id)
+        elif days and days[0] > last:
+            newer.append(passage_id)
+        elif days[0] >= first if days else not dates:
+            disputing.append(passage_id)
+        # Otherwise it may be an older state of something that has changed since.
+    return bool(newer), newer or disputing
+
+
 def _removed(before: str, after: str) -> str:
     """Return the words a correction took out of an answer."""
     words = before.split()
@@ -84,7 +160,7 @@ class ClaimBindingService:
         self.semantic = semantic_service
         self.evidence = evidence_service
         schemas = Path(__file__).resolve().parents[4] / "schemas/research-workflow"
-        self.schema = json.loads((schemas / "claim-binding-v2.json").read_text())
+        self.schema = json.loads((schemas / "claim-binding-v3.json").read_text())
         self.correction_schema = json.loads(
             (schemas / "claim-correction-v1.json").read_text()
         )
@@ -100,6 +176,8 @@ class ClaimBindingService:
         questions: Mapping[str, str],
         today: str,
         required_passage_ids_by_claim: Mapping[str, list[str]],
+        page_dates: Mapping[str, str | None] | None = None,
+        compare_with_others: bool = True,
         idempotency_key: str | None = None,
     ) -> int:
         """Check each claim against its passages, and take out what they lack.
@@ -107,6 +185,11 @@ class ClaimBindingService:
         A claim that says more than its passages is corrected and checked once
         more. What was taken out is noted with the claim. A doubt about an answer
         that passes is not: when measured, no such doubt was right.
+
+        The same call compares each claim with every passage of the packet. An
+        answer that another page disputes, or that a newer page replaces, does not
+        count as one. ``compare_with_others`` is off when the question names the
+        pages to answer from.
         """
         packet_record = self.evidence.export_packet(run_id, packet_revision)
         if not packet_record:
@@ -125,6 +208,8 @@ class ClaimBindingService:
             packet_dict=packet_dict,
             questions=questions,
             today=today,
+            page_dates=page_dates or {},
+            compare_with_others=compare_with_others,
             provider=provider,
             model_name=model_name,
             prompt_version=prompt_version,
@@ -170,6 +255,8 @@ class ClaimBindingService:
         return self._store_evaluations(
             packet_dict=packet_dict,
             evaluations=evaluations,
+            cited=required,
+            today=today,
             notes=notes,
             model_name=model_name,
             prompt_version=prompt_version,
@@ -300,6 +387,8 @@ class ClaimBindingService:
         questions: Mapping[str, str],
         today: str,
         required: Mapping[str, list[str]],
+        page_dates: Mapping[str, str | None],
+        compare_with_others: bool,
         provider: str,
         model_name: str,
         prompt_version: str,
@@ -315,12 +404,16 @@ class ClaimBindingService:
         if unknown:
             raise ValueError(f"claims cite unknown passage IDs: {sorted(unknown)}")
         prompt_passages = [
-            passage for passage in passages if passage["passage_id"] in cited
+            passage
+            for passage in passages
+            if compare_with_others or passage["passage_id"] in cited
         ]
+        shown = [passage["passage_id"] for passage in prompt_passages]
 
         system_prompt = (
             "You are a rigorous evidence evaluator. Determine whether the supplied "
-            "passages support, contradict, qualify, or contextualize each claim. "
+            "passages that a claim requires support, contradict, qualify, or "
+            "contextualize it. "
             "Return exactly one compact evaluation for every claim. "
             "Judge every passage of a claim on its own, under its ID. "
             "Each claim comes with the question it is meant to answer, and today's date "
@@ -343,7 +436,8 @@ class ClaimBindingService:
             "date the question names? A true statement about another one does not. An "
             "unstated detail that the question does not ask for makes a claim "
             "qualified, not contradicted. "
-            "Never repeat identifiers. Keep uncertainty concise. Respond strictly "
+            + _COMPARE
+            + "Never repeat identifiers. Keep uncertainty concise. Respond strictly "
             "using the supplied JSON schema and do not invent IDs."
         )
         user_prompt_data = {
@@ -358,7 +452,12 @@ class ClaimBindingService:
                 for claim in claims
             ],
             "passages": [
-                {"passage_id": passage["passage_id"], "text": passage["text"]}
+                {
+                    "passage_id": passage["passage_id"],
+                    "address": passage["source_url"],
+                    "page_date": page_dates.get(passage["passage_id"]) or "unknown",
+                    "text": passage["text"],
+                }
                 for passage in prompt_passages
             ],
         }
@@ -367,7 +466,7 @@ class ClaimBindingService:
             run_id,
             packet_revision,
             "claim_binding",
-            "claim-binding-v2",
+            "claim-binding-v3",
             BINDING_SCHEMA_VERSION,
             idempotency_key,
         )
@@ -377,12 +476,16 @@ class ClaimBindingService:
         evaluation = schema["properties"]["evaluations"]["additionalProperties"]
         fields = evaluation["properties"]
         judgement = fields["bindings"]["additionalProperties"]
+        statement = fields["statements"]["additionalProperties"]
         schema["properties"]["evaluations"] = _one_each(
             {
                 claim_id: evaluation
                 | {
                     "properties": fields
-                    | {"bindings": _one_each(dict.fromkeys(passage_ids, judgement))}
+                    | {
+                        "bindings": _one_each(dict.fromkeys(passage_ids, judgement)),
+                        "statements": _one_each(dict.fromkeys(shown, statement)),
+                    }
                 }
                 for claim_id, passage_ids in required.items()
             }
@@ -403,6 +506,11 @@ class ClaimBindingService:
                         }
                         for passage_id in passage_ids
                     },
+                    "changes": False,
+                    "statements": {
+                        passage_id: {"says": "", "as_of": "", "compared": "nothing"}
+                        for passage_id in shown
+                    },
                 }
                 for claim_id, passage_ids in required.items()
             }
@@ -419,7 +527,9 @@ class ClaimBindingService:
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             max_output_tokens=min(
-                8192, max(1024, 512 * sum(map(len, required.values())))
+                8192,
+                max(1024, 512 * sum(map(len, required.values())))
+                + 64 * len(required) * len(shown),
             ),
             expand_output_on_length=False,
             prompt_version=prompt_version,
@@ -445,6 +555,8 @@ class ClaimBindingService:
         *,
         packet_dict: dict[str, Any],
         evaluations: Mapping[str, dict[str, Any]],
+        cited: Mapping[str, list[str]],
+        today: str,
         notes: Mapping[str, str],
         model_name: str,
         prompt_version: str,
@@ -453,6 +565,10 @@ class ClaimBindingService:
         new_bindings = []
         updated_claims_map: dict[str, str] = {}
         uncertainties: dict[str, list[str]] = {}
+        addresses = {
+            passage["passage_id"]: passage["source_url"]
+            for passage in packet_dict["passages"]
+        }
         for claim_id_value, evaluation in evaluations.items():
             semantic_status = evaluation["semantic_status"]
             said = [notes[claim_id_value]] if claim_id_value in notes else []
@@ -471,6 +587,35 @@ class ClaimBindingService:
                 # Its passages may well support it, but not as an answer to this.
                 semantic_status = SemanticStatus.UNSUPPORTED.value
                 said = said or ["the passages do not state the answer"]
+            newer, others = _disagreement(evaluation, cited[claim_id_value], today)
+            if answers and others:
+                semantic_status = (
+                    SemanticStatus.UNSUPPORTED if newer else SemanticStatus.CONTRADICTED
+                ).value
+                found = {
+                    passage_id: f"{addresses[passage_id]} says: "
+                    + evaluation["statements"][passage_id]["says"]
+                    for passage_id in others
+                }
+                kind = "a newer page" if newer else "another page"
+                said = [
+                    f"{kind} gives another answer: {'; '.join(found.values())}",
+                    *said,
+                ]
+                evaluation["bindings"] = [
+                    binding
+                    for binding in evaluation["bindings"]
+                    if binding["passage_ids"][0] not in found
+                ] + [
+                    {
+                        "passage_ids": [passage_id],
+                        "relationship": EvidenceRelationship.CONTRADICTS.value,
+                        # The model compares without saying how sure it is.
+                        "confidence": 0.5,
+                        "uncertainty": "",
+                    }
+                    for passage_id in found
+                ]
             updated_claims_map[claim_id_value] = semantic_status
             uncertainties[claim_id_value] = said + [
                 text
