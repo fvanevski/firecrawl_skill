@@ -11,7 +11,6 @@ COMMANDS = {
     "index-activate",
     "index-rollback",
     "index-prune",
-    "prune-cache",
 }
 
 
@@ -55,8 +54,5 @@ def run(args, config, deps) -> int:
                 )
             )
         )
-        return 0
-    if command == "prune-cache":
-        print(deps.dumps({"deleted": index_admin.prune_cache(config)}))
         return 0
     raise AssertionError(command)

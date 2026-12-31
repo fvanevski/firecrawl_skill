@@ -125,11 +125,22 @@ class RetrievalService:
             )
             timing["fetch_passages"] = time.time() - t3
 
-            excerpts = {str(item["chunk_id"]): item["text"][:400] for item in passages}
+            passages_by_chunk = {str(item["chunk_id"]): item for item in passages}
+            verified_candidates = []
             for item in candidates:
-                item["excerpt"] = item.get("excerpt") or excerpts.get(
-                    str(item["candidate_id"]), ""
+                passage = passages_by_chunk.get(str(item["candidate_id"]))
+                if passage is None:
+                    # Never emit a Qdrant point whose chunk is absent in PostgreSQL.
+                    continue
+                item["excerpt"] = (
+                    item.get("excerpt") or str(passage.get("text") or "")[:400]
                 )
+                if not item.get("snapshot_id") and passage.get("snapshot_id"):
+                    item["snapshot_id"] = str(passage["snapshot_id"])
+                if not item.get("url") and passage.get("source_url"):
+                    item["url"] = passage["source_url"]
+                verified_candidates.append(item)
+            candidates = verified_candidates
 
             reranked_candidates = None
             if requested_mode != "lexical" and self.reranker:
@@ -416,8 +427,12 @@ def _qdrant_filter(filters: dict, config: StoreConfig) -> dict:
     if filters.get("source_type"):
         must.append({"key": "source_type", "match": {"value": filters["source_type"]}})
     date_range = {}
-    if filters.get("date_from"):
-        date_range["gte"] = filters["date_from"]
+    lower_bound = filters.get("date_from")
+    if filters.get("retrieved_since"):
+        since = str(filters["retrieved_since"])
+        lower_bound = max(str(lower_bound), since) if lower_bound else since
+    if lower_bound:
+        date_range["gte"] = lower_bound
     if filters.get("date_to"):
         date_range["lte"] = filters["date_to"]
     if date_range:

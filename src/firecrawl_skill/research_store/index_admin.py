@@ -14,7 +14,6 @@ from firecrawl_skill.research_store.retrieval.projection.qdrant import (
 
 from .composition import build_uow_factory as uow_factory
 from .store_runtime import database
-from .valkey_queue import ValkeyQueue
 
 
 def qdrant(config, collection=None, dimension=None, distance="Cosine"):
@@ -40,7 +39,7 @@ def worker(config):
             config.embedding_dimension,
             config.embedding_fingerprint,
         ),
-        queue=ValkeyQueue(config.valkey_url),
+        queue=None,
         lease_seconds=config.job_lease_seconds,
         max_attempts=config.max_index_attempts,
     )
@@ -218,9 +217,6 @@ def index_build(config, document_id=None, *, repair_orphans=False):
             point_count=excluded.point_count,last_verified_at=excluded.last_verified_at""",
             (definition["id"], len(selected_chunk_ids)),
         )
-    queue = ValkeyQueue(config.valkey_url)
-    if requeue_ids:
-        queue.notify(requeue_ids[0])
     result = {
         "index_definition": definition,
         "selected_chunks": len(manifest_ids),
@@ -408,7 +404,3 @@ def prune_indexes(
                 row["distance_metric"],
             ).delete_collection()
     return result
-
-
-def prune_cache(config) -> int:
-    return ValkeyQueue(config.valkey_url).prune_cache()

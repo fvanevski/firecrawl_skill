@@ -38,7 +38,6 @@ class StoreConfig:
     qdrant_api_key: str
     qdrant_collection: str
     qdrant_alias: str
-    valkey_url: str
     blob_root: Path
     embedding_model: str
     embedding_url: str
@@ -74,7 +73,6 @@ class StoreConfig:
             qdrant_api_key=os.environ.get("QDRANT_API_KEY", ""),
             qdrant_collection=os.environ.get("QDRANT_COLLECTION", "research_chunks_v1"),
             qdrant_alias=os.environ.get("QDRANT_ALIAS", "research_chunks_active"),
-            valkey_url=os.environ.get("VALKEY_URL", "redis://localhost:6379/0"),
             blob_root=Path(
                 os.environ.get(
                     "BLOB_ROOT", Path.home() / ".local/share/firecrawl/blobs"

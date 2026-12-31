@@ -452,7 +452,6 @@ jq -e '
   and .index_job_health.definitions == 1
   and (.index_job_health.discrepancies | length) == 0
   and .environment_connectivity.status == "pass"
-  and .environment_connectivity.components.valkey.status == "pass"
   and .environment_connectivity.components.embedding.status == "pass"
   and .environment_connectivity.components.reranker.status == "pass"
 ' <<<"$doctor_json" >/dev/null ||

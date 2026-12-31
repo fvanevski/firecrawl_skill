@@ -529,7 +529,6 @@ class Lab:
             "QDRANT_URL": os.environ["QDRANT_URL"],
             "QDRANT_API_KEY": os.environ.get("QDRANT_API_KEY", ""),
             "QDRANT_ALIAS": f"{name}_active",
-            "VALKEY_URL": os.environ["VALKEY_URL"],
             "EMBEDDING_URL": f"{url}/v1/embeddings",
             "EMBEDDING_MODEL": name,
             "EMBEDDING_REVISION": "test",
@@ -1259,13 +1258,10 @@ def test_a_run_killed_between_unusable_plans_can_be_continued(lab: Any) -> None:
     _assert_completed(run.run("continue", run_id), world, ANSWER)
 
 
-@pytest.mark.parametrize(
-    "setting", ["QDRANT_URL", "EMBEDDING_URL", "VALKEY_URL"], ids=str.lower
-)
+@pytest.mark.parametrize("setting", ["QDRANT_URL", "EMBEDDING_URL"], ids=str.lower)
 def test_an_answer_does_not_need_the_index_services(lab: Any, setting: str) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)]))
-    down = "redis://127.0.0.1:1/0" if setting == "VALKEY_URL" else CLOSED
-    result = run.run("run", QUESTION, **{setting: down})
+    result = run.run("run", QUESTION, **{setting: CLOSED})
     _assert_completed(result, run.world, ANSWER)
 
 

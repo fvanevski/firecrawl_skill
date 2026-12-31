@@ -78,3 +78,121 @@ def test_replaced_or_rejected_passages_are_left_out(reason: str) -> None:
     store = _Store([dropped], rejected)
 
     assert with_retained_assets(store, uuid4(), [fetched]) == [fetched]
+
+
+def test_qdrant_filter_applies_retrieved_since_bound() -> None:
+    from firecrawl_skill.research_store.retrieval.service import _qdrant_filter
+
+    cfg = SimpleNamespace(
+        parser_version="canonical-v1",
+        normalization_version="normalization-v1",
+        chunker_version="hierarchical-v1",
+    )
+    filt = _qdrant_filter({"retrieved_since": "2026-12-01T00:00:00+00:00"}, cfg)
+    assert {
+        "key": "retrieved_at",
+        "range": {"gte": "2026-12-01T00:00:00+00:00"},
+    } in filt["must"]
+
+    both = _qdrant_filter(
+        {
+            "date_from": "2026-11-01T00:00:00+00:00",
+            "retrieved_since": "2026-12-15T00:00:00+00:00",
+        },
+        cfg,
+    )
+    assert {
+        "key": "retrieved_at",
+        "range": {"gte": "2026-12-15T00:00:00+00:00"},
+    } in both["must"]
+
+
+def test_hybrid_search_recalls_semantic_hit_drops_ghosts_and_degrades_cleanly() -> None:
+    from firecrawl_skill.research_domain.models import MechanicalStatus
+    from firecrawl_skill.research_store.retrieval.service import RetrievalService
+
+    real_chunk = uuid4()
+    ghost_chunk = uuid4()
+    snap_id = uuid4()
+
+    class _Docs:
+        def search_lexical(self, *_args: Any) -> list[dict[str, Any]]:
+            return []
+
+        def fetch_passages(self, ids: list[UUID], *_args: Any) -> list[dict[str, Any]]:
+            if real_chunk not in ids:
+                return []
+            return [
+                {
+                    "chunk_id": real_chunk,
+                    "snapshot_id": snap_id,
+                    "source_url": "https://redis.io/docs/eviction",
+                    "text": "maxmemory-policy defaults to noeviction.",
+                }
+            ]
+
+    class _Uow:
+        documents = _Docs()
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    class _Index:
+        def list_aliases(self) -> dict[str, str]:
+            return {"active": "phys_col"}
+
+        def search(self, *_args: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "id": str(real_chunk),
+                    "score": 0.91,
+                    "payload": {
+                        "chunk_id": str(real_chunk),
+                        "snapshot_id": str(snap_id),
+                        "url": "https://redis.io/docs/eviction",
+                    },
+                },
+                {
+                    "id": str(ghost_chunk),
+                    "score": 0.99,
+                    "payload": {"chunk_id": str(ghost_chunk)},
+                },
+            ]
+
+    cfg = SimpleNamespace(
+        qdrant_alias="active",
+        physical_collection="phys_col",
+        parser_version="canonical-v1",
+        normalization_version="normalization-v1",
+        chunker_version="hierarchical-v1",
+        reranker_candidate_limit=20,
+        embedding_fingerprint="a" * 64,
+    )
+    service = RetrievalService(
+        cfg, lambda: _Uow(), index=_Index(), embedder=lambda _q: [0.1, 0.2]
+    )
+    execution, results = service.search_assets(
+        "memory eviction when full",
+        filters={"retrieved_since": "2026-12-01T00:00:00+00:00"},
+        requested_mode="hybrid",
+    )
+    assert execution.executed_mode == "hybrid"
+    assert execution.mechanical_status is MechanicalStatus.SUCCEEDED
+    assert [item["candidate_id"] for item in results] == [str(real_chunk)]
+
+    class _BrokenIndex:
+        def list_aliases(self) -> dict[str, str]:
+            raise RuntimeError("qdrant down")
+
+    degraded_service = RetrievalService(
+        cfg, lambda: _Uow(), index=_BrokenIndex(), embedder=lambda _q: [0.1, 0.2]
+    )
+    degraded_exec, degraded_results = degraded_service.search_assets(
+        "memory eviction when full", requested_mode="hybrid"
+    )
+    assert degraded_exec.executed_mode == "lexical"
+    assert degraded_exec.mechanical_status is MechanicalStatus.DEGRADED
+    assert degraded_results == []
