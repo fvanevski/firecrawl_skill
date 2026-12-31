@@ -1111,7 +1111,9 @@ def _assert_told_to_wait(result: dict[str, Any]) -> None:
 def test_a_second_continue_leaves_the_run_to_the_first(lab: Any, event: str) -> None:
     world = _two_questions()
     run = lab(world)
-    world.stop_at(event)
+    # Wait for all concurrent scrapes of the first process before snapshotting
+    # events, so in-flight sibling scrape threads cannot race the assertion.
+    world.stop_at(event, len(world.pages) if event == "scrape" else 1)
     first = run.start("run", BOTH)
     assert world.wait_until_stopped()
     run_id = run.sql("SELECT external_run_id FROM research_runs")[0][0]

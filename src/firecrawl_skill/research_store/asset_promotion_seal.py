@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from .asset_promotion_models import (
@@ -15,6 +16,20 @@ from .candidate_policy_service import CandidatePolicyError
 
 
 class _AssetPromotionSealMixin:
+    if TYPE_CHECKING:  # provided by the composed AssetPromotionService
+        uow_factory: Any
+        candidate_policy_service: Any
+        candidate_budget: Any
+        _after_membership_lock: Any
+
+        @staticmethod
+        def _require_text(value: str, field: str) -> None: ...
+        def _lock_run(self, *args: Any, **kwargs: Any) -> str: ...
+        def _current_completion_members(self, *args: Any, **kwargs: Any) -> Any: ...
+        def _load_active_seal(
+            self, *args: Any, **kwargs: Any
+        ) -> AssetMembershipSeal | None: ...
+
     def seal_completion_membership(
         self,
         run_id: UUID,
