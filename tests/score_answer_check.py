@@ -157,6 +157,7 @@ def main() -> None:
 
     caught = disputes = noticed = replaced = false = right = 0
     weak = false_primary = settled_conflicts = 0
+    only_old = warned_old = warnings = 0
     official_cases = official_accepted = 0
     for case, (status, note, primary, conflict, statement) in zip(
         mixed, checked, strict=True
@@ -174,6 +175,7 @@ def main() -> None:
                 print(f"weak source counted as primary: {case['id']}")
         passed = status in ANSWERING_STATUSES
         disputed = status == "contradicted"
+        warnings += "only old evidence" in note or "do not establish when" in note
         wrong = ""
         if case["disputed"]:
             disputes += 1
@@ -181,10 +183,12 @@ def main() -> None:
             settled_conflicts += passed and conflict
             wrong = "" if disputed else "settled" if passed and conflict else "missed"
         elif case["outdated"]:
-            # An answer that only an old page states is a matter for later checks.
+            if not case["others"]:
+                only_old += 1
+                warned_old += not passed
             replaced += bool(case["others"])
             noticed += bool(case["others"]) and not passed
-            wrong = "kept" if case["others"] and passed else ""
+            wrong = "kept" if passed and statement == case["claim"] else ""
         elif case["disputed"] is False:
             right += 1
             false += not passed
@@ -202,6 +206,10 @@ def main() -> None:
     print(f"Weak sources counted as primary: {false_primary} of {weak}")
     print(f"disputed answers caught: {caught} of {disputes}")
     print(f"answers refused that a newer page replaces: {noticed} of {replaced}")
+    print(
+        f"stale answers warned or refused without another page: {warned_old} of {only_old}"
+    )
+    print(f"explicit age warnings across all labelled cases: {warnings}")
     print(f"right answers refused: {false} of {right}")
     print(f"{time.monotonic() - begun:.0f} s")
 

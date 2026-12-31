@@ -1127,9 +1127,9 @@ class EvidencePreparationService:
             bound_revision = binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=initial_revision,
-                prompt_version="claim-binding-v4"
+                prompt_version="claim-binding-v4-content-date"
                 if check_sources
-                else "claim-binding-v3",
+                else "claim-binding-v3-content-date",
                 primary_sources=primary_sources if check_sources else None,
                 model_name=self.config.generative_model,
                 provider="local",

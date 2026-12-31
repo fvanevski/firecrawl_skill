@@ -868,6 +868,7 @@ def test_provider_date_retrieval_and_first_seen_remain_non_authoritative() -> No
         ("```\nLast updated: 2026-01-01\n```", None, None),
         ("Released 2026-01-01\n\nReleased 2026-02-01", None, None),
         ("Published: 2026-01-05\n\nReleased 2026-02-01", "2026-01-05", None),
+        ("# Manual\n\nLast updated: 2026-12-08 (documentation build)", None, None),
     ],
 )
 def test_a_labelled_date_on_a_page_is_read(
@@ -883,12 +884,33 @@ def test_a_labelled_date_on_a_page_is_read(
 
 
 @pytest.mark.parametrize(
+    "text,mime_type",
+    [
+        ("<p>Documentation build published on 2026-12-08</p>", "text/html"),
+        ("Published: 2026-12-08 (documentation build)", "text/markdown"),
+    ],
+)
+def test_a_build_announcement_does_not_date_the_content(
+    text: str, mime_type: str
+) -> None:
+    signals = extract_document_temporal_signals(text.encode(), mime_type=mime_type)
+    assert signals["published_at"] is None
+    assert signals["build_dates"] == ["2026-12-08"]
+
+
+@pytest.mark.parametrize(
     ("html", "header", "updated"),
     [
+        ("<p>Documentation build last updated: 2026-12-08</p>", None, "2026-11-20"),
         (
             '<meta property="article:modified_time" content="2026-12-07">',
             None,
             "2026-12-07",
+        ),
+        (
+            "<p>Documentation build last updated: 2026-12-08</p>",
+            "Tue, 08 Dec 2026 10:00:00 GMT",
+            "2026-11-20",
         ),
         ("<p>No date</p>", "Mon, 07 Dec 2026 10:00:00 GMT", "2026-12-07"),
         ("<p>No date</p>", None, "2026-11-20"),

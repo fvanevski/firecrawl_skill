@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -80,6 +81,56 @@ def parse_bound(value: str, *, end_of_day: bool = False) -> datetime:
     if end_of_day and _DATE_ONLY.fullmatch(raw):
         return parsed + timedelta(days=1)
     return parsed
+
+
+def answer_date_range(value: str) -> tuple[date, date] | None:
+    """Return the inclusive range implied by an answer's date precision."""
+    value = value.strip()
+    if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){0,2}", value):
+        return None
+    parts = [int(part) for part in value.split("-")]
+    year, month, day = (parts + [1, 1])[:3]
+    try:
+        first = date(year, month, day)
+    except ValueError:
+        return None
+    if len(parts) == 1:
+        return first, date(year, 12, 31)
+    if len(parts) == 2:
+        return first, date(year, month, monthrange(year, month)[1])
+    return first, first
+
+
+def answer_recency_cutoff(today: date) -> date:
+    """Use the same two-year lookback for a dated current claim and comparison."""
+    year = max(1, today.year - 2)
+    return date(year, today.month, min(today.day, monthrange(year, today.month)[1]))
+
+
+def current_answer_gap(
+    sources: Mapping[str, str],
+    publications: Mapping[str, str | None],
+    primary_sources: set[str] | None,
+    *,
+    today: date,
+) -> str:
+    """Explain when a changing answer has neither recent nor undated primary evidence."""
+    cutoff = answer_recency_cutoff(today)
+    ranges = {
+        pid: answer_date_range(value) or answer_date_range(publications.get(pid) or "")
+        for pid, value in sources.items()
+    }
+    if not ranges or any(
+        days[0] <= today and days[1] >= cutoff
+        if days
+        else primary_sources is None or pid in primary_sources
+        for pid, days in ranges.items()
+    ):
+        return ""
+    if all(days and days[1] < cutoff for days in ranges.values()):
+        most_recent = max(days[1] for days in ranges.values() if days)
+        return f"only old evidence was found for the current answer (through {most_recent.year})"
+    return "the available sources do not establish when this answer was current"
 
 
 def resolved_temporal_basis(spec: Mapping[str, Any]) -> str:

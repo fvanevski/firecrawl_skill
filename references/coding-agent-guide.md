@@ -177,6 +177,10 @@ When the spec requires a primary or controlling source, the same check names the
 
 An official answer can settle a disagreement with a secondary page. Both citations remain visible, along with what the secondary page said. If the draft relied on the secondary page, the check tries the official passage's answer once and checks it against that passage before switching. A failed recheck leaves the disagreement open. Conflicting official evidence and newer competing values still follow the disagreement and date rules above. Questions that name their pages keep their existing scope.
 
+For a question about a changing fact today, the check dates what the passage actually says. A more recent page can repeat an older number. The page's publication date can help assess the age of a supporting citation, but the comparison uses the date tied to the value in the text. If all supporting evidence is more than two years old, the answer remains visible with an open question that explains the age. An undated official source can still answer. A changing answer backed only by undated secondary sources stays open when a primary source is required. These rules use the existing passage comparison and follow-up search. They leave lasting facts and questions about a named point in time alone.
+
+Explicit documentation build stamps are stored as build dates. An update signal that repeats a known build date cannot qualify as a content update. A transport timestamp with no identifiable build marker has the usual transport provenance. Previously stored provider responses are immutable.
+
 The packet therefore holds the cited passages and as many of the best others as its token limit allows. The hand-off shows only the passages that a claim is bound to.
 
 A disputed answer gets no follow-up search. Its coverage item becomes `contradicted`, and a run whose only open questions are disputed ends as partial. In four live runs, more rounds never settled a dispute; twice they hid it. An answer disputed among pages kept from earlier runs still gets the planned web search first, because those pages may be out of date.

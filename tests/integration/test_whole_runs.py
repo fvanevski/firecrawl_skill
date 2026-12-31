@@ -95,6 +95,8 @@ class World:
         self.last_disagrees = False
         self.disputing = ""
         self.outdated = False
+        self.changing_questions: set[str] = set()
+        self.answer_dates: dict[str, str] = {}
         self.invented = ""
         self.no_answers: set[str] = set()
         self.corrected: Any = lambda answer: answer
@@ -405,7 +407,7 @@ class World:
                             claim["required_passage_ids"][skipped:]
                         )
                     },
-                    "changes": False,
+                    "changes": claim["question"] in self.changing_questions,
                     "statements": {
                         passage["passage_id"]: {
                             **(
@@ -417,7 +419,7 @@ class World:
                                 else {}
                             ),
                             "says": self.disputing or claim["statement"][:100],
-                            "as_of": "",
+                            "as_of": self.answer_dates.get(passage["address"], ""),
                             "compared": "different"
                             if self.disputing
                             and self.disputing in passage["text"]
@@ -2063,6 +2065,28 @@ def test_an_answer_that_another_page_disputes_is_shown_with_both_pages(
         host[item["passage_refs"][0]]: item["relationship"]
         for item in ready["bindings"]
     } == {"docs1.example.org": "supports", "notes1.example.org": "contradicts"}
+
+
+@pytest.mark.parametrize("changes", [True, False])
+def test_an_old_source_only_leaves_current_questions_open(
+    lab: Any, changes: bool
+) -> None:
+    question = "How many confirmed moons does Zed have?" if changes else QUESTION
+    answer = "Zed has 18 confirmed moons." if changes else ANSWER
+    address = "https://official.example.org/facts"
+    world = World({question: answer}, [{address: answer}])
+    world.answer_dates[address] = "1998"
+    if changes:
+        world.changing_questions.add(question)
+    result = lab(world).run("run", question)
+    if changes:
+        assert result["lifecycle_state"] == "partial"
+        assert _statements(result) == [answer]
+        assert "only old evidence" in _open_questions(result)[question]
+    else:
+        _assert_completed(result, world, answer)
+        assert world.events["search"] == 1
+        assert "only old evidence" not in json.dumps(result["handoff"])
 
 
 def test_an_official_answer_keeps_the_conflicting_page_in_the_handoff(lab: Any) -> None:

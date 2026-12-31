@@ -62,9 +62,18 @@ class TemporalCorpusService:
     @staticmethod
     def _resolve_authority(
         observations: list[tuple[str, Any, str, str | None]],
+        *,
+        exclude_dates: set[str] | None = None,
     ) -> tuple[datetime | None, str, str]:
         """Resolve explicit observations without precedence-based guessing."""
 
+        if exclude_dates:
+            observations = [
+                item
+                for item in observations
+                if (stamp := parse_provider_datetime(item[1])) is None
+                or stamp.date().isoformat() not in exclude_dates
+            ]
         others = [item for item in observations if item[0] != "page_label"]
         if any(v or status in _BLOCKING_SIGNAL_STATUSES for _, v, status, _ in others):
             observations = others
@@ -122,12 +131,6 @@ class TemporalCorpusService:
             if isinstance(firecrawl, dict)
             else None,
         }
-        document = extract_document_temporal_signals(
-            request.content,
-            mime_type=request.mime_type,
-            transport_metadata=transport,
-            source_context=source_context,
-        )
         metadata = dict(request.metadata)
         raw_sidecar = metadata.pop("_temporal_provenance_sidecar", None)
         sidecar_document: dict[str, Any] = {}
@@ -153,6 +156,17 @@ class TemporalCorpusService:
                     "sha256": hashlib.sha256(sidecar_bytes).hexdigest(),
                     "byte_length": len(sidecar_bytes),
                 }
+
+        document = extract_document_temporal_signals(
+            request.content,
+            mime_type=request.mime_type,
+            transport_metadata=transport,
+            source_context=source_context,
+            known_build_dates=sidecar_document.get("build_dates", ()),
+        )
+        build_dates = set(document.get("build_dates", ())) | set(
+            sidecar_document.get("build_dates", ())
+        )
 
         candidate_publication = candidate.published_at
         candidate_publication_status = str(
@@ -195,7 +209,8 @@ class TemporalCorpusService:
                             sidecar_document.get("publication_signals") or []
                         ),
                     ),
-                ]
+                ],
+                exclude_dates=build_dates,
             )
         )
 
@@ -211,35 +226,35 @@ class TemporalCorpusService:
         candidate_update_precision = canonical_temporal_signal_precision(
             signals.get("update_signals") or []
         )
-        document_update = document.get("updated_at")
+        update_observations = [
+            ("request", request.last_modified, "explicit_request", None),
+            (
+                "candidate",
+                candidate_update_raw,
+                candidate_update_status,
+                candidate_update_precision,
+            ),
+            (
+                "page_label"
+                if only_page_labels(document.get("update_signals") or [])
+                else "document",
+                document.get("updated_at"),
+                str(document.get("update_status") or "unknown"),
+                canonical_temporal_signal_precision(
+                    document.get("update_signals") or []
+                ),
+            ),
+            (
+                "document",
+                sidecar_document.get("updated_at"),
+                str(sidecar_document.get("update_status") or "unknown"),
+                canonical_temporal_signal_precision(
+                    sidecar_document.get("update_signals") or []
+                ),
+            ),
+        ]
         update, update_status, update_authority = self._resolve_authority(
-            [
-                ("request", request.last_modified, "explicit_request", None),
-                (
-                    "candidate",
-                    candidate_update_raw,
-                    candidate_update_status,
-                    candidate_update_precision,
-                ),
-                (
-                    "page_label"
-                    if only_page_labels(document.get("update_signals") or [])
-                    else "document",
-                    document_update,
-                    str(document.get("update_status") or "unknown"),
-                    canonical_temporal_signal_precision(
-                        document.get("update_signals") or []
-                    ),
-                ),
-                (
-                    "document",
-                    sidecar_document.get("updated_at"),
-                    str(sidecar_document.get("update_status") or "unknown"),
-                    canonical_temporal_signal_precision(
-                        sidecar_document.get("update_signals") or []
-                    ),
-                ),
-            ]
+            update_observations, exclude_dates=build_dates
         )
 
         metadata["temporal_provenance"] = {
@@ -275,6 +290,7 @@ class TemporalCorpusService:
             ],
             "publication_authority": publication_authority,
             "update_authority": update_authority,
+            "build_dates": sorted(build_dates),
             "retrieval_is_publication": False,
             "retrieval_is_update": False,
         }

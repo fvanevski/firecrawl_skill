@@ -5,6 +5,7 @@ import logging
 import re
 from collections.abc import Collection, Mapping
 from copy import deepcopy
+from datetime import date
 from difflib import SequenceMatcher
 from functools import partial
 from pathlib import Path
@@ -24,11 +25,15 @@ from ..semantic_service import (
     allow_only_ids,
     validate_structured_payload,
 )
+from ..temporal_policy import (
+    answer_date_range,
+    answer_recency_cutoff,
+    current_answer_gap,
+)
 
 logger = logging.getLogger(__name__)
 
 BINDING_SCHEMA_VERSION = 3
-_RECENT_YEARS = 2
 _PRESENT = (
     "A page that shows a state as present makes it certain for today, unless a "
     "passage says that it has ended or was due to end by today. "
@@ -43,8 +48,10 @@ _COMPARE = (
     "Then fill in statements for every passage, whether or not the claim cites it. "
     "says: the words or value with which the passage answers the question itself, in a "
     "few words, empty if it does not. as_of: the date for which it says so, as "
-    "YYYY-MM-DD, YYYY-MM or YYYY: the latest date by which its own words say it held, "
-    "or else its page date; empty if neither shows one. compared: how that stands to "
+    "YYYY-MM-DD, YYYY-MM or YYYY: the date the text actually ties to this value or "
+    "state. Leave it empty if the passage does not date the answer. Do not substitute "
+    "the page date, website build date, date of a related article, or date of another "
+    "event mentioned in the same passage. compared: how that stands to "
     "the claim. "
     "same: both can be right at once. The passage may round the value, use another "
     "unit or other words, explain it differently, say more or less, name the "
@@ -153,17 +160,12 @@ def _overstated(
     )
 
 
-def _first_and_last_day(as_of: str) -> tuple[str, str] | None:
-    """Return the days that a date like 2026, 2026-10 or 2026-10-09 can mean."""
-    known = as_of.strip()
-    if not re.fullmatch(r"\d{4}(-\d\d){0,2}", known):
-        return None
-    missing = len(known) - len("YYYY")
-    return known + "-01-01"[missing:], known + "-12-31"[missing:]
-
-
 def _disagreement(
-    evaluation: Mapping[str, Any], cited: Collection[str], today: str
+    evaluation: Mapping[str, Any],
+    cited: Collection[str],
+    today: str,
+    *,
+    show_undated: bool = False,
 ) -> tuple[bool, list[str]]:
     """Return the passages that give another answer, and whether they are newer.
 
@@ -174,11 +176,12 @@ def _disagreement(
     dates = [
         days
         for passage_id in cited
-        if (days := _first_and_last_day(statements[passage_id]["as_of"]))
+        if (days := answer_date_range(statements[passage_id]["as_of"]))
     ]
     # A cited page without a date may well be a live one, so only a recent page
     # can be taken as newer than it.
-    recently = f"{int(today[:4]) - _RECENT_YEARS}{today[4:]}"
+    now = date.fromisoformat(today)
+    recently = answer_recency_cutoff(now)
     first = max((days[0] for days in dates), default=recently)
     last = max((days[1] for days in dates), default=recently)
     newer, disputing = [], []
@@ -190,12 +193,12 @@ def _disagreement(
             if len(cited) > 1:
                 disputing.append(passage_id)
             continue
-        days = _first_and_last_day(statement["as_of"])
+        days = answer_date_range(statement["as_of"])
         if not evaluation["changes"]:
             disputing.append(passage_id)
-        elif days and days[0] > last:
+        elif days and last < days[0] <= now:
             newer.append(passage_id)
-        elif days[0] >= first if days else not dates:
+        elif first <= days[0] <= now if days else (show_undated or not dates):
             disputing.append(passage_id)
         # Otherwise it may be an older state of something that has changed since.
     return bool(newer), newer or disputing
@@ -318,7 +321,6 @@ class ClaimBindingService:
             packet_dict=packet_dict,
             questions=questions,
             today=today,
-            page_dates=page_dates or {},
             compare_with_others=compare_with_others,
             check_sources=primary_sources is not None,
             provider=provider,
@@ -402,7 +404,9 @@ class ClaimBindingService:
                     sources = proposal_sources[cid]
                     # If the proposed answer fails, or the other side disappears
                     # when checked again, keep the original disagreement.
-                    newer, conflicts = _disagreement(review, sources, today)
+                    newer, conflicts = _disagreement(
+                        review, sources, today, show_undated=True
+                    )
                     if (
                         conflicts
                         and not newer
@@ -420,6 +424,8 @@ class ClaimBindingService:
             today=today,
             notes=notes,
             preferred=primary_sources if compare_with_others else None,
+            check_current=compare_with_others,
+            page_dates=page_dates,
             schema_version=version,
             model_name=model_name,
             prompt_version=prompt_version,
@@ -550,7 +556,6 @@ class ClaimBindingService:
         questions: Mapping[str, str],
         today: str,
         required: Mapping[str, list[str]],
-        page_dates: Mapping[str, str | None],
         compare_with_others: bool,
         check_sources: bool,
         provider: str,
@@ -620,7 +625,6 @@ class ClaimBindingService:
                 {
                     "passage_id": passage["passage_id"],
                     "address": passage["source_url"],
-                    "page_date": page_dates.get(passage["passage_id"]) or "unknown",
                     "text": passage["text"],
                 }
                 for passage in prompt_passages
@@ -750,6 +754,8 @@ class ClaimBindingService:
         notes: Mapping[str, str],
         preferred: Mapping[str, set[str]] | None = None,
         schema_version: int = BINDING_SCHEMA_VERSION,
+        check_current: bool = False,
+        page_dates: Mapping[str, str | None] | None = None,
         model_name: str,
         prompt_version: str,
         packet_revision: int,
@@ -779,9 +785,15 @@ class ClaimBindingService:
                 # Its passages may well support it, but not as an answer to this.
                 semantic_status = SemanticStatus.UNSUPPORTED.value
                 said = said or ["the passages do not state the answer"]
-            newer, others = _disagreement(evaluation, cited[claim_id_value], today)
+            primary = (preferred or {}).get(claim_id_value, set())
+            sources = cited[claim_id_value]
+            newer, others = _disagreement(
+                evaluation,
+                sources,
+                today,
+                show_undated=bool(primary) and set(sources) <= primary,
+            )
             if answers and others:
-                primary = (preferred or {}).get(claim_id_value, set())
                 settled = (
                     not newer
                     and _supported_by_primary(
@@ -826,6 +838,26 @@ class ClaimBindingService:
                     }
                     for passage_id in found
                 ]
+            if (
+                check_current
+                and evaluation["changes"]
+                and semantic_status in ANSWERING_STATUSES
+            ):
+                supporting = {
+                    pid: evaluation["statements"][pid]["as_of"]
+                    for binding in evaluation["bindings"]
+                    if binding["relationship"] in {"supports", "qualifies"}
+                    for pid in binding["passage_ids"]
+                }
+                gap = current_answer_gap(
+                    supporting,
+                    page_dates or {},
+                    primary if preferred is not None else None,
+                    today=date.fromisoformat(today),
+                )
+                if gap:
+                    semantic_status = SemanticStatus.UNSUPPORTED.value
+                    said.insert(0, gap)
             updated_claims_map[claim_id_value] = semantic_status
             uncertainties[claim_id_value] = said + [
                 text

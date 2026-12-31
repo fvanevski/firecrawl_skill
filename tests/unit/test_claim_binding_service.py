@@ -306,11 +306,10 @@ def test_an_answer_is_compared_with_what_other_pages_say(
         {claim: [one]},
         page_dates={two: "2026-01-02"},
     )
-    shown = {
-        item["passage_id"]: item["page_date"]
-        for item in json.loads(asked["user_prompt"])["passages"]
-    }
-    assert shown == {one: "unknown", two: "2026-01-02"}
+    # A publication date must not be treated as the date of a conflicting fact.
+    shown = json.loads(asked["user_prompt"])["passages"]
+    assert {item["passage_id"] for item in shown} == {one, two}
+    assert all("page_date" not in item for item in shown)
     (packet,) = service.evidence.persisted
     assert packet.claims[0].semantic_status == status
     found = {
@@ -323,6 +322,24 @@ def test_an_answer_is_compared_with_what_other_pages_say(
     else:
         assert found == {one: "supports", two: "contradicts"}
         assert "something else" in packet.claims[0].uncertainty
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"), [(True, "unsupported"), (False, "supported")]
+)
+def test_old_evidence_is_only_a_gap_for_changing_facts(
+    service, check, ids, changes, status
+):
+    claim, source, other = ids
+    evaluation = _evaluation(
+        {source: _judged()},
+        changes=changes,
+        statements={source: _says("same", "2014-04", "62"), other: _says()},
+    )
+    check({"evaluations": {claim: evaluation}}, {claim: [source]})
+    packet = service.evidence.persisted[0]
+    assert packet.claims[0].semantic_status == status
+    assert ("only old evidence" in packet.claims[0].uncertainty) is changes
 
 
 @pytest.mark.parametrize(

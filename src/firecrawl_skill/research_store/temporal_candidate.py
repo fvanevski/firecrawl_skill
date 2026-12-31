@@ -41,6 +41,12 @@ _VISIBLE_UPDATE = re.compile(
     r"\s+\d{1,2},\s+\d{4}(?:\s+(?:at\s+)?\d{1,2}:\d{2}\s*(?:AM|PM))?))",
     re.IGNORECASE,
 )
+# Generated output can say "last updated" even though only the site was rebuilt.
+_BUILD_LABEL = r"(?:documentation|docs?|website|site|page)\s+build"
+_BUILD_PREFIX = re.compile(_BUILD_LABEL + r"[\s:–-]*$", re.IGNORECASE)
+_BUILD_SUFFIX = re.compile(r"^\s*[(–-]\s*" + _BUILD_LABEL + r"\b", re.IGNORECASE)
+
+
 _VISIBLE_PUBLICATION = re.compile(
     r"\bpublished\s*(?:on\s+|:\s*|-\s*)?"
     r"(?P<value>(?:\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?"
@@ -451,6 +457,23 @@ def _page_date(value: str) -> str | None:
     return None
 
 
+def _build_marker(text: str, start: int, end: int) -> bool:
+    return bool(
+        _BUILD_PREFIX.search(text[max(0, start - 64) : start])
+        or _BUILD_SUFFIX.search(text[end : end + 64])
+    )
+
+
+def _build_dates(text: str) -> set[str]:
+    return {
+        stamp.date().isoformat()
+        for pattern in (_VISIBLE_UPDATE, _VISIBLE_PUBLICATION)
+        for match in pattern.finditer(text)
+        if _build_marker(text, match.start(), match.end())
+        and (stamp := parse_provider_datetime(match["value"])) is not None
+    }
+
+
 def _collect_page_dates(
     lines: Sequence[tuple[int, str]],
     publications: list[dict[str, Any]],
@@ -462,7 +485,11 @@ def _collect_page_dates(
         if _PAGE_DATE_LABEL.match(text) and index + 1 < len(lines):
             text = f"{text} {lines[index + 1][1]}"
         match = _PAGE_DATE_LINE.match(text)
-        if match and (value := _page_date(match["value"])):
+        if (
+            match
+            and not _build_marker(text, match.start("label"), match.end("value"))
+            and (value := _page_date(match["value"]))
+        ):
             label = match["label"].lower()
             kind = (
                 "update" if label.endswith(("updated", "modified")) else "publication"
@@ -490,15 +517,18 @@ def _collect_markdown_signals(
     text: str,
     *,
     source_context: Mapping[str, Any] | None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str]]:
     publications: list[dict[str, Any]] = []
     updates: list[dict[str, Any]] = []
+    build_dates: set[str] = set()
     github_context = _github_issue_or_pr_context(source_context)
     signal_lines = _markdown_signal_lines(text)
     if github_context is None:
         for index, (_line_index, line) in enumerate(signal_lines):
             update_match = _MARKDOWN_UPDATE_LINE.fullmatch(line)
-            if update_match is not None:
+            line_builds = _build_dates(line)
+            build_dates.update(line_builds)
+            if update_match is not None and not line_builds:
                 _signal_with_context(
                     updates,
                     signal_class="update",
@@ -507,7 +537,11 @@ def _collect_markdown_signals(
                     value=update_match.group("value"),
                 )
             publication_match = _MARKDOWN_PUBLICATION_LINE.fullmatch(line)
-            if publication_match is not None and index < _PAGE_HEAD_LINES:
+            if (
+                publication_match is not None
+                and index < _PAGE_HEAD_LINES
+                and not line_builds
+            ):
                 _signal_with_context(
                     publications,
                     signal_class="publication",
@@ -526,7 +560,7 @@ def _collect_markdown_signals(
             value=opened_value,
             context=github_context,
         )
-    return publications, updates
+    return publications, updates, build_dates
 
 
 def _mapping_signals(
@@ -778,11 +812,13 @@ def extract_document_temporal_signals(
     mime_type: str,
     transport_metadata: Mapping[str, Any] | None = None,
     source_context: Mapping[str, Any] | None = None,
+    known_build_dates: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Extract bounded explicit document publication/update provenance."""
 
     publications: list[dict[str, Any]] = []
     updates: list[dict[str, Any]] = []
+    build_dates: set[str] = set()
     structured_segments: list[dict[str, Any]] = []
     text = content.decode("utf-8", errors="replace")
     base_type = mime_type.split(";", 1)[0].strip().lower()
@@ -805,8 +841,16 @@ def extract_document_temporal_signals(
                     if segment is not None:
                         structured_segments.append(segment)
         visible = " ".join(parser.text_parts)
+        build_dates = _build_dates(visible)
         if not updates:
-            match = _VISIBLE_UPDATE.search(visible)
+            match = next(
+                (
+                    m
+                    for m in _VISIBLE_UPDATE.finditer(visible)
+                    if not _build_marker(visible, m.start(), m.end())
+                ),
+                None,
+            )
             if match is not None:
                 _signal(
                     updates,
@@ -816,7 +860,14 @@ def extract_document_temporal_signals(
                     value=match.group("value"),
                 )
         if not publications:
-            match = _VISIBLE_PUBLICATION.search(visible)
+            match = next(
+                (
+                    m
+                    for m in _VISIBLE_PUBLICATION.finditer(visible)
+                    if not _build_marker(visible, m.start(), m.end())
+                ),
+                None,
+            )
             if match is not None:
                 _signal(
                     publications,
@@ -826,9 +877,11 @@ def extract_document_temporal_signals(
                     value=match.group("value"),
                 )
     elif base_type == "text/markdown":
-        markdown_publications, markdown_updates = _collect_markdown_signals(
-            text,
-            source_context=source_context,
+        markdown_publications, markdown_updates, build_dates = (
+            _collect_markdown_signals(
+                text,
+                source_context=source_context,
+            )
         )
         publications.extend(markdown_publications)
         updates.extend(markdown_updates)
@@ -843,6 +896,8 @@ def extract_document_temporal_signals(
                 if segment is not None:
                     structured_segments.append(segment)
 
+    build_dates.update(known_build_dates)
+
     metadata = transport_metadata or {}
     headers = metadata.get("headers")
     if isinstance(headers, Mapping):
@@ -856,6 +911,16 @@ def extract_document_temporal_signals(
                     value=value,
                 )
 
+    publications = [
+        item
+        for item in publications
+        if str(item.get("parsed") or "")[:10] not in build_dates
+    ]
+    updates = [
+        item
+        for item in updates
+        if str(item.get("parsed") or "")[:10] not in build_dates
+    ]
     if not only_page_labels(updates):
         updates = [item for item in updates if item["source"] != _PAGE_LABEL]
     publication, publication_status = _canonical_signal(publications)
@@ -866,6 +931,7 @@ def extract_document_temporal_signals(
         "update_status": update_status,
         "published_at": publication.isoformat() if publication is not None else None,
         "updated_at": update.isoformat() if update is not None else None,
+        "build_dates": sorted(build_dates),
         "publication_signals": publications,
         "update_signals": updates,
         "structured_temporal_segments": structured_segments,
