@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass
@@ -124,11 +125,40 @@ def _candidate_url(item: CandidateOccurrenceRecord) -> str:
     return str(item.canonical_url or item.original_url or "").strip()
 
 
+_DICTIONARY_DOMAINS = frozenset(
+    {
+        "merriam-webster.com",
+        "dictionary.cambridge.org",
+        "thefreedictionary.com",
+        "dictionary.com",
+        "vocabulary.com",
+        "collinsdictionary.com",
+    }
+)
+_LEXICAL_OBJECTIVE_RE = re.compile(
+    r"\b(?:define|definition|dictionary|etymology|meaning of|pronounce|"
+    r"pronunciation|spelling|synonym|antonym|thesaurus|word)\b",
+    re.IGNORECASE,
+)
+
+
 def _domain(url: str) -> str:
     try:
         return (urlsplit(url).hostname or "").casefold()
     except ValueError:
         return ""
+
+
+def _is_dictionary_noise(url: str, spec: ResearchSpec) -> bool:
+    """Exclude generic English dictionary hits unless the query is lexical or exact."""
+    host = _domain(url).removeprefix("www.")
+    if host not in _DICTIONARY_DOMAINS:
+        return False
+    for req in spec.exact_source_requirements:
+        if _domain(req.canonical_url).removeprefix("www.") == host:
+            return False
+    texts = [spec.objective, *(question.text for question in spec.questions)]
+    return not any(_LEXICAL_OBJECTIVE_RE.search(text) for text in texts if text)
 
 
 def _provider_rank(item: CandidateOccurrenceRecord) -> int:
@@ -278,30 +308,48 @@ def semantic_candidate_labels(
 
     canonical_map = _canonicalize_candidates(candidates)
     canonical_candidates = [canonical_map[key] for key in sorted(canonical_map)]
-    cards = candidate_cards(canonical_candidates)
+    noise_labels = [
+        {
+            "candidate_id": _candidate_id(item),
+            "relevance": "unrelated",
+            "source_suitability": "unsuitable",
+            "target_question_ids": [],
+            "evidence_role": "context",
+            "rationale": "dictionary noise excluded before semantic labeling",
+        }
+        for item in canonical_candidates
+        if _is_dictionary_noise(_candidate_url(item), spec)
+    ]
+    noise_ids = {label["candidate_id"] for label in noise_labels}
+    to_label = [
+        item for item in canonical_candidates if _candidate_id(item) not in noise_ids
+    ]
+    cards = candidate_cards(to_label)
     if not cards:
-        return [], {
+        return noise_labels, {
             "status": "not_needed",
             "schema_version": CANDIDATE_LABEL_SCHEMA_VERSION,
         }
 
     fixture = {
         "schema_version": CANDIDATE_LABEL_SCHEMA_VERSION,
-        "labels": fallback_candidate_labels(canonical_candidates),
+        "labels": fallback_candidate_labels(to_label),
     }
 
     schema = deepcopy(CANDIDATE_LABEL_SCHEMA)
     labels = schema["properties"]["labels"]
     labels["minItems"] = labels["maxItems"] = len(cards)
     label_fields = labels["items"]["properties"]
-    allow_only_ids(label_fields["candidate_id"], sorted(canonical_map))
+    allow_only_ids(
+        label_fields["candidate_id"], [_candidate_id(item) for item in to_label]
+    )
     allow_only_ids(
         label_fields["target_question_ids"],
         (item.question_id for item in spec.questions),
     )
 
     def post_validate(payload: Mapping[str, Any]) -> None:
-        validate_candidate_label_payload(payload, canonical_candidates, spec)
+        validate_candidate_label_payload(payload, to_label, spec)
 
     result = call_authorized_structured(
         semantic_service=semantic_service,
@@ -342,12 +390,15 @@ def semantic_candidate_labels(
         "error": result.error or "",
     }
     if not result.value or result.error:
-        return fallback_candidate_labels(canonical_candidates), {
+        return [*fallback_candidate_labels(to_label), *noise_labels], {
             "status": "degraded",
             **provenance,
         }
     post_validate(result.value)
-    return list(result.value["labels"]), {"status": "succeeded", **provenance}
+    return [*result.value["labels"], *noise_labels], {
+        "status": "succeeded",
+        **provenance,
+    }
 
 
 def _score(

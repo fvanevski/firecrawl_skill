@@ -452,14 +452,43 @@ class EvidencePreparationService:
         Passages that meet the run's temporal obligations come before those that
         do not, because only the former can support a claim.
         """
+        ranked, _ = self._rank_and_lead_chunks(
+            run_id=run_id,
+            ordered_assets=ordered_assets,
+            questions=questions,
+            spec=spec,
+            now=now,
+        )
+        return ranked
+
+    def _rank_and_lead_chunks(
+        self,
+        *,
+        run_id: UUID,
+        ordered_assets: list[ExtractedAssetRecord],
+        questions: list[str],
+        spec: dict[str, Any],
+        now: datetime,
+    ) -> tuple[list[tuple[UUID, UUID]], dict[UUID, UUID]]:
+        """Order every chunk best first and record each fresh page's opening chunk."""
         owner: dict[UUID, UUID] = {}
+        page_of: dict[UUID, UUID] = {}
         position: dict[UUID, int] = {}
+        retained_chunks: set[UUID] = set()
         for index, asset in enumerate(ordered_assets):
+            is_retained = (
+                hasattr(asset, "extraction_attempt_id")
+                and asset.extraction_attempt_id is None
+            )
+            snapshot_id = getattr(asset, "snapshot_id", asset.candidate_id)
             for chunk_id in asset.chunk_ids:
                 if owner.setdefault(chunk_id, asset.candidate_id) == asset.candidate_id:
                     position.setdefault(chunk_id, index)
+                    page_of.setdefault(chunk_id, snapshot_id)
+                    if is_retained:
+                        retained_chunks.add(chunk_id)
         if not owner:
-            return []
+            return [], {}
         # Asset chunk lists are not always in page order (a membership seal sorts
         # them by identifier), so order by the persisted ordinal instead.
         passages = sorted(
@@ -470,14 +499,28 @@ class EvidencePreparationService:
             ),
         )
         qualifying, context_only = partition_temporal_passages(passages, spec, now=now)
+        leads: dict[UUID, UUID] = {}
+        for passage in qualifying:
+            chunk_id = UUID(str(passage["chunk_id"]))
+            if chunk_id not in retained_chunks:
+                leads.setdefault(page_of[chunk_id], chunk_id)
         ranked: list[tuple[UUID, UUID]] = []
         for group in (qualifying, context_only):
-            for index in rank_passages(
-                questions, [str(passage.get("text", "")) for passage in group]
-            ):
-                chunk_id = UUID(str(group[index]["chunk_id"]))
-                ranked.append((chunk_id, owner[chunk_id]))
-        return ranked
+            # Rank passages fetched for this run ahead of retained corpus hits so
+            # unrelated cached pages cannot crowd out freshly scraped sources.
+            fresh_group = [
+                p for p in group if UUID(str(p["chunk_id"])) not in retained_chunks
+            ]
+            retained_group = [
+                p for p in group if UUID(str(p["chunk_id"])) in retained_chunks
+            ]
+            for subgroup in (fresh_group, retained_group):
+                for index in rank_passages(
+                    questions, [str(passage.get("text", "")) for passage in subgroup]
+                ):
+                    chunk_id = UUID(str(subgroup[index]["chunk_id"]))
+                    ranked.append((chunk_id, owner[chunk_id]))
+        return ranked, leads
 
     def _answering_passages(self, run_id: UUID) -> set[UUID]:
         """Return the passages that supported an answer in the round before.
@@ -508,13 +551,24 @@ class EvidencePreparationService:
         }
 
     def _passage_pool(
-        self, ranked: list[tuple[UUID, UUID]], answering: set[UUID], questions: int
+        self,
+        ranked: list[tuple[UUID, UUID]],
+        answering: set[UUID],
+        questions: int,
+        retained: set[UUID] | frozenset[UUID] = frozenset(),
+        leads: dict[UUID, UUID] | None = None,
     ) -> list[UUID]:
-        """Take what answered before, then the best passages of every page."""
+        """Take what answered before, then freshly acquired pages, then retained backfill."""
 
         kept = [chunk_id for chunk_id, _ in ranked if chunk_id in answering]
+        fresh = [item for item in ranked if item[0] not in retained]
+        saved = [item for item in ranked if item[0] in retained]
         pool = dict.fromkeys(
-            [*kept[: self.ANSWERING_FIRST], *share_between_pages(ranked, questions)]
+            [
+                *kept[: self.ANSWERING_FIRST],
+                *share_between_pages(fresh, questions, leads=leads),
+                *share_between_pages(saved, questions),
+            ]
         )
         return list(pool)[: self.MAX_POOL_PASSAGES]
 
@@ -577,7 +631,7 @@ class EvidencePreparationService:
         temporal_required = has_temporal_obligations(spec)
         temporal_reference = datetime.now(timezone.utc)
         questions = [str(item.get("text", "")) for item in semantic_items]
-        ranked_chunks = self._rank_run_chunks(
+        ranked_chunks, lead_chunks = self._rank_and_lead_chunks(
             run_id=run_id,
             ordered_assets=ordered_assets,
             questions=questions,
@@ -643,10 +697,18 @@ class EvidencePreparationService:
                 for asset in ordered_assets
                 for chunk_id in asset.chunk_ids
             }
+            retained_ids = {
+                chunk_id
+                for asset in ordered_assets
+                if asset.extraction_attempt_id is None
+                for chunk_id in asset.chunk_ids
+            }
             chunk_ids = self._passage_pool(
                 [(chunk_id, page[chunk_id]) for chunk_id, _ in ranked_chunks],
                 self._answering_passages(run_id),
                 len(questions),
+                retained=retained_ids,
+                leads=lead_chunks,
             )
             owner = dict(ranked_chunks)
             chunk_to_candidate = {chunk_id: owner[chunk_id] for chunk_id in chunk_ids}
