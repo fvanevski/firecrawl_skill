@@ -95,7 +95,7 @@ def test_coverage_item_type_registry_catches_prior_head_drift_and_upgrades():
 
         delta = COVERAGE_ITEM_TYPE.postgres_delta(prior_values, target_version=2)
         assert [item.persisted_value for item in delta] == ["exact_source_requirement"]
-        assert migrate(isolated_dsn) == 48
+        assert migrate(isolated_dsn) == 49
         assert _coverage_item_type_values(isolated_dsn) == (
             COVERAGE_ITEM_TYPE.persisted_values()
         )
@@ -107,7 +107,7 @@ def test_coverage_item_type_registry_matches_fresh_head_database():
     database = f"firecrawl_coverage_registry_fresh_{uuid4().hex}"
     admin_dsn, isolated_dsn = _create_isolated_database(database)
     try:
-        assert migrate(isolated_dsn) == 48
+        assert migrate(isolated_dsn) == 49
         assert _coverage_item_type_values(isolated_dsn) == (
             COVERAGE_ITEM_TYPE.persisted_values()
         )
@@ -152,12 +152,11 @@ def test_migration_adds_relational_append_only_policy_without_inferred_history(
                 (status.id, url, hashlib.sha256(url.encode()).hexdigest(), url),
             )
 
-        assert migrate(isolated_dsn) == 48
+        assert migrate(isolated_dsn) == 49
         with connect(isolated_dsn) as connection, connection.cursor() as cursor:
             for table in (
                 "candidate_rankings",
                 "corpus_budget_checks",
-                "budget_override_justifications",
             ):
                 cursor.execute(
                     sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(table))
@@ -179,14 +178,32 @@ def test_migration_adds_relational_append_only_policy_without_inferred_history(
                 """SELECT tgname FROM pg_trigger
                     WHERE tgrelid IN (
                       'candidate_rankings'::regclass,
-                      'corpus_budget_checks'::regclass,
-                      'budget_override_justifications'::regclass
+                      'corpus_budget_checks'::regclass
                     ) AND NOT tgisinternal"""
             )
             triggers = {row[0] for row in cursor.fetchall()}
             assert "candidate_rankings_append_only_trigger" in triggers
             assert "corpus_budget_checks_append_only_trigger" in triggers
-            assert "budget_override_justifications_append_only_trigger" in triggers
+
+            cursor.execute(
+                """SELECT tablename FROM pg_tables
+                    WHERE schemaname='public'
+                      AND tablename = ANY(%s)""",
+                (
+                    [
+                        "budget_override_justifications",
+                        "endpoint_usage_records",
+                        "model_endpoints",
+                        "research_run_lineage",
+                        "run_cache_events",
+                        "run_embedding_throughput",
+                        "run_performance_telemetry",
+                        "run_resource_samples",
+                        "semantic_cache",
+                    ],
+                ),
+            )
+            assert cursor.fetchall() == []
 
         alembic = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
         previous = os.environ.get("DATABASE_URL")

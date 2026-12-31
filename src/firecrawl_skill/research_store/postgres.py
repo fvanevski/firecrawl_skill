@@ -185,7 +185,6 @@ class PostgresUnitOfWork:
         parser_version: str = "markdown-v1",
         normalization_version: str = "cleanup-v1",
         chunker_version: str = "structural-v1",
-        telemetry_service: Any = None,
     ):
         self.database_url = database_url
         self.index_name = index_name
@@ -197,7 +196,6 @@ class PostgresUnitOfWork:
         self.chunker_version = chunker_version
         self.connection: Any = None
         self._joined = False
-        self._telemetry_service = telemetry_service
 
     def __enter__(self):
         shared = _SHARED_CONNECTION.get()

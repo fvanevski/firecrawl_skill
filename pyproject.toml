@@ -39,6 +39,7 @@ firecrawl_skill = "src/firecrawl_skill"
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
+pythonpath = ["tests", "tests/support"]
 testpaths = ["tests"]
 
 [tool.ruff]
