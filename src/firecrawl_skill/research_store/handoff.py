@@ -26,6 +26,7 @@ from .run_service import RunStatus
 
 MAX_CLAIMS = 64
 MAX_PASSAGES = 128
+MAX_BINDINGS = 256
 _SETTLED = frozenset({"satisfied", "waived"})
 _NOT_CHECKED = "no page was checked for this"
 
@@ -160,6 +161,26 @@ def _unresolved_items(
     return result
 
 
+def _compact_bindings(bindings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep every citation within the handoff limit by grouping equivalent roles."""
+    # At most four relationships per claim and at most 64 claims.
+    grouped: dict[tuple[str, str], tuple[dict[str, None], float]] = {}
+    for binding in bindings:
+        key = (binding["claim_ref"], binding["relationship"])
+        refs, confidence = grouped.get(key, ({}, binding["confidence"]))
+        refs.update(dict.fromkeys(binding["passage_refs"]))
+        grouped[key] = refs, min(confidence, binding["confidence"])
+    return [
+        {
+            "claim_ref": claim,
+            "relationship": relationship,
+            "passage_refs": list(refs),
+            "confidence": confidence,
+        }
+        for (claim, relationship), (refs, confidence) in grouped.items()
+    ]
+
+
 def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
     if packet is None:
         return {"claims": [], "passages": [], "bindings": [], "metadata": {}}
@@ -207,6 +228,8 @@ def _citation_ready(packet: dict[str, Any] | None) -> dict[str, Any]:
                         "confidence": value["confidence"],
                     }
                 )
+    if len(bindings) > MAX_BINDINGS:
+        bindings = _compact_bindings(bindings)
     return {
         "claims": [
             {

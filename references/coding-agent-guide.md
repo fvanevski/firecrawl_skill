@@ -181,7 +181,7 @@ For a question about a changing fact today, the check dates what the passage act
 
 Explicit documentation build stamps are stored as build dates. An update signal that repeats a known build date cannot qualify as a content update. A transport timestamp with no identifiable build marker has the usual transport provenance. Previously stored provider responses are immutable.
 
-The packet therefore holds the cited passages and as many of the best others as its token limit allows. The hand-off shows only the passages that a claim is bound to.
+The packet therefore holds the cited passages and as many of the best others as its token limit allows. The hand-off shows only the passages that a claim is bound to. If there are more than 256 bindings to show, it groups them by claim and relationship and uses the lowest confidence in each group. The group includes every passage from its bindings.
 
 A disputed answer gets no follow-up search. Its coverage item becomes `contradicted`, and a run whose only open questions are disputed ends as partial. In four live runs, more rounds never settled a dispute; twice they hid it. An answer disputed among pages kept from earlier runs still gets the planned web search first, because those pages may be out of date.
 
