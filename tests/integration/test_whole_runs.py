@@ -88,6 +88,7 @@ class World:
         self.failing_search = ""
         self.unreadable: set[str] = set()
         self.refusing: set[str] = set()
+        self.http_statuses: dict[str, int] = {}
         self.challenged: set[str] = set()
         self.verdict = ("supported", "supports")
         self.extra_citations: list[str] = []
@@ -183,6 +184,9 @@ class World:
             return {"error": "Error: Request failed with status code 502"}
         if url in self.unreadable:
             return {"error": "Error: the page could not be read"}
+        if url in self.http_statuses:
+            status = self.http_statuses[url]
+            return {"markdown": f"HTTP {status}", "metadata": {"statusCode": status}}
         if url in self.refusing:
             return {"markdown": "Forbidden", "metadata": {"statusCode": 403}}
         return {
@@ -2531,6 +2535,26 @@ def test_a_named_page_that_cannot_be_read_ends_the_run(lab: Any) -> None:
     run.world.named_pages = ["https://docs2.example.org/manual/settings"]
     run.world.unreadable = set(run.world.named_pages)
     _assert_ended_without(run.run("run", QUESTION), "the exact page the question names")
+
+
+@pytest.mark.parametrize("status_code", [404, 410])
+def test_a_missing_exact_url_short_circuits_with_http_status_and_no_search(
+    lab: Any, status_code: int
+) -> None:
+    missing = "https://docs2.example.org/manual/this-page-does-not-exist.html"
+    pages = _pages("docs", ANSWER, OTHER)
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    run.world.named_pages = [missing]
+    run.world.http_statuses[missing] = status_code
+
+    result = run.run("run", f"Using {missing}, {QUESTION}")
+
+    _assert_ended_without(result, "the exact page the question names")
+    limitations = json.dumps(result["handoff"]["limitations"])
+    assert str(status_code) in limitations, limitations
+    assert missing in limitations, limitations
+    assert run.world.events["search"] == 0, run.world.events
+    assert run.world.reads[missing] == 1, run.world.reads
 
 
 def test_a_named_page_is_fetched_when_only_other_pages_are_saved(lab: Any) -> None:

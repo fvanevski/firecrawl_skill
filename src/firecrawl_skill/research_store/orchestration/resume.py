@@ -117,6 +117,96 @@ def _missing_exact_source_gap(
     )
 
 
+def _failed_exact_source_gap(
+    orchestrator: ResumeOrchestratorPort,
+    state_port: ResumeStatePort,
+    run_id: UUID,
+    spec: dict[str, Any],
+    coverage_revision: int | None,
+) -> dict[str, Any] | None:
+    """Return a gap when a required exact URL was already attempted and failed."""
+
+    requirements = [
+        dict(value)
+        for value in spec.get("exact_source_requirements", ())
+        if isinstance(value, dict)
+    ]
+    if not requirements:
+        return None
+    acquired_groups = requirement_candidate_groups(
+        requirements,
+        candidate_identity_map(state_port.assets(run_id)),
+    )
+    missing_reqs = [
+        req for req in requirements if not acquired_groups[str(req["requirement_id"])]
+    ]
+    if not missing_reqs:
+        return None
+    with orchestrator.run_service.uow_factory() as uow:
+        if not hasattr(uow, "candidates") or not hasattr(uow, "extraction_attempts"):
+            return None
+        candidates = list(uow.candidates.list_candidates(run_id))
+        attempts = list(
+            uow.extraction_attempts.list_attempts_for_run(run_id, limit=1000, offset=0)
+        )
+    if not attempts:
+        return None
+    candidate_groups = requirement_candidate_groups(
+        missing_reqs,
+        candidate_identity_map(candidates),
+    )
+    failed_by_candidate: dict[UUID, dict[str, Any]] = {}
+    for attempt in attempts:
+        if attempt.get("end_time") is None:
+            continue
+        if str(attempt.get("exit_status") or "") == "succeeded":
+            continue
+        failed_by_candidate[UUID(str(attempt["candidate_id"]))] = attempt
+
+    failed_states: list[ExactSourceRequirementState] = []
+    for req in missing_reqs:
+        requirement_id = str(req["requirement_id"])
+        canonical_url = canonical_source_identity(req.get("canonical_url"))
+        if canonical_url is None:
+            raise SmartResumeError(
+                f"exact-source requirement {requirement_id} has invalid canonical URL"
+            )
+        matching_cids = candidate_groups[requirement_id]
+        failed_attempts = [
+            failed_by_candidate[cid]
+            for cid in matching_cids
+            if cid in failed_by_candidate
+        ]
+        if not failed_attempts:
+            continue
+        http_status = next(
+            (
+                int(item["http_status"])
+                for item in failed_attempts
+                if item.get("http_status") is not None
+            ),
+            None,
+        )
+        reason = (
+            f"required_exact_source_http_{http_status}"
+            if http_status is not None
+            else "required_exact_source_unreadable"
+        )
+        failed_states.append(
+            ExactSourceRequirementState(
+                requirement_id=requirement_id,
+                canonical_url=canonical_url,
+                candidate_ids=tuple(sorted(str(cid) for cid in matching_cids)),
+                reason=reason,
+            )
+        )
+    if not failed_states:
+        return None
+    return ExactSourceCoverageUnsatisfied(tuple(failed_states)).to_gap(
+        coverage_revision=coverage_revision
+    )
+
+
 def _persist_coverage_gap(
     orchestrator: ResumeOrchestratorPort,
     run_id,
@@ -401,6 +491,23 @@ def run_resume(
                     ctx["exact_source_coverage_gap"] = active_exact_gap
                 else:
                     ctx.pop("exact_source_coverage_gap", None)
+                failed_exact_gap = _failed_exact_source_gap(
+                    orchestrator,
+                    state_port,
+                    run_id,
+                    spec,
+                    coverage_revision,
+                )
+                if failed_exact_gap is not None:
+                    ctx["_budget_exhausted"] = True
+                    if active_exact_gap is None:
+                        _persist_coverage_gap(
+                            orchestrator,
+                            run_id,
+                            revision,
+                            failed_exact_gap,
+                        )
+                        ctx["exact_source_coverage_gap"] = failed_exact_gap
                 if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) >= max_cycles:
                     ctx["_budget_exhausted"] = True
                     if active_exact_gap is None:

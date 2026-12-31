@@ -20,9 +20,10 @@ from .provider_preflight import (
     CandidatePreflightResult,
     validate_candidate_url,
 )
-from .read_models import CandidateOccurrenceRecord
+from .read_models import CandidateOccurrenceRecord, CandidateRecord
 
 _MAX_ATTEMPTS = 1000
+DIRECT_EXACT_SOURCE_REASON = "exact_source_requirement"
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Selection:
     """One accepted choice of pages, in reading order."""
 
     rankings: dict[str, dict[str, Any]]
-    occurrences: list[CandidateOccurrenceRecord]
+    occurrences: list[CandidateOccurrenceRecord | CandidateRecord]
     coverage_items: dict[str, list[str]]
 
 
@@ -61,25 +62,36 @@ def restore_selection(
         != list(range(len(selected)))
     ):
         raise ValueError("saved page selection contradicts itself")
-    occurrences = []
+    occurrences: list[CandidateOccurrenceRecord | CandidateRecord] = []
     coverage_items = {}
     for key in selected:
         row = chosen[key]
         candidate_id = UUID(key)
-        occurrence_id = UUID(str(row.get("candidate_occurrence_id")))
-        response_id = UUID(str(row.get("search_response_id")))
-        matches = [
-            item
-            for item in run_service.list_candidate_occurrence_records(
-                candidate_id, run_id=run_id
-            )
-            if item.occurrence_id == occurrence_id
-            and item.search_response_id == response_id
-        ]
-        if len(matches) != 1:
-            raise ValueError("a selected page is missing from the stored results")
+        raw_occurrence_id = row.get("candidate_occurrence_id")
+        raw_response_id = row.get("search_response_id")
         candidate = run_service.get_candidate_record(candidate_id, run_id=run_id)
-        occurrences.append(replace(matches[0], canonical_url=candidate.canonical_url))
+        if (
+            raw_occurrence_id is None
+            and raw_response_id is None
+            and row.get("decision_reason") == DIRECT_EXACT_SOURCE_REASON
+        ):
+            occurrences.append(candidate)
+        else:
+            occurrence_id = UUID(str(raw_occurrence_id))
+            response_id = UUID(str(raw_response_id))
+            matches = [
+                item
+                for item in run_service.list_candidate_occurrence_records(
+                    candidate_id, run_id=run_id
+                )
+                if item.occurrence_id == occurrence_id
+                and item.search_response_id == response_id
+            ]
+            if len(matches) != 1:
+                raise ValueError("a selected page is missing from the stored results")
+            occurrences.append(
+                replace(matches[0], canonical_url=candidate.canonical_url)
+            )
         coverage_items[key] = [
             str(UUID(str(value))) for value in row.get("coverage_item_ids", ())
         ]
@@ -87,9 +99,31 @@ def restore_selection(
 
 
 def page_request(
-    page: CandidateOccurrenceRecord, checker: CandidatePreflightChecker
+    page: CandidateOccurrenceRecord | CandidateRecord,
+    checker: CandidatePreflightChecker,
 ) -> dict[str, Any]:
     """Describe one page to read, with its text if the search returned it."""
+    if isinstance(page, CandidateRecord):
+        url = page.canonical_url or page.original_url
+        metadata: dict[str, Any] = {
+            "candidate_id": str(page.candidate_id),
+            "firecrawl": {
+                "scrape_id": None,
+                "source_url": url,
+                "status_code": None,
+            },
+        }
+        preflight = validate_candidate_url(str(url or ""))
+        if preflight is not None:
+            _apply_preflight_metadata(metadata, preflight)
+        item: dict[str, Any] = {
+            "requested_url": str(url or "unknown:"),
+            "title": page.title,
+            "metadata": metadata,
+        }
+        if preflight is not None and preflight.terminal:
+            item["error"] = _audit_message(preflight)
+        return item
     raw_item = page.raw_item if isinstance(page.raw_item, Mapping) else {}
     provider_metadata = raw_item.get("metadata") or {}
     url = page.canonical_url or page.original_url or page.source_url or page.final_url
@@ -185,6 +219,7 @@ def pages_to_read(run_service: Any, run_id: UUID) -> PagesToRead:
 
 
 __all__ = [
+    "DIRECT_EXACT_SOURCE_REASON",
     "PagesToRead",
     "Selection",
     "page_request",

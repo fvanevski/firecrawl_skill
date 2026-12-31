@@ -12,6 +12,7 @@ import datetime
 import hashlib
 import io
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -815,6 +816,52 @@ class PostgresCandidateRepository:
                     )
                 )
         return occurrences
+
+    def register_direct_candidate(
+        self,
+        run_id: UUID | str,
+        url: str,
+        *,
+        backend: str = "direct_scrape",
+        title: str | None = None,
+        snippet: str | None = None,
+        backend_metadata: Mapping[str, Any] | None = None,
+    ) -> CandidateRecord:
+        """Upsert one candidate directly without a search response."""
+        run_uuid = UUID(str(run_id))
+        canonical_url, redacted_orig_url = canonicalize_candidate_url(url)
+        canonical_sha = hashlib.sha256(canonical_url.encode()).hexdigest()
+        domain = urlsplit(canonical_url).hostname or "unknown"
+        now_dt = utcnow()
+        with self.__connection.cursor() as cur:
+            _lock_workflow_run(cur, run_uuid)
+            cur.execute(
+                """INSERT INTO search_candidates(
+                run_id,canonical_url,canonical_url_sha256,original_url,title,snippet,
+                domain,backend,date_signals,backend_metadata,recurrence_count,
+                first_seen_at,last_seen_at,created_at)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s,%s)
+                ON CONFLICT(run_id,canonical_url_sha256) DO UPDATE SET
+                last_seen_at=EXCLUDED.last_seen_at
+                RETURNING id""",
+                (
+                    run_uuid,
+                    canonical_url,
+                    canonical_sha,
+                    redacted_orig_url,
+                    title,
+                    snippet,
+                    domain,
+                    backend,
+                    json.dumps({}),
+                    json.dumps(dict(backend_metadata or {})),
+                    now_dt,
+                    now_dt,
+                    now_dt,
+                ),
+            )
+            cand_id = cur.fetchone()[0]
+        return self.get_candidate(cand_id, run_id=run_uuid)
 
     @staticmethod
     def _candidate_mapping(row):

@@ -409,3 +409,109 @@ def test_follow_ups_are_limited_to_the_searches_left(
     )
 
     assert seen["max_queries"] == asked
+
+
+def test_direct_exact_source_is_scheduled_before_any_web_search() -> None:
+    from firecrawl_skill.research_store.read_models import CandidateRecord
+    from firecrawl_skill.research_store.selected_pages import (
+        DIRECT_EXACT_SOURCE_REASON,
+        page_request,
+        restore_selection,
+    )
+    from firecrawl_skill.research_store.provider_preflight import (
+        CandidatePreflightChecker,
+    )
+
+    run = _Run({"a": _pages("a", 5)}, ["a"])
+    req_id = str(uuid4())
+    req_cov_id = str(uuid4())
+    exact_url = "https://docs.example.test/exact-page"
+    run.context["spec"]["exact_source_requirements"] = [
+        {"requirement_id": req_id, "canonical_url": exact_url}
+    ]
+    run.context["coverage_items"].append(
+        {
+            "coverage_item_id": req_cov_id,
+            "item_type": "exact_source_requirement",
+            "subject_id": req_id,
+        }
+    )
+
+    registered: dict[UUID, CandidateRecord] = {}
+
+    class _DirectCandidates:
+        def list_candidates(self, _run_id: UUID) -> list[CandidateRecord]:
+            return list(registered.values())
+
+        def register_direct_candidate(
+            self,
+            run_id: UUID,
+            url: str,
+            *,
+            backend: str = "direct_scrape",
+            title: str | None = None,
+            snippet: str | None = None,
+            backend_metadata: dict[str, Any] | None = None,
+        ) -> CandidateRecord:
+            cand = CandidateRecord(
+                candidate_id=uuid4(),
+                run_id=run_id,
+                canonical_url=url,
+                canonical_url_sha256="a" * 64,
+                original_url=url,
+                title=title,
+                snippet=snippet,
+                domain="docs.example.test",
+                backend=backend,
+                published_at=None,
+                date_signals={},
+                backend_metadata=dict(backend_metadata or {}),
+                recurrence_count=1,
+                duplicate_group_id=None,
+                first_seen_at=None,
+                last_seen_at=None,
+                created_at=None,
+                independence_assessment=None,
+            )
+            registered[cand.candidate_id] = cand
+            run.urls[cand.candidate_id] = url
+            return cand
+
+    orig_uow_factory = run.service.uow_factory
+
+    def _uow_with_candidates() -> Any:
+        uow = orig_uow_factory()
+        uow.candidates = _DirectCandidates()
+        uow.commit = lambda: None
+        return uow
+
+    run.service.uow_factory = _uow_with_candidates
+    run.service.get_candidate_record = lambda cid, run_id=None: registered[cid]
+
+    selected = run.round()
+
+    assert run.search.calls == []
+    assert len(selected) == 1
+    (cand_id,) = run.policy.selected
+    assert registered[cand_id].canonical_url == exact_url
+    row = run.policy.rankings[0]
+    assert row["decision_reason"] == DIRECT_EXACT_SOURCE_REASON
+    assert req_cov_id in row["coverage_item_ids"]
+    assert run.items[0] in row["coverage_item_ids"]
+
+    scope = {
+        "ranked_candidates": run.policy.rankings,
+        "selected_candidate_ids": [str(cand_id)],
+    }
+    restored = restore_selection(run.service, uuid4(), scope)
+    assert len(restored.occurrences) == 1
+    req = page_request(restored.occurrences[0], CandidatePreflightChecker())
+    assert req["requested_url"] == exact_url
+    assert req["metadata"]["candidate_id"] == str(cand_id)
+
+    unmarked = {
+        "ranked_candidates": [{**row, "decision_reason": "other"}],
+        "selected_candidate_ids": [str(cand_id)],
+    }
+    with pytest.raises(ValueError):
+        restore_selection(run.service, uuid4(), unmarked)
