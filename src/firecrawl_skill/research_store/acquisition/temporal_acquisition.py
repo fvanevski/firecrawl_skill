@@ -14,12 +14,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID
+
+MAX_CANDIDATE_LABEL_BATCH = 64
+_PARALLEL_LABEL_THRESHOLD = 32
 
 from firecrawl_skill.research_domain import load_model
 from firecrawl_skill.research_domain.models import ResearchSpec
@@ -660,6 +666,260 @@ class TemporalAcquisitionService:
             "semantic_status": str(semantic_provenance.get("status") or ""),
             "replayed": False,
         }
+
+    def _label_candidates_batched(
+        self,
+        *,
+        candidates: Sequence[CandidateOccurrenceRecord],
+        spec_value: ResearchSpec,
+        semantic: SemanticCallService,
+        run_id: UUID,
+        run_revision: int,
+        key_prefix: str,
+        input_artifact_ids: list[str],
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        """Label unique candidates in one call (or parallel 64-item chunks)."""
+        unique: dict[str, CandidateOccurrenceRecord] = {}
+        for item in candidates:
+            unique.setdefault(str(item.candidate_id), item)
+        ordered = [unique[cid] for cid in sorted(unique)]
+        if len(ordered) <= _PARALLEL_LABEL_THRESHOLD:
+            chunks = [ordered]
+        else:
+            num_chunks = max(2, math.ceil(len(ordered) / MAX_CANDIDATE_LABEL_BATCH))
+            chunk_size = math.ceil(len(ordered) / num_chunks)
+            chunks = [
+                ordered[index : index + chunk_size]
+                for index in range(0, len(ordered), chunk_size)
+            ]
+
+        def run_chunk(
+            chunk_index: int, chunk: list[CandidateOccurrenceRecord]
+        ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+            key = (
+                key_prefix if len(chunks) == 1 else f"{key_prefix}:chunk:{chunk_index}"
+            )
+            context = {
+                "run_id": str(run_id),
+                "run_revision": run_revision,
+                "stage": "candidate_labeling",
+                "schema_name": "candidate-semantic-labels-v1",
+                "schema_version": 1,
+                "artifact_type": "candidate_semantic_labels",
+                "idempotency_key": key,
+                "input_artifact_ids": input_artifact_ids,
+            }
+            try:
+                return semantic_candidate_labels(
+                    candidates=chunk,
+                    spec=spec_value,
+                    semantic_service=semantic,
+                    semantic_context=context,
+                )
+            except Exception as exc:  # noqa: BLE001
+                return fallback_candidate_labels(chunk), {
+                    "status": "degraded",
+                    "schema_version": "candidate-semantic-labels-v1",
+                    "error": str(redact_sensitive(f"{type(exc).__name__}: {exc}"))[
+                        :1000
+                    ],
+                }
+
+        if len(chunks) == 1:
+            chunk_results = [run_chunk(0, chunks[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(copy_context().run, run_chunk, idx, chunk)
+                    for idx, chunk in enumerate(chunks)
+                ]
+                chunk_results = [future.result() for future in futures]
+
+        labels_by_id: dict[str, dict[str, Any]] = {}
+        statuses: list[str] = []
+        last_provenance: dict[str, Any] = {
+            "status": "not_needed",
+            "schema_version": "candidate-semantic-labels-v1",
+        }
+        for chunk_labels, provenance in chunk_results:
+            last_provenance = provenance
+            statuses.append(str(provenance.get("status") or ""))
+            for label in chunk_labels:
+                labels_by_id[str(label["candidate_id"])] = label
+        if len(chunks) > 1:
+            last_provenance = {
+                "status": "degraded" if "degraded" in statuses else statuses[-1],
+                "schema_version": "candidate-semantic-labels-v1",
+                "batched_chunks": len(chunks),
+            }
+        return labels_by_id, last_provenance
+
+    def select_round_occurrences(
+        self,
+        run_id: UUID,
+        pending: Sequence[tuple[AcquisitionResult, int]],
+    ) -> list[AcquisitionResult]:
+        """Batch candidate labeling across all unsettled searches in one round."""
+        if not pending:
+            return []
+        run_uuid = UUID(str(run_id))
+        updated: list[AcquisitionResult | None] = [None] * len(pending)
+        unsettled: list[tuple[int, AcquisitionResult, int]] = []
+
+        with self.uow_factory() as uow:
+            search_responses = getattr(uow, "search_responses", None)
+            if search_responses is None:
+                return [item for item, _ in pending]
+            try:
+                search_responses.get_search_plan(run_uuid)
+            except (KeyError, ValueError):
+                return [item for item, _ in pending]
+            for index, (result, max_selected) in enumerate(pending):
+                if not result.candidates:
+                    updated[index] = result
+                    continue
+                snapshot = self._persisted_selection_snapshot(
+                    uow, run_uuid, result.search_response_id
+                )
+                if snapshot is not None:
+                    selected, meta = self._selection_from_snapshot(
+                        result.candidates, snapshot, max_selected=max_selected
+                    )
+                    response = dict(result.search_response)
+                    if meta is not None:
+                        response["candidate_selection"] = meta
+                    updated[index] = replace(
+                        result,
+                        candidates=selected,
+                        candidate_count=len(selected),
+                        search_response=response,
+                    )
+                else:
+                    unsettled.append((index, result, max_selected))
+            if not unsettled:
+                return [item for item in updated if item is not None]
+            spec_row = uow.runs.get_research_spec(run_uuid)
+            status = uow.runs.get_run_status(run_id=run_uuid)
+
+        if spec_row is None:
+            raise AcquisitionIdempotencyConflictError(
+                "planned candidate selection requires persisted ResearchSpec"
+            )
+        spec_value = load_model(spec_row.get("payload") or {})
+        if not isinstance(spec_value, ResearchSpec):
+            raise AcquisitionIdempotencyConflictError(
+                "planned candidate selection ResearchSpec is malformed"
+            )
+        with self.uow_factory() as uow:
+            coverage_gap_question_ids = self._coverage_gap_question_ids(
+                uow, run_uuid, spec_value
+            )
+
+        semantic = SemanticCallService(
+            self.uow_factory,
+            host_artifact_supplier=getattr(
+                getattr(self.delegate, "config", None),
+                "host_artifact_supplier",
+                None,
+            ),
+        )
+        all_candidates = [
+            cand for _, result, _ in unsettled for cand in result.candidates
+        ]
+        response_ids = sorted(
+            {str(result.search_response_id) for _, result, _ in unsettled}
+        )
+        if len(response_ids) == 1:
+            key_prefix = f"candidate-labels:{response_ids[0]}"
+        else:
+            digest = hashlib.sha256(",".join(response_ids).encode("utf-8")).hexdigest()[
+                :16
+            ]
+            key_prefix = f"candidate-labels:round:{digest}"
+
+        labels_by_id, semantic_provenance = self._label_candidates_batched(
+            candidates=all_candidates,
+            spec_value=spec_value,
+            semantic=semantic,
+            run_id=run_uuid,
+            run_revision=int(status["lifecycle_revision"]),
+            key_prefix=key_prefix,
+            input_artifact_ids=response_ids,
+        )
+
+        for index, result, max_selected in unsettled:
+            resp_cids = sorted({str(c.candidate_id) for c in result.candidates})
+            resp_labels = [
+                labels_by_id[cid]
+                if cid in labels_by_id
+                else fallback_candidate_labels(
+                    [c for c in result.candidates if str(c.candidate_id) == cid]
+                )[0]
+                for cid in resp_cids
+            ]
+            selection = select_candidates(
+                result.candidates,
+                resp_labels,
+                max_selected=max_selected,
+                coverage_gap_question_ids=coverage_gap_question_ids,
+            )
+            fingerprint = selection_fingerprint(
+                result.candidates,
+                resp_labels,
+                selection,
+                max_selected=max_selected,
+                coverage_gap_question_ids=coverage_gap_question_ids,
+            )
+            payload = {
+                "schema_version": CANDIDATE_SELECTION_SCHEMA_VERSION,
+                "search_response_id": str(result.search_response_id),
+                "max_selected": max_selected,
+                "coverage_gap_question_ids": list(coverage_gap_question_ids),
+                "fingerprint": fingerprint,
+                "semantic_provenance": semantic_provenance,
+                "semantic_labels": resp_labels,
+                "decision": selection.to_dict(),
+            }
+            with self.uow_factory() as uow:
+                raced = self._persisted_selection_snapshot(
+                    uow, run_uuid, result.search_response_id
+                )
+                if raced is not None:
+                    selected, meta = self._selection_from_snapshot(
+                        result.candidates, raced, max_selected=max_selected
+                    )
+                else:
+                    uow.runs.append_event(
+                        run_uuid,
+                        "acquisition.candidate_selection",
+                        "system",
+                        f"candidate-selection:{result.search_response_id}",
+                        actor_identifier="TemporalAcquisitionService",
+                        payload=payload,
+                    )
+                    uow.commit()
+                    selected = list(selection.selected_candidates)
+                    meta = {
+                        "schema_version": CANDIDATE_SELECTION_SCHEMA_VERSION,
+                        "fingerprint": fingerprint,
+                        "selected_candidate_ids": [
+                            str(item.candidate_id)
+                            for item in selection.selected_candidates
+                        ],
+                        "semantic_status": str(semantic_provenance.get("status") or ""),
+                        "replayed": False,
+                    }
+            response = dict(result.search_response)
+            if meta is not None:
+                response["candidate_selection"] = meta
+            updated[index] = replace(
+                result,
+                candidates=selected,
+                candidate_count=len(selected),
+                search_response=response,
+            )
+
+        return [item for item in updated if item is not None]
 
     def _assert_exact_replay_semantics(
         self,

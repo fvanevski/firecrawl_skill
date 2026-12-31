@@ -9,9 +9,12 @@ from __future__ import annotations
 import json
 import re
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlsplit
 
 from ...domain import utcnow
 from ...provider_preflight import (
@@ -32,6 +35,46 @@ from ..models import SearchAdapterResult
 from .page_fallback import READ_BY, NoPage, PageFallback, refused_firecrawl
 
 _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
+_FAST_FAIL_HEAD_STATUSES = frozenset({404, 410})
+_HEAD_PREFLIGHT_TIMEOUT_SECONDS = 2.5
+_NON_PUBLIC_HOST_SUFFIXES = (".test", ".example", ".invalid", ".localhost")
+_NON_PUBLIC_HOSTS = frozenset(
+    {"localhost", "127.0.0.1", "::1", "example.com", "example.org", "example.net"}
+)
+
+
+def _is_public_preflight_host(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    if not host or host in _NON_PUBLIC_HOSTS:
+        return False
+    if any(host.endswith(suffix) for suffix in _NON_PUBLIC_HOST_SUFFIXES):
+        return False
+    return not any(
+        host.endswith(f".{reserved}")
+        for reserved in ("example.com", "example.org", "example.net")
+    )
+
+
+def _head_terminal_status(
+    url: str, *, timeout: float = _HEAD_PREFLIGHT_TIMEOUT_SECONDS
+) -> int | None:
+    """Return 404/410 quickly via HEAD so dead links skip headless rendering."""
+    if not _is_public_preflight_host(url):
+        return None
+    request = urllib.request.Request(
+        url,
+        method="HEAD",
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; FirecrawlResearchPreflight/1.0)"
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout):
+            return None
+    except urllib.error.HTTPError as exc:
+        return exc.code if exc.code in _FAST_FAIL_HEAD_STATUSES else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # What the Firecrawl command prints when it gets no usable reply from Firecrawl.
@@ -74,6 +117,7 @@ class BoundedFirecrawlSearchAdapter:
         preflight_checker: CandidatePreflightChecker | None = None,
         page_fallback: PageFallback | None = None,
     ) -> None:
+        self._custom_runner = runner is not None
         self.runner = runner or BoundedSubprocessRunner()
         self.deadline_policy = deadline_policy or ExtractionDeadlinePolicy.from_env()
         self.preflight_checker = preflight_checker or CandidatePreflightChecker()
@@ -263,10 +307,37 @@ class BoundedFirecrawlSearchAdapter:
                 metadata={},
             )
 
+        fetch_url = page_fetch_url(url)
+        if not self._custom_runner:
+            head_status = _head_terminal_status(fetch_url)
+            if head_status is not None:
+                outcome = CandidatePreflightResult(
+                    classification="http_error",
+                    reason_code="http_error",
+                    reason=f"HTTP status {head_status} is not extraction-suitable",
+                    failure_stage="response_status",
+                    http_status=head_status,
+                    elapsed_seconds=time.monotonic() - started,
+                    cancelled=True,
+                    terminal=True,
+                )
+                return self._terminal_result(
+                    url=url,
+                    requested_at=requested_at,
+                    started=started,
+                    outcome=outcome,
+                    raw_payload=json.dumps(
+                        {"success": False, "metadata": {"statusCode": head_status}}
+                    ).encode(),
+                    http_status=head_status,
+                    provider_request_id=None,
+                    command_result=None,
+                    metadata={"statusCode": head_status},
+                )
+
         requested_formats = (
             "markdown,rawHtml" if include_temporal_sidecar else "markdown"
         )
-        fetch_url = page_fetch_url(url)
         cmd = [
             "firecrawl",
             "scrape",

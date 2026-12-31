@@ -165,6 +165,7 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
         metadata: dict[str, Any] | None = None,
         authority_context: Any | None = None,
         replay_existing: bool = True,
+        defer_selection: bool = False,
     ) -> AcquisitionResult:
         if selection_limit is None:
             effective_selection_limit = limit
@@ -222,12 +223,14 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
             result.candidates,
             now=self._persisted_response_reference(result),
         )
-        candidates, selection = self._deterministically_selected_occurrences(
-            run_uuid,
-            result.search_response_id,
-            candidates,
-            max_selected=effective_selection_limit,
-        )
+        selection: dict[str, Any] | None = None
+        if not defer_selection:
+            candidates, selection = self._deterministically_selected_occurrences(
+                run_uuid,
+                result.search_response_id,
+                candidates,
+                max_selected=effective_selection_limit,
+            )
         response = dict(result.search_response)
         if window is not None:
             response["recency"] = window.to_dict()
@@ -553,6 +556,12 @@ class DeterministicPlannedAcquisitionStage:
                 extraction_attempt_count += len(planned_selected_candidate_ids)
 
         searches: list[_PlannedSearch] = []
+        pending_round: list[tuple[Mapping[str, Any], AcquisitionResult, int]] = []
+        batch_selection = (
+            type(self.acquisition_service).execute_search
+            is DeterministicPlannedTemporalAcquisitionService.execute_search
+        )
+        planned_candidate_slots = 0
         failure = failed_service = ""
         with self.run_service.uow_factory() as uow:
             earlier_failures = {
@@ -586,11 +595,10 @@ class DeterministicPlannedAcquisitionStage:
                 if outstanding_exact_requirement_ids - found_requirement_ids
                 else min(caps.results_per_branch, page_room + len(scheduled_candidates))
             )
-            if policy_rankings_by_candidate:
+            if planned_candidate_slots:
                 selection_limit = min(
                     selection_limit,
-                    authority.candidate_budget.max_candidates
-                    - len(policy_rankings_by_candidate),
+                    authority.candidate_budget.max_candidates - planned_candidate_slots,
                 )
                 if selection_limit <= 0:
                     break
@@ -607,16 +615,29 @@ class DeterministicPlannedAcquisitionStage:
             try:
                 # Search is discovery-only. Semantic facet/purpose is metadata and
                 # can never select a provider scrape operation.
-                result = self.acquisition_service.execute_search(
-                    run_id,
-                    query_text,
-                    backend="firecrawl",
-                    plan_id=plan_id if plan_query_id is not None else None,
-                    plan_query_id=plan_query_id,
-                    idempotency_key=key,
-                    limit=caps.results_per_branch,
-                    selection_limit=selection_limit,
-                )
+                if batch_selection:
+                    result = self.acquisition_service.execute_search(
+                        run_id,
+                        query_text,
+                        backend="firecrawl",
+                        plan_id=plan_id if plan_query_id is not None else None,
+                        plan_query_id=plan_query_id,
+                        idempotency_key=key,
+                        limit=caps.results_per_branch,
+                        selection_limit=selection_limit,
+                        defer_selection=True,
+                    )
+                else:
+                    result = self.acquisition_service.execute_search(
+                        run_id,
+                        query_text,
+                        backend="firecrawl",
+                        plan_id=plan_id if plan_query_id is not None else None,
+                        plan_query_id=plan_query_id,
+                        idempotency_key=key,
+                        limit=caps.results_per_branch,
+                        selection_limit=selection_limit,
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("acquisition query failed: %s — %s", query_text, exc)
                 self.run_service.status(run_id=run_id)  # Stops if PostgreSQL is gone.
@@ -627,6 +648,24 @@ class DeterministicPlannedAcquisitionStage:
                 failed_service = "Firecrawl"
                 continue
             executed_queries.add(query_text)
+            planned_candidate_slots += min(result.candidate_count, selection_limit)
+            pending_round.append((query, result, selection_limit))
+
+        if batch_selection and pending_round:
+            selected_results = self.acquisition_service.select_round_occurrences(
+                run_id,
+                [(res, sel_limit) for _, res, sel_limit in pending_round],
+            )
+            completed_round = [
+                (query, selected_res)
+                for (query, _, _), selected_res in zip(
+                    pending_round, selected_results, strict=True
+                )
+            ]
+        else:
+            completed_round = [(query, res) for query, res, _ in pending_round]
+
+        for query, result in completed_round:
             response_ids.append(str(result.search_response_id))
             candidate_count += result.candidate_count
             exact_requirement_ids_by_candidate: dict[str, set[str]] = {}

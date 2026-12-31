@@ -277,3 +277,52 @@ def test_a_page_that_leads_to_an_excluded_site_is_not_used(
     metadata, outcome, _ = _read()
     assert outcome["http_status"] == 403
     assert "read_by" not in metadata
+
+
+def test_page_fallback_aborts_immediately_on_4xx_without_parsing(
+    service: Service, firecrawl: Any
+) -> None:
+    """When the fallback browser itself gets HTTP 403/404, skip firecrawl parse."""
+    parse_called = False
+
+    def fail_parse(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal parse_called
+        parse_called = True
+        raise AssertionError("firecrawl parse should not be called on 4xx")
+
+    service.reply = _solved("Forbidden", status=403)
+    firecrawl(REFUSED)
+    adapter = BoundedFirecrawlSearchAdapter()
+    assert adapter.page_fallback is not None
+    with pytest.raises(Exception, match="HTTP status 403"):
+        adapter.page_fallback.read(PAGE, fail_parse)
+    assert not parse_called
+
+
+@pytest.mark.parametrize("status_code", [404, 410])
+def test_head_preflight_fast_fails_terminal_404_and_410_without_scraping(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    """Public 404/410 URLs fail fast via HEAD without launching Firecrawl."""
+    from firecrawl_skill.research_store.acquisition.adapters import (
+        bounded_firecrawl as bf,
+    )
+
+    scrape_called = False
+
+    def fail_run(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal scrape_called
+        scrape_called = True
+        raise AssertionError("firecrawl scrape should not run on HEAD 404/410")
+
+    monkeypatch.setattr(bf, "_head_terminal_status", lambda _url: status_code)
+    adapter = BoundedFirecrawlSearchAdapter()
+    monkeypatch.setattr(adapter, "_run_command", fail_run)
+    result = adapter.scrape_url("https://docs.postgresql.org/missing-page")
+
+    assert not scrape_called
+    assert result.http_status == status_code
+    preflight = result.transport_metadata["preflight"]
+    assert preflight["classification"] == "http_error"
+    assert preflight["terminal"] is True
+    assert str(status_code) in preflight["reason"]

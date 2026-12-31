@@ -2557,6 +2557,37 @@ def test_a_missing_exact_url_short_circuits_with_http_status_and_no_search(
     assert run.world.reads[missing] == 1, run.world.reads
 
 
+def test_multi_question_round_batches_candidate_labeling_into_one_call(
+    lab: Any,
+) -> None:
+    q1 = "What is the default port of ZedDB?"
+    q2 = "What is the default cache size of ZedDB?"
+    q3 = "What is the default log level of ZedDB?"
+    a1 = "ZedDB listens on port 54321 by default."
+    a2 = "ZedDB uses a 256 MB cache by default."
+    a3 = "ZedDB logs at info level by default."
+    pages = {
+        "https://docs.zeddb.example.org/port": a1,
+        "https://docs.zeddb.example.org/cache": a2,
+        "https://docs.zeddb.example.org/logging": a3,
+    }
+    world = World(
+        {q1: a1, q2: a2, q3: a3},
+        [pages],
+        only_for={
+            "https://docs.zeddb.example.org/port": "port",
+            "https://docs.zeddb.example.org/cache": "cache",
+            "https://docs.zeddb.example.org/logging": "log",
+        },
+    )
+
+    result = lab(world).run("run", f"{q1} {q2} {q3}")
+
+    assert result["lifecycle_state"] == "completed", result
+    assert world.events["search"] >= 3, world.events
+    assert world.events["labels"] == 1, world.events
+
+
 def test_a_named_page_is_fetched_when_only_other_pages_are_saved(lab: Any) -> None:
     named = "https://zeddb.example.org/manual/ports"
     first, second = _pages("docs", ANSWER, OTHER), {named: f"{ANSWER} Always."}

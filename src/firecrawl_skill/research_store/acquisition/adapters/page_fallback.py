@@ -59,7 +59,7 @@ class PageFallback:
     """One attempt at one page, with its own time limit."""
 
     url: str
-    timeout_seconds: float = 40.0
+    timeout_seconds: float = 20.0
     excluded: frozenset[str] = frozenset()
 
     @classmethod
@@ -72,7 +72,7 @@ class PageFallback:
         excluded = os.environ.get("PAGE_FALLBACK_EXCLUDE", "").lower().split(",")
         return cls(
             url=url,
-            timeout_seconds=_env_float("PAGE_FALLBACK_TIMEOUT_SECONDS", 40.0),
+            timeout_seconds=_env_float("PAGE_FALLBACK_TIMEOUT_SECONDS", 20.0),
             excluded=frozenset(
                 site.strip(" .") for site in excluded if site.strip(" .")
             ),
@@ -93,6 +93,9 @@ class PageFallback:
         """Return the page as Firecrawl would have, or raise ``NoPage``."""
         deadline = time.monotonic() + self.timeout_seconds
         solution = self._open(page, deadline)
+        status = solution.get("status")
+        if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
+            raise NoPage(f"HTTP status {status}")
         html, address = solution.get("response"), solution.get("url") or page
         if not isinstance(html, str) or not html.strip():
             raise NoPage("it returned an empty page")
