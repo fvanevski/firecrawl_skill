@@ -126,7 +126,7 @@ def test_hybrid_search_recalls_semantic_hit_drops_ghosts_and_degrades_cleanly() 
                 {
                     "chunk_id": real_chunk,
                     "snapshot_id": snap_id,
-                    "source_url": "https://redis.io/docs/eviction",
+                    "url": "https://redis.io/docs/eviction",
                     "text": "maxmemory-policy defaults to noeviction.",
                 }
             ]

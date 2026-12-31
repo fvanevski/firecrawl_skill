@@ -41,4 +41,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError(f"{revision} is forward-only")
+    raise RuntimeError("Research workflow migrations are forward-only")

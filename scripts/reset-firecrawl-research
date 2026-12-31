@@ -23,14 +23,10 @@
 #   SKILL_ROOT
 #   PG_DIR
 #   QDRANT_DIR
-#   VALKEY_DIR
 #   PG_SERVICE
 #   PG_PSQL_SERVICE
 #   QDRANT_SERVICE
-#   VALKEY_SERVICE
-#   VALKEY_CLI_SERVICE
 #   POSTGRES_VOLUME
-#   VALKEY_VOLUME
 #   QDRANT_RUNTIME_SECRETS_VOLUME
 #   EXPECTED_BLOB_ROOT
 #   WORKER_SERVICE
@@ -44,16 +40,12 @@ PROGRAM="${0##*/}"
 SKILL_ROOT="${SKILL_ROOT:-$HOME/.codex/skills/firecrawl}"
 PG_DIR="${PG_DIR:-/opt/containers/research-postgres}"
 QDRANT_DIR="${QDRANT_DIR:-/opt/containers/research-qdrant}"
-VALKEY_DIR="${VALKEY_DIR:-/opt/containers/research-valkey}"
 
 PG_SERVICE="${PG_SERVICE:-postgres}"
 PG_PSQL_SERVICE="${PG_PSQL_SERVICE:-psql}"
 QDRANT_SERVICE="${QDRANT_SERVICE:-qdrant}"
-VALKEY_SERVICE="${VALKEY_SERVICE:-valkey}"
-VALKEY_CLI_SERVICE="${VALKEY_CLI_SERVICE:-valkey-cli}"
 
 POSTGRES_VOLUME="${POSTGRES_VOLUME:-research_postgres_data}"
-VALKEY_VOLUME="${VALKEY_VOLUME:-research_valkey_data}"
 QDRANT_RUNTIME_SECRETS_VOLUME="${QDRANT_RUNTIME_SECRETS_VOLUME:-research_qdrant_runtime_secrets}"
 
 EXPECTED_BLOB_ROOT="${EXPECTED_BLOB_ROOT:-/opt/containers/research-assets/blobs}"
@@ -193,7 +185,7 @@ wait_for_workflows_to_stop() {
 
 validate_compose_projects() {
   local dir
-  for dir in "$PG_DIR" "$QDRANT_DIR" "$VALKEY_DIR"; do
+  for dir in "$PG_DIR" "$QDRANT_DIR"; do
     [[ -d "$dir" ]] || die "container directory not found: $dir"
     compose_file_exists "$dir" ||
       die "no Compose file found in: $dir"
@@ -214,7 +206,6 @@ confirm_reset() {
 This will permanently erase:
 
   PostgreSQL volume: $POSTGRES_VOLUME
-  Valkey volume:     $VALKEY_VOLUME
   Qdrant data:       $QDRANT_DIR/qdrant_data
   Qdrant snapshots:  $QDRANT_DIR/qdrant_snapshots
   Research blobs:    $EXPECTED_BLOB_ROOT
@@ -288,14 +279,12 @@ fi
 export FIRECRAWL_RESEARCH_PYTHON="$SKILL_ROOT/.venv-research-store/bin/python"
 export RESEARCH_POSTGRES_DIR="$PG_DIR"
 export RESEARCH_QDRANT_DIR="$QDRANT_DIR"
-export RESEARCH_VALKEY_DIR="$VALKEY_DIR"
 
 # shellcheck disable=SC1091
 source "$SKILL_ROOT/scripts/research-env"
 
 [[ -n "${DATABASE_URL:-}" ]] || die "DATABASE_URL did not resolve"
 [[ -n "${QDRANT_URL:-}" ]] || die "QDRANT_URL did not resolve"
-[[ -n "${VALKEY_URL:-}" ]] || die "VALKEY_URL did not resolve"
 [[ -n "${BLOB_ROOT:-}" ]] || die "BLOB_ROOT did not resolve"
 
 assert_exact_path "$BLOB_ROOT" "$EXPECTED_BLOB_ROOT" "BLOB_ROOT"
@@ -320,13 +309,11 @@ fi
 wait_for_workflows_to_stop
 
 log "Stopping datastore containers"
-compose "$VALKEY_DIR" down --remove-orphans
 compose "$QDRANT_DIR" down --remove-orphans
 compose "$PG_DIR" down --remove-orphans
 
 log "Removing datastore state"
 remove_volume_if_present "$POSTGRES_VOLUME"
-remove_volume_if_present "$VALKEY_VOLUME"
 remove_volume_if_present "$QDRANT_RUNTIME_SECRETS_VOLUME"
 
 clear_directory \
@@ -347,27 +334,9 @@ log "Starting clean Qdrant"
 compose "$QDRANT_DIR" up -d --wait \
   --wait-timeout "$COMPOSE_WAIT_TIMEOUT" "$QDRANT_SERVICE"
 
-log "Starting clean Valkey"
-compose "$VALKEY_DIR" up -d --wait \
-  --wait-timeout "$COMPOSE_WAIT_TIMEOUT" "$VALKEY_SERVICE"
-
 log "Checking clean datastore connectivity"
 compose "$PG_DIR" run --rm -T "$PG_PSQL_SERVICE" \
   -Atc 'SELECT current_database(), current_user;' >/dev/null
-
-valkey_ping="$(
-  compose "$VALKEY_DIR" run --rm -T "$VALKEY_CLI_SERVICE" ping |
-    tail -n 1 | tr -d '\r'
-)"
-[[ "$valkey_ping" == "PONG" ]] ||
-  die "Valkey ping failed: $valkey_ping"
-
-valkey_size="$(
-  compose "$VALKEY_DIR" run --rm -T "$VALKEY_CLI_SERVICE" dbsize |
-    tail -n 1 | tr -d '\r'
-)"
-[[ "$valkey_size" == "0" ]] ||
-  die "Valkey database is not empty: dbsize=$valkey_size"
 
 log "Applying current PostgreSQL migrations"
 "$SKILL_ROOT/scripts/research-db" migrate
@@ -505,10 +474,6 @@ Qdrant:
   collection: $(jq -r '.qdrant_projection.collection' <<<"$doctor_json")
   dimension:  $(jq -r '.environment_connectivity.components.embedding.dimension' <<<"$doctor_json")
   points:     0
-
-Valkey:
-  reachable: true
-  initial DB size: 0
 
 Blob corpus:
   root:       $BLOB_ROOT

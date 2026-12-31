@@ -275,7 +275,9 @@ class RetainedReviewService:
                 raise ControllerBlockedError(
                     "PostgreSQL retained-corpus retrieval failed mechanically"
                 )
-            executed_modes.append(execution.executed_mode)
+            executed_modes.append(
+                str(getattr(execution, "executed_mode", "postgres_fts"))
+            )
             found = {str(item["candidate_id"]): item for item in candidates}
             shared = share_between_pages(
                 [(key, str(item["snapshot_id"])) for key, item in found.items()]
