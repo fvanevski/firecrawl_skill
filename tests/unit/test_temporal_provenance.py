@@ -891,12 +891,47 @@ def test_a_labelled_date_on_a_page_is_read(
             "<aside>Related article. Published on 2026-12-08</aside></article>",
             "text/html",
         ),
+        (
+            "<main><article>Guide</article><section><h2>Related articles</h2>"
+            "<p>Published on 2026-12-08</p></section></main>",
+            "text/html",
+        ),
+        (
+            "<main><h2>Related articles</h2><p>Published on 2026-12-08</p></main>",
+            "text/html",
+        ),
+        (
+            "<section><h2>Related articles</h2>"
+            '<time itemprop="datePublished" datetime="2026-12-08">December 8</time>'
+            '<script type="application/ld+json">{"dateModified": "2026-12-08"}</script>'
+            "</section>",
+            "text/html",
+        ),
+        (
+            "<section><h2>Related articles</h2>"
+            "<article><p>Published on 2026-12-07</p></article>"
+            "<article><p>Published on 2026-12-08</p></article></section>",
+            "text/html",
+        ),
         ("# Guide\n\nRelated articles\n\nPublished on 2026-12-08", "text/markdown"),
     ],
 )
 def test_related_articles_do_not_date_the_page(text: str, mime_type: str) -> None:
     signals = extract_document_temporal_signals(text.encode(), mime_type=mime_type)
     assert signals["published_at"] is None
+    assert signals["updated_at"] is None
+
+
+def test_page_date_after_related_section_is_still_read() -> None:
+    html = (
+        "<main><section><h2>Related articles</h2>"
+        "<article><p>Published on 2026-12-07</p></article>"
+        "<article><h2>Another post</h2><p>Published on 2026-12-08</p></article>"
+        "</section><p>Last updated: 2026-12-09</p></main>"
+    )
+    signals = extract_document_temporal_signals(html.encode(), mime_type="text/html")
+    assert signals["published_at"] is None
+    assert str(signals["updated_at"] or "")[:10] == "2026-12-09"
 
 
 @pytest.mark.parametrize(
@@ -910,6 +945,21 @@ def test_related_articles_do_not_date_the_page(text: str, mime_type: str) -> Non
             '<meta property="article:modified_time" content="2026-12-08">'
             "<p>Documentation built on 2026-12-08.</p>",
             "text/html",
+        ),
+        (
+            '<meta property="article:modified_time" content="2026-12-08">'
+            "<footer>Documentation built on December 8, 2026.</footer>",
+            "text/html",
+        ),
+        (
+            '<meta property="article:modified_time" content="2026-12-08">'
+            "<aside>Documentation build last updated: 2026-12-08</aside>",
+            "text/html",
+        ),
+        (
+            "# Guide\n\nLast updated: 2026-12-08\n\n## See also\n\nAttachment\n\n"
+            "Documentation build last updated: 2026-12-08",
+            "text/markdown",
         ),
     ],
 )

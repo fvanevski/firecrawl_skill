@@ -30,15 +30,13 @@ _UPDATE_KEYS = (
     "dateUpdated",
 )
 _JSON_LD_KEYS = ("jsonLd", "jsonld", "json_ld", "structuredData", "structured_data")
-_JSON_LD_SCRIPT = re.compile(
-    r"<script[^>]+type=[\"']application/ld\+json[\"'][^>]*>(?P<body>.*?)</script>",
-    re.IGNORECASE | re.DOTALL,
-)
-_VISIBLE_UPDATE = re.compile(
-    r"\b(?:last\s+updated|updated)\s*(?:on\s+|:\s*|-\s*)?"
+_VISIBLE_DATE_VALUE = (
     r"(?P<value>(?:\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?"
     r"|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
-    r"\s+\d{1,2},\s+\d{4}(?:\s+(?:at\s+)?\d{1,2}:\d{2}\s*(?:AM|PM))?))",
+    r"\s+\d{1,2},\s+\d{4}(?:\s+(?:at\s+)?\d{1,2}:\d{2}\s*(?:AM|PM))?))"
+)
+_VISIBLE_UPDATE = re.compile(
+    r"\b(?:last\s+updated|updated)\s*(?:on\s+|:\s*|-\s*)?" + _VISIBLE_DATE_VALUE,
     re.IGNORECASE,
 )
 # Generated output can say "last updated" even though only the site was rebuilt.
@@ -50,8 +48,11 @@ _BUILD_SUFFIX = re.compile(
     re.IGNORECASE,
 )
 _BUILT_ON = re.compile(
-    r"\b" + _BUILD_SUBJECT + r"\s+(?:built|generated)\s+on\s+"
-    r"(?P<value>[0-9]{4}-[0-9]{2}-[0-9]{2})\b",
+    r"\b"
+    + _BUILD_SUBJECT
+    + r"\s+(?:built|generated)\s+on\s+"
+    + _VISIBLE_DATE_VALUE
+    + r"\b",
     re.IGNORECASE,
 )
 _RELATED_SECTIONS = re.compile(
@@ -59,14 +60,14 @@ _RELATED_SECTIONS = re.compile(
     r"recommended(?: articles?| reading)|further reading|see also)",
     re.IGNORECASE,
 )
-_NON_CONTENT_HTML = frozenset({"aside", "nav", "script", "style"})
+_HIDDEN_HTML = frozenset({"script", "style"})
+_NON_CONTENT_HTML = _HIDDEN_HTML | {"aside", "nav"}
+_HTML_HEADINGS = frozenset(f"h{level}" for level in range(1, 7))
+_HTML_SECTIONS = frozenset({"main", "article", "section"})
 
 
 _VISIBLE_PUBLICATION = re.compile(
-    r"\bpublished\s*(?:on\s+|:\s*|-\s*)?"
-    r"(?P<value>(?:\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?"
-    r"|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
-    r"\s+\d{1,2},\s+\d{4}(?:\s+(?:at\s+)?\d{1,2}:\d{2}\s*(?:AM|PM))?))",
+    r"\bpublished\s*(?:on\s+|:\s*|-\s*)?" + _VISIBLE_DATE_VALUE,
     re.IGNORECASE,
 )
 _PUBLICATION_MARKERS = {
@@ -565,13 +566,17 @@ def _collect_markdown_signals(
     github_context = _github_issue_or_pr_context(source_context)
     signal_lines = _markdown_signal_lines(text)
     if github_context is None:
-        page_lines = _page_date_lines(
-            [(index, line) for index, (_, line) in enumerate(signal_lines)]
-        )
+        indexed_lines = [(index, line) for index, (_, line) in enumerate(signal_lines)]
+        build_by_line = {
+            index: dates
+            for index, line in indexed_lines
+            if (dates := _build_dates(line))
+        }
+        build_dates = set().union(*build_by_line.values())
+        page_lines = _page_date_lines(indexed_lines)
         for index, line in page_lines:
             update_match = _MARKDOWN_UPDATE_LINE.fullmatch(line)
-            line_builds = _build_dates(line)
-            build_dates.update(line_builds)
+            line_builds = build_by_line.get(index)
             if update_match is not None and not line_builds:
                 _signal_with_context(
                     updates,
@@ -704,71 +709,130 @@ class _TemporalHTMLParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.publications: list[dict[str, Any]] = []
         self.updates: list[dict[str, Any]] = []
+        self.json_scripts: list[list[str]] = []
         self.text_parts: list[str] = []
+        self.build_text_parts: list[str] = []
+        self.heading_parts: list[str] | None = None
+        self.heading_level: int | None = None
+        self.active_script: list[str] | None = None
         self.non_content_depth = 0
-
-    @staticmethod
-    def _attrs(attrs: list[tuple[str, str | None]]) -> dict[str, str]:
-        return {str(key).casefold(): str(value or "") for key, value in attrs}
+        self.hidden_depth = 0
+        self.section_depth = 0
+        self.related_level: int | None = None
+        self.related_section_depth: int | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        values = self._attrs(attrs)
-        lowered = tag.casefold()
-        if lowered in _NON_CONTENT_HTML:
+        values = {key: value or "" for key, value in attrs}
+        if tag in _HIDDEN_HTML:
+            if (
+                tag == "script"
+                and not self.non_content_depth
+                and self.related_level is None
+                and values.get("type", "").casefold() == "application/ld+json"
+            ):
+                self.active_script = []
+                self.json_scripts.append(self.active_script)
+            self.hidden_depth += 1
+            self.build_text_parts.append("|")
+        if tag in _NON_CONTENT_HTML:
             if not self.non_content_depth:
                 self.text_parts.append("|")
             self.non_content_depth += 1
         if self.non_content_depth:
             return
+        if tag in _HTML_SECTIONS:
+            self.section_depth += 1
+        if tag in _HTML_HEADINGS:
+            self.heading_level = int(tag[1])
+            self.heading_parts = []
+        if (
+            tag not in {"meta", "time"}
+            or self.heading_parts is not None
+            or self.related_level is not None
+        ):
+            return
         marker = (
             values.get("property") or values.get("itemprop") or values.get("name") or ""
         ).casefold()
-        if lowered == "meta":
-            content = values.get("content")
-            if marker in _PUBLICATION_MARKERS:
-                _signal(
-                    self.publications,
-                    signal_class="publication",
-                    source="html_meta",
-                    field=marker,
-                    value=content,
-                )
-            elif marker in _UPDATE_MARKERS:
-                _signal(
-                    self.updates,
-                    signal_class="update",
-                    source="html_meta",
-                    field=marker,
-                    value=content,
-                )
-        elif lowered == "time":
-            temporal = values.get("datetime")
-            if marker in _PUBLICATION_MARKERS:
-                _signal(
-                    self.publications,
-                    signal_class="publication",
-                    source="html_time",
-                    field=marker,
-                    value=temporal,
-                )
-            elif marker in _UPDATE_MARKERS:
-                _signal(
-                    self.updates,
-                    signal_class="update",
-                    source="html_time",
-                    field=marker,
-                    value=temporal,
-                )
+        if marker in _PUBLICATION_MARKERS:
+            field = "content" if tag == "meta" else "datetime"
+            _signal(
+                self.publications,
+                signal_class="publication",
+                source=f"html_{tag}",
+                field=marker,
+                value=values.get(field),
+            )
+        elif marker in _UPDATE_MARKERS:
+            field = "content" if tag == "meta" else "datetime"
+            _signal(
+                self.updates,
+                signal_class="update",
+                source=f"html_{tag}",
+                field=marker,
+                value=values.get(field),
+            )
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.casefold() in _NON_CONTENT_HTML and self.non_content_depth:
-            self.non_content_depth -= 1
-
-    def handle_data(self, data: str) -> None:
+        if tag == "script":
+            self.active_script = None
+        if tag in _HIDDEN_HTML:
+            self.hidden_depth = max(0, self.hidden_depth - 1)
+            self.build_text_parts.append("|")
+        if tag in _NON_CONTENT_HTML:
+            self.non_content_depth = max(0, self.non_content_depth - 1)
+            return
         if self.non_content_depth:
             return
+        if tag in _HTML_HEADINGS and self.heading_parts is not None:
+            heading = " ".join(self.heading_parts)
+            level = self.heading_level or 6
+            self.heading_parts = None
+            self.heading_level = None
+            if _RELATED_SECTIONS.fullmatch(heading.strip("#: _")):
+                if self.related_level is None:
+                    self.related_level = level
+                    self.related_section_depth = self.section_depth
+                return
+            if (
+                self.related_level is not None
+                and self.section_depth == self.related_section_depth
+                and level <= self.related_level
+            ):
+                self.related_level = None
+                self.related_section_depth = None
+            if self.related_level is None and heading:
+                self.text_parts.append(heading)
+        if tag in _HTML_SECTIONS:
+            self.section_depth = max(0, self.section_depth - 1)
+            self.build_text_parts.append("|")
+            if (
+                self.related_section_depth is not None
+                and self.section_depth < self.related_section_depth
+            ):
+                self.related_level = None
+                self.related_section_depth = None
+
+    def handle_data(self, data: str) -> None:
+        if self.active_script is not None:
+            self.active_script.append(data)
+            return
         text = " ".join(data.split())
-        if text:
+        if not text:
+            return
+        if not self.hidden_depth:
+            self.build_text_parts.append(text)
+        if self.non_content_depth:
+            return
+        if self.heading_parts is not None:
+            self.heading_parts.append(text)
+            return
+        if _RELATED_SECTIONS.fullmatch(text.strip("#: _")):
+            if self.related_level is None:
+                self.related_level = 6
+                self.related_section_depth = self.section_depth
+            return
+        if self.related_level is None:
             self.text_parts.append(text)
 
 
@@ -885,9 +949,9 @@ def extract_document_temporal_signals(
         parser.feed(text)
         publications.extend(parser.publications)
         updates.extend(parser.updates)
-        for script_index, match in enumerate(_JSON_LD_SCRIPT.finditer(text)):
+        for script_index, parts in enumerate(parser.json_scripts):
             for structured_index, structured in enumerate(
-                _structured_values(match.group("body"))
+                _structured_values("".join(parts))
             ):
                 source = f"document_json_ld:{script_index}:{structured_index}"
                 pub, upd = _mapping_signals(structured, source=source)
@@ -898,7 +962,7 @@ def extract_document_temporal_signals(
                     if segment is not None:
                         structured_segments.append(segment)
         visible = " ".join(parser.text_parts)
-        build_dates = _build_dates(visible)
+        build_dates = _build_dates(" ".join(parser.build_text_parts))
         if not updates:
             match = next(
                 (
