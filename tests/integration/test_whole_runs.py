@@ -2095,13 +2095,37 @@ def test_an_official_answer_keeps_the_conflicting_page_in_the_handoff(lab: Any) 
     world.secondary_pages.add(message)
     world.disputing = OTHER_ANSWER
     result = lab(world).run("run", QUESTION)
-    _assert_completed(result, world, ANSWER)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
     ready = result["handoff"]["citation_ready"]
+    assert ready["claims"][0]["statement"] == ANSWER
+    assert ready["claims"][0]["semantic_status"] == "contradicted"
     urls = {p["passage_ref"]: p["source_url"] for p in ready["passages"]}
     assert {
         urls[b["passage_refs"][0]]: b["relationship"] for b in ready["bindings"]
     } == {manual: "supports", message: "contradicts"}
     assert OTHER_ANSWER in ready["claims"][0]["uncertainty"]
+
+
+def test_multi_question_run_requires_primary_source_for_every_answer(lab: Any) -> None:
+    official_page = "https://zeddb.example/docs"
+    blog_page = "https://hosting.example/blog"
+    world = World(
+        {QUESTION: ANSWER, SECOND_QUESTION: SECOND_ANSWER},
+        [{official_page: ANSWER, blog_page: SECOND_ANSWER}],
+    )
+    world.secondary_pages.add(blog_page)
+    result = lab(world).run("run", BOTH)
+    assert result["lifecycle_state"] == "partial", result
+    assert result["objective_satisfied"] is False
+    assert ANSWER in _statements(result)
+    assert SECOND_ANSWER in _statements(result)
+    unresolved = result["handoff"]["unresolved_items"]
+    assert any(
+        item["item_type"] == "source_requirement"
+        and "not every answer cites" in item["remaining_gap"]
+        for item in unresolved
+    ), unresolved
 
 
 def test_only_the_undisputed_question_gets_another_search(lab: Any) -> None:

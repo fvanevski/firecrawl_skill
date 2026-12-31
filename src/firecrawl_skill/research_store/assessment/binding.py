@@ -74,8 +74,11 @@ _SOURCE = (
     "the product, maintains the official count or publishes the original finding? "
     "Give their name and the root URLs of their own relevant publications. Include "
     "the exact subdomain or, on a code host, the project repository. A distributor, "
-    "consultancy, mirror or news reporter does not own someone else's fact. If there "
-    "is no identifiable primary publisher, leave owner and publications empty. "
+    "packager, consultancy, mirror, aggregator or news reporter does not own "
+    "someone else's fact or upstream project. Facts of nature, geography, history, "
+    "general algorithms or encyclopedic trivia have no single owner: leave owner "
+    "and publications empty (never name Wikipedia, Britannica or another "
+    "encyclopedia as owner). "
     "An independent study or measurement is primary for its own published findings "
     "only if the question asks for that study or that publisher's figure. "
     "For a vendor-maintained product, the vendor's documentation and first-party "
@@ -87,6 +90,22 @@ _SOURCE = (
     "owner, even on the same host. Judge what each page says independently of who "
     "published it. "
 )
+
+_NON_OWNER_DOMAINS = (
+    "wikipedia.org",
+    "britannica.com",
+    "worldhistory.org",
+)
+
+
+def _is_non_owner_host(address: str) -> bool:
+    try:
+        host = (urlsplit(address).hostname or "").casefold()
+    except ValueError:
+        return False
+    return any(
+        host == domain or host.endswith("." + domain) for domain in _NON_OWNER_DOMAINS
+    )
 
 
 def _published_at(address: str, publication: str) -> bool:
@@ -112,14 +131,14 @@ def _published_at(address: str, publication: str) -> bool:
             return False
     except ValueError:
         return False
-    path = root.path.rstrip("/")
-    page_path = page.path
     if hosts[0] in {"github.com", "gitlab.com"}:
+        path = root.path.rstrip("/")
         if len(path.strip("/").split("/")) < 2:
             return False
         path = path.casefold()
-        page_path = page_path.casefold()
-    return not path or page_path == path or page_path.startswith(path + "/")
+        page_path = page.path.casefold()
+        return page_path == path or page_path.startswith(path + "/")
+    return True
 
 
 def _primary_passages(
@@ -131,6 +150,7 @@ def _primary_passages(
         pid
         for pid, statement in evaluation["statements"].items()
         if statement["issued"]
+        and not _is_non_owner_host(addresses[pid])
         and any(
             _published_at(addresses[pid], site) for site in evaluation["publications"]
         )
@@ -168,8 +188,6 @@ def _disagreement(
     evaluation: Mapping[str, Any],
     cited: Collection[str],
     today: str,
-    *,
-    show_undated: bool = False,
 ) -> tuple[bool, list[str]]:
     """Return the passages that give another answer, and whether they are newer.
 
@@ -202,50 +220,10 @@ def _disagreement(
             disputing.append(passage_id)
         elif days and last < days[0] <= now:
             newer.append(passage_id)
-        elif first <= days[0] <= now if days else (show_undated or not dates):
+        elif first <= days[0] <= now if days else not dates:
             disputing.append(passage_id)
         # Otherwise it may be an older state of something that has changed since.
     return bool(newer), newer or disputing
-
-
-def _replacement_source(
-    evaluation: Mapping[str, Any], cited: Collection[str], primary: set[str], today: str
-) -> str | None:
-    """Choose a primary passage for one recheck of a mixed or secondary draft."""
-    if not primary or set(cited) <= primary:
-        return None
-    _, conflicts = _disagreement(evaluation, cited, today)
-    if not conflicts:
-        return None
-    statements = evaluation["statements"]
-    agreeing = {pid for pid in primary if statements[pid]["compared"] == "same"}
-    opposing = primary.intersection(conflicts)
-    if agreeing and opposing:
-        return None
-    return next(
-        (
-            pid
-            for pid in statements
-            if pid in (agreeing or opposing) and statements[pid]["says"].strip()
-        ),
-        None,
-    )
-
-
-def _supported_by_primary(
-    evaluation: Mapping[str, Any], cited: Collection[str], primary: set[str]
-) -> bool:
-    return (
-        set(cited) <= primary
-        and evaluation["all_stated"]
-        and evaluation["answers_question"]
-        and not evaluation["outdated"]
-        and evaluation["semantic_status"] in ANSWERING_STATUSES
-        and all(
-            binding["relationship"] == "supports" for binding in evaluation["bindings"]
-        )
-        and all(evaluation["statements"][pid]["compared"] == "same" for pid in cited)
-    )
 
 
 def _removed(before: str, after: str) -> str:
@@ -379,48 +357,6 @@ class ClaimBindingService:
                     for cid, evaluation in evaluations.items()
                 }
             )
-            proposals = []
-            proposal_sources = {}
-            for claim in claims if compare_with_others else ():
-                cid = claim["claim_id"]
-                source = _replacement_source(
-                    evaluations[cid], required[cid], primary_sources[cid], today
-                )
-                if source:
-                    proposals.append(
-                        dict(
-                            claim,
-                            statement=evaluations[cid]["statements"][source]["says"],
-                        )
-                    )
-                    proposal_sources[cid] = [source]
-            if proposals:
-                verified = check(
-                    claims=proposals,
-                    required=proposal_sources,
-                    idempotency_key=f"{key}-primary",
-                )
-                by_id = {claim["claim_id"]: claim for claim in claims}
-                for proposal in proposals:
-                    cid = proposal["claim_id"]
-                    review = verified[cid]
-                    official = _primary_passages(review, addresses)
-                    sources = proposal_sources[cid]
-                    # If the proposed answer fails, or the other side disappears
-                    # when checked again, keep the original disagreement.
-                    newer, conflicts = _disagreement(
-                        review, sources, today, show_undated=True
-                    )
-                    if (
-                        conflicts
-                        and not newer
-                        and _supported_by_primary(review, sources, official)
-                    ):
-                        by_id[cid]["statement"] = proposal["statement"]
-                        evaluations[cid] = review
-                        primary_sources[cid] = official
-                        required[cid] = sources
-                        notes.pop(cid, None)
         return self._store_evaluations(
             packet_dict=packet_dict,
             evaluations=evaluations,
@@ -791,39 +727,17 @@ class ClaimBindingService:
                 said = said or ["the passages do not state the answer"]
             primary = (preferred or {}).get(claim_id_value, set())
             sources = cited[claim_id_value]
-            newer, others = _disagreement(
-                evaluation,
-                sources,
-                today,
-                show_undated=bool(primary) and set(sources) <= primary,
-            )
+            newer, others = _disagreement(evaluation, sources, today)
             if answers and others:
-                settled = (
-                    not newer
-                    and _supported_by_primary(
-                        evaluation, cited[claim_id_value], primary
-                    )
-                    and not any(
-                        pid in primary and st["compared"] == "different"
-                        for pid, st in evaluation["statements"].items()
-                    )
-                )
-                if not settled:
-                    semantic_status = (
-                        SemanticStatus.UNSUPPORTED
-                        if newer
-                        else SemanticStatus.CONTRADICTED
-                    ).value
+                semantic_status = (
+                    SemanticStatus.UNSUPPORTED if newer else SemanticStatus.CONTRADICTED
+                ).value
                 found = {
                     passage_id: f"{addresses[passage_id]} says: "
                     + evaluation["statements"][passage_id]["says"]
                     for passage_id in others
                 }
                 kind = "a newer page" if newer else "another page"
-                if settled:
-                    kind = (
-                        "the primary source supports this answer, but a secondary page"
-                    )
                 said = [
                     f"{kind} gives another answer: {'; '.join(found.values())}",
                     *said,

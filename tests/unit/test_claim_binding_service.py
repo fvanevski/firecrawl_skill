@@ -345,12 +345,12 @@ def test_old_evidence_is_only_a_gap_for_changing_facts(
 @pytest.mark.parametrize(
     ("cite_manual", "changes", "status"),
     [
-        (True, False, "supported"),
-        (False, False, "supported"),
+        (True, False, "contradicted"),
+        (False, False, "contradicted"),
         (True, True, "unsupported"),
     ],
 )
-def test_manual_settles_stable_answer_and_keeps_conflicting_blog(
+def test_primary_source_is_tracked_without_suppressing_disagreements(
     service, mock_packet, ids, monkeypatch, cite_manual, changes, status
 ):
     claim, manual, blog = ids
@@ -396,14 +396,83 @@ def test_manual_settles_stable_answer_and_keeps_conflicting_blog(
         required_passage_ids_by_claim={claim: [manual if cite_manual else blog]},
     )
     packet = service.evidence.persisted[0]
-    assert packet.claims[0].statement == "4141"
     assert packet.claims[0].semantic_status == status
+    assert primary[claim] == {manual}
+    other_id = blog if cite_manual else manual
+    expected_other = "1234" if cite_manual else "4141"
     assert {
         str(b.passage_ids[0]): b.relationship.value
         for b in packet.claim_evidence_bindings
-    } == {manual: "supports", blog: "contradicts"}
-    assert primary[claim] == {manual}
-    assert "1234" in packet.claims[0].uncertainty
+    } == {manual if cite_manual else blog: "supports", other_id: "contradicts"}
+    assert expected_other in packet.claims[0].uncertainty
+
+
+def test_encyclopedias_never_count_as_primary_sources():
+    from firecrawl_skill.research_store.assessment.binding import _primary_passages
+
+    evaluation = {
+        "owner": "Wikipedia",
+        "publications": [
+            "https://en.wikipedia.org/wiki/Oder",
+            "https://www.britannica.com/place/Nile-River",
+        ],
+        "statements": {
+            "p1": {"issued": True},
+            "p2": {"issued": True},
+        },
+    }
+    addresses = {
+        "p1": "https://en.wikipedia.org/wiki/Oder",
+        "p2": "https://www.britannica.com/place/Nile-River",
+    }
+    assert _primary_passages(evaluation, addresses) == set()
+
+
+def test_undated_secondary_page_does_not_dispute_dated_changing_primary_answer(
+    service, mock_packet, ids, monkeypatch
+):
+    claim, nasa, blog = ids
+    mock_packet["passages"][0]["source_url"] = "https://science.nasa.gov/saturn/moons"
+    mock_packet["passages"][1]["source_url"] = "https://omnisolveatlas.com/moons"
+    mock_packet["claims"][0]["statement"] = "Saturn has 293 confirmed moons."
+
+    def answer(**kwargs):
+        evaluation = _evaluation(
+            {nasa: _judged()},
+            changes=True,
+            statements={
+                nasa: _says("same", "2026-08", says="293 confirmed moons")
+                | {"issued": True},
+                blog: _says("different", "", says="146 moons") | {"issued": False},
+            },
+        ) | {
+            "owner": "NASA",
+            "publications": ["https://science.nasa.gov/saturn/moons"],
+        }
+        return HostArtifactResult(
+            value={"evaluations": {claim: evaluation}},
+            provenance={},
+            attempts=(),
+            error="",
+        )
+
+    monkeypatch.setattr(
+        "firecrawl_skill.research_store.assessment.binding.call_structured", answer
+    )
+    primary = {}
+    service.evaluate_claims(
+        UUID(mock_packet["run_id"]),
+        1,
+        "claim-binding-v4",
+        "test",
+        questions={claim: "How many confirmed moons does Saturn have?"},
+        today="2026-12-30",
+        primary_sources=primary,
+        required_passage_ids_by_claim={claim: [nasa]},
+    )
+    packet = service.evidence.persisted[0]
+    assert packet.claims[0].semantic_status == "supported"
+    assert primary[claim] == {nasa}
 
 
 def test_two_cited_passages_that_disagree_dispute_the_answer(service, check, ids):
@@ -593,3 +662,36 @@ def test_published_at_matches_mixed_case_repository_paths():
         "https://github.com/Redis/Redis-Py/blob/main/README.md",
         "https://github.com/redis/redis",
     )
+
+
+def test_published_at_matches_versioned_docs_on_same_host_and_rejects_unissued():
+    from firecrawl_skill.research_store.assessment.binding import (
+        _primary_passages,
+        _published_at,
+    )
+
+    assert _published_at(
+        "https://dev.mysql.com/doc/refman/9.7/en/server-system-variables.html",
+        "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html",
+    )
+    assert _published_at(
+        "https://www.postgresql.org/docs/19/limits.html",
+        "https://www.postgresql.org/docs/current/limits.html",
+    )
+    assert not _published_at(
+        "https://blog.mysql.com/post",
+        "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html",
+    )
+    evaluation = {
+        "owner": "PostgreSQL Global Development Group",
+        "publications": ["https://www.postgresql.org/docs/current/limits.html"],
+        "statements": {
+            "manual": {"issued": True},
+            "list_post": {"issued": False},
+        },
+    }
+    addresses = {
+        "manual": "https://www.postgresql.org/docs/19/limits.html",
+        "list_post": "https://www.postgresql.org/message-id/12345",
+    }
+    assert _primary_passages(evaluation, addresses) == {"manual"}
