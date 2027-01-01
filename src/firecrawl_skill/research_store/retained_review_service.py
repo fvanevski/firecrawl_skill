@@ -8,7 +8,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from firecrawl_skill.research_domain import serialize_model
@@ -21,7 +20,10 @@ from .evidence_preparation_service import (
     EvidencePreparationError,
     EvidencePreparationService,
 )
-from .exact_source_authority import ExactSourceCoverageUnsatisfied
+from .exact_source_authority import (
+    ExactSourceCoverageUnsatisfied,
+    is_low_authority_mirror_or_archive,
+)
 from .read_models import ExtractedAssetRecord
 from .research_controller_contract import (
     ControllerBlockedError,
@@ -47,47 +49,7 @@ MIN_RETAINED_RERANKER_SCORE = 0.25
 # retained review was insufficient and the run proceeded to web acquisition.
 MAX_CARRIED_RETAINED_ASSETS = 8
 
-_MAILING_LIST_HOSTS = frozenset(
-    {"mail-archive.com", "www.mail-archive.com", "marc.info", "groups.google.com"}
-)
-_PREVIEW_HOST_SUFFIXES = (".netlify.app", ".vercel.app", ".pages.dev")
-_CODE_HOSTS = frozenset({"github.com", "raw.githubusercontent.com", "gitlab.com"})
-_CONFIG_FILE_SUFFIXES = (".conf", ".ini", ".cfg", ".yaml", ".yml", ".toml")
-
-
-def _is_low_authority_retained_url(url: str) -> bool:
-    """Return whether a retained URL is a mailing-list archive, preview, or 3rd-party config mirror."""
-    try:
-        parsed = urlsplit(url)
-    except ValueError:
-        return False
-    host = (parsed.hostname or "").casefold().removeprefix("www.")
-    path = (parsed.path or "").casefold()
-    if not host:
-        return False
-    if (
-        host.startswith("lists.")
-        or host in _MAILING_LIST_HOSTS
-        or "/message-id/" in path
-        or "/pipermail/" in path
-        or "/lists/" in path
-    ):
-        return True
-    if any(host.endswith(suffix) for suffix in _PREVIEW_HOST_SUFFIXES):
-        subdomain = host.split(".", 1)[0]
-        if "--" in subdomain:
-            return True
-    if host in _CODE_HOSTS and path.endswith(_CONFIG_FILE_SUFFIXES):
-        parts = [part for part in path.split("/") if part]
-        if len(parts) >= 2:
-            owner, repo = parts[0], parts[1]
-            if (
-                owner != repo
-                and not repo.startswith(f"{owner}-")
-                and not owner.startswith(f"{repo}-")
-            ):
-                return True
-    return False
+_is_low_authority_retained_url = is_low_authority_mirror_or_archive
 
 
 def _filter_retained_candidates(

@@ -551,6 +551,55 @@ def test_pointer_only_answer_flagged_not_answering_becomes_unsupported(
     assert "do not state the answer" in packet.claims[0].uncertainty
 
 
+@pytest.mark.parametrize(
+    ("cited_url", "other_url", "expected_status"),
+    [
+        (
+            "https://www.postgresql.org/docs/current/limits.html",
+            "https://www.postgresql.org/docs/9.6/limits.html",
+            "supported",
+        ),
+        (
+            "https://www.postgresql.org/docs/current/limits.html",
+            "https://www.postgresql.org/message-id/20040101.abc@example.org",
+            "supported",
+        ),
+        (
+            "https://redis.io/docs/latest/develop/reference/eviction",
+            "https://github.com/nexcess/whitepaper-v1-configs/blob/master/redis/redis.conf",
+            "supported",
+        ),
+        (
+            "https://redis.io/docs/latest/develop/reference/eviction",
+            "https://server-guides.example/redis-eviction",
+            "contradicted",
+        ),
+    ],
+)
+def test_superseded_docs_and_low_authority_mirrors_do_not_dispute_current_docs(
+    service,
+    mock_packet,
+    check,
+    ids,
+    cited_url: str,
+    other_url: str,
+    expected_status: str,
+):
+    claim, one, two = ids
+    mock_packet["passages"][0]["source_url"] = cited_url
+    mock_packet["passages"][1]["source_url"] = other_url
+    evaluation = _evaluation(
+        {one: _judged()},
+        statements={
+            one: _says("same"),
+            two: _says("different", says="an older value"),
+        },
+    )
+    check({"evaluations": {claim: evaluation}}, {claim: [one]})
+    (packet,) = service.evidence.persisted
+    assert packet.claims[0].semantic_status == expected_status
+
+
 def test_two_cited_passages_that_disagree_dispute_the_answer(service, check, ids):
     claim, one, two = ids
     statements = {one: _says("same"), two: _says("different", says="the opposite")}
