@@ -119,6 +119,38 @@ def test_official_domain_follow_up_queries_dedupes_and_adds_owner_fallback() -> 
     assert not deduped[0]["query"].startswith("site:postgresql.org ")
 
 
+def test_official_domain_follow_up_merges_same_domain_hints_when_budget_tight() -> None:
+    spec = _spec_with_questions(
+        "What is the default port for Redis?",
+        "What is the default maxmemory-policy in Redis?",
+        "How many numbered databases does Redis have by default?",
+    )
+    hints = [
+        {
+            "question_id": str(q.question_id),
+            "question": q.text,
+            "owner": "Redis (redis.io)",
+            "sites": ["redis.io"],
+        }
+        for q in spec.questions
+    ]
+    queries = _official_domain_follow_up_queries(
+        spec_model=spec,
+        missing_primary_hints=hints,
+        already_run=set(),
+        max_queries=1,
+    )
+    assert len(queries) == 1
+    q = queries[0]
+    assert q["query"].startswith("site:redis.io ")
+    assert "port" in q["query"].casefold()
+    assert "maxmemory-policy" in q["query"].casefold()
+    assert "databases" in q["query"].casefold()
+    assert set(q["target_question_ids"]) == {
+        str(item.question_id) for item in spec.questions
+    }
+
+
 def test_coverage_review_skips_llm_planner_when_only_source_requirement_open() -> None:
     spec = _spec_with_questions("What is the default port of Redis?")
     qid = str(spec.questions[0].question_id)

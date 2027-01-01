@@ -141,12 +141,7 @@ def _published_at(address: str, publication: str) -> bool:
                 return False
             host = url.hostname.removeprefix("www.")
             hosts.append("github.com" if host == "raw.githubusercontent.com" else host)
-        if (
-            hosts[0] != hosts[1]
-            or root.port != page.port
-            or root.query
-            or root.fragment
-        ):
+        if hosts[0] != hosts[1] or root.port != page.port:
             return False
     except ValueError:
         return False

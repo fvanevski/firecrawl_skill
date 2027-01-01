@@ -311,11 +311,17 @@ def test_candidate_cards_and_semantic_labeling_are_compact_and_capped(
     assert "domain" not in cards[0]
 
     captured_count: list[int] = []
+    captured_rationale_schema: list[object] = []
 
     def fake_call(**kwargs: object) -> object:
         fixture = kwargs["deterministic_fixture"]
+        schema = kwargs["schema"]
         assert isinstance(fixture, dict)
+        assert isinstance(schema, dict)
         captured_count.append(len(fixture["labels"]))
+        captured_rationale_schema.append(
+            schema["properties"]["labels"]["items"]["properties"]["rationale"]
+        )
         return type(
             "R",
             (),
@@ -329,12 +335,16 @@ def test_candidate_cards_and_semantic_labeling_are_compact_and_capped(
         )()
 
     monkeypatch.setattr(csp, "call_authorized_structured", fake_call)
+    svc = MagicMock()
+    svc.host_artifact_supplier = None
     labels, _prov = csp.semantic_candidate_labels(
         candidates=cands,
         spec=_spec("PostgreSQL limits"),
-        semantic_service=MagicMock(),
+        semantic_service=svc,
         semantic_context={},
     )
 
+    assert csp.MAX_LABELED_CANDIDATES == 12
     assert captured_count == [csp.MAX_LABELED_CANDIDATES]
+    assert captured_rationale_schema == [{"const": ""}]
     assert len(labels) == 25
