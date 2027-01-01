@@ -509,6 +509,12 @@ class _MemoryEvidence:
             "payload": to_dict(packet),
         }
 
+    def next_packet_revision(self, _run_id: UUID) -> int:
+        return max(self.packets, default=0) + 1
+
+    def group_packet(self, packet: Any) -> Any:
+        return packet
+
     def group_evidence(self, _run_id: UUID, revision: int | None = None) -> int:
         if revision is None:
             return max(self.packets)
