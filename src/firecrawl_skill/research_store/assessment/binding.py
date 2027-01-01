@@ -17,8 +17,13 @@ from firecrawl_skill.research_domain.models import EvidenceRelationship, Semanti
 from firecrawl_skill.research_domain.registry import load_model
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
+from ..acquisition.adapters.page_fallback import DEFAULT_EXCLUDED_HOSTS
 from ..authorized_semantic import call_authorized_structured as call_structured
-from ..exact_source_authority import ANSWERING_STATUSES, is_superseded_doc_url
+from ..exact_source_authority import (
+    ANSWERING_STATUSES,
+    is_low_authority_mirror_or_archive,
+    is_superseded_doc_url,
+)
 from ..semantic_service import (
     SemanticCallService,
     UnusableModelAnswer,
@@ -153,6 +158,42 @@ def _published_at(address: str, publication: str) -> bool:
         page_path = page.path.casefold()
         return page_path == path or page_path.startswith(path + "/")
     return True
+
+
+def _extract_primary_hint(evaluation: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Extract clean official domains and owning organization for follow-up queries."""
+    if _claim_has_no_owner(evaluation):
+        return None
+    owner = str(evaluation.get("owner") or "").strip()
+    sites: list[str] = []
+    seen: set[str] = set()
+    for raw in evaluation.get("publications") or ():
+        candidate = str(raw or "").strip()
+        if not candidate:
+            continue
+        if "://" not in candidate:
+            candidate = f"https://{candidate}"
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            continue
+        host = (parsed.hostname or "").strip().lower().removeprefix("www.")
+        if not host or "." not in host or any(ch.isspace() for ch in host):
+            continue
+        if _is_non_owner_host(f"https://{host}/"):
+            continue
+        if is_low_authority_mirror_or_archive(f"https://{host}/"):
+            continue
+        if any(
+            host == excl or host.endswith("." + excl) for excl in DEFAULT_EXCLUDED_HOSTS
+        ):
+            continue
+        if host not in seen:
+            seen.add(host)
+            sites.append(host)
+    if not owner and not sites:
+        return None
+    return {"owner": owner, "sites": tuple(sites)}
 
 
 def _primary_passages(
@@ -297,6 +338,7 @@ class ClaimBindingService:
         compare_with_others: bool = True,
         primary_sources: dict[str, set[str]] | None = None,
         unowned_claims: set[str] | None = None,
+        primary_hints: dict[str, dict[str, Any]] | None = None,
         idempotency_key: str | None = None,
     ) -> int:
         """Check each claim against its passages, and take out what they lack.
@@ -390,6 +432,13 @@ class ClaimBindingService:
                     for cid, evaluation in evaluations.items()
                     if _claim_has_no_owner(evaluation)
                 )
+            if primary_hints is not None:
+                for cid, evaluation in evaluations.items():
+                    if primary_sources.get(cid):
+                        continue
+                    hint = _extract_primary_hint(evaluation)
+                    if hint is not None:
+                        primary_hints[cid] = hint
         return self._store_evaluations(
             packet_dict=packet_dict,
             evaluations=evaluations,

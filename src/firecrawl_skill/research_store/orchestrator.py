@@ -24,9 +24,10 @@ accepts already-composed collaborators.
 from __future__ import annotations
 
 import logging
+import re
 import time
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from collections.abc import Callable, Collection
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -508,6 +509,7 @@ class EvidencePreparationStage:
         context["evidence_packet_revision"] = prepared.packet_revision
         context["evidence_packet_coverage_revision"] = prepared.coverage_revision
         context["evidence_packet_coverage_status"] = prepared.coverage_status
+        context["missing_primary_hints"] = list(prepared.missing_primary_hints)
         return StageResult.ok(
             "evidence_preparation",
             "authoritative EvidencePacket validated",
@@ -520,6 +522,148 @@ class EvidencePreparationStage:
                 "passage_count": prepared.passage_count,
             },
         )
+
+
+_FOLLOWUP_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "can",
+        "current",
+        "do",
+        "does",
+        "for",
+        "from",
+        "has",
+        "have",
+        "how",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "their",
+        "this",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "with",
+        "according",
+        "official",
+        "documentation",
+    }
+)
+_TERM_RE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _concise_query_terms(text: str, *, max_terms: int = 6) -> str:
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for match in _TERM_RE.findall(text or ""):
+        token = match.strip(".-")
+        low = token.casefold()
+        if not token or len(token) < 2 or low in _FOLLOWUP_STOPWORDS or low in seen:
+            continue
+        seen.add(low)
+        tokens.append(token)
+        if len(tokens) >= max_terms:
+            break
+    return " ".join(tokens)
+
+
+def _official_domain_follow_up_queries(
+    *,
+    spec_model: ResearchSpec,
+    missing_primary_hints: Sequence[Mapping[str, Any]],
+    already_run: set[str],
+    max_queries: int,
+) -> list[dict[str, Any]]:
+    """Synthesize concise site:<official_domain> + owner follow-up queries."""
+    if not missing_primary_hints or max_queries <= 0 or not spec_model.questions:
+        return []
+    known_qids = {str(q.question_id) for q in spec_model.questions}
+    default_qid = str(spec_model.questions[0].question_id)
+
+    proposals: list[dict[str, Any]] = []
+    seen_keys = set(already_run)
+
+    def _add(query: str, qid: str, owner: str, domain: str) -> None:
+        if len(proposals) >= max_queries:
+            return
+        q_clean = " ".join(query.split())
+        if not q_clean:
+            return
+        key = _query_key(q_clean)
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        proposals.append(
+            {
+                "query": q_clean,
+                "facet": "official_primary_source_followup",
+                "target_question_ids": [qid],
+                "target_claim_ids": [],
+                "intended_source_class": "primary or controlling source",
+                "expected_organizations": [owner] if owner else [],
+                "expected_contribution": (
+                    f"retrieve official primary source from {domain or owner}"
+                ),
+            }
+        )
+
+    # Pass 1: one concise site:<domain> query per missing-primary hint.
+    for hint in missing_primary_hints:
+        if len(proposals) >= max_queries:
+            break
+        sites = [str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()]
+        if not sites:
+            continue
+        owner = str(hint.get("owner") or "").strip()
+        q_text = str(hint.get("question") or spec_model.objective)
+        qid = str(hint.get("question_id") or "")
+        if qid not in known_qids:
+            qid = default_qid
+        terms = _concise_query_terms(q_text, max_terms=6)
+        if not terms:
+            terms = _concise_query_terms(spec_model.objective, max_terms=6)
+        _add(f"site:{sites[0]} {terms}", qid, owner, sites[0])
+
+    # Pass 2: secondary official site or natural owner fallback if budget remains.
+    for hint in missing_primary_hints:
+        if len(proposals) >= max_queries:
+            break
+        sites = [str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()]
+        owner = str(hint.get("owner") or "").strip()
+        if not sites and not owner:
+            continue
+        q_text = str(hint.get("question") or spec_model.objective)
+        qid = str(hint.get("question_id") or "")
+        if qid not in known_qids:
+            qid = default_qid
+        terms = _concise_query_terms(q_text, max_terms=6)
+        if len(sites) > 1:
+            _add(f"site:{sites[1]} {terms}", qid, owner, sites[1])
+        elif owner:
+            owner_clean = owner.split("(")[0].strip()
+            if owner_clean and owner_clean.casefold() not in terms.casefold():
+                _add(f"{owner_clean} {terms}", qid, owner, sites[0] if sites else "")
+
+    return proposals
 
 
 def _query_key(text: str) -> str:
@@ -732,6 +876,7 @@ class CoverageReviewStage:
                     max_search_branches=(context.get("authoritative_budget") or {})
                     .get("effective_caps", {})
                     .get("max_search_branches"),
+                    missing_primary_hints=context.get("missing_primary_hints") or (),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning("local semantic adaptive planning failed: %s", exc)
@@ -820,6 +965,7 @@ class CoverageReviewStage:
         unresolved_items: list[Any],
         executed_queries: Collection[str] = (),
         max_search_branches: int | None = None,
+        missing_primary_hints: Sequence[Mapping[str, Any]] = (),
     ) -> list[dict[str, Any]]:
         if not unresolved_items:
             return []
@@ -841,6 +987,24 @@ class CoverageReviewStage:
             )
             if str(item_type) in {"question", "claim"}:
                 unresolved_semantic_ids.add(subject_id)
+
+        already_run = {_query_key(text) for text in executed_queries}
+        remaining_branches = (
+            max(1, max_search_branches - len(executed_queries))
+            if max_search_branches is not None
+            else 5
+        )
+        official_queries = _official_domain_follow_up_queries(
+            spec_model=spec_model,
+            missing_primary_hints=missing_primary_hints,
+            already_run=already_run,
+            max_queries=min(5, remaining_branches),
+        )
+        # When only source_requirement is open and claim_binding already named
+        # the official primary sites, synthesize concise site:<domain> + owner
+        # follow-up queries deterministically without an extra LLM call.
+        if not unresolved_semantic_ids and official_queries:
+            return official_queries
 
         # The planner sees only the unanswered questions and claims. Given the
         # whole ResearchSpec it searches for everything again.
@@ -864,6 +1028,17 @@ class CoverageReviewStage:
             "Earlier searches already answered part of this objective. Search only "
             "for these unresolved coverage targets:\n- " + "\n- ".join(targets)
         )
+        if missing_primary_hints:
+            site_lines = [
+                f"{h.get('owner') or 'official'}: {', '.join(h.get('sites') or ())}"
+                for h in missing_primary_hints
+                if h.get("sites")
+            ]
+            if site_lines:
+                topic += (
+                    "\nKnown official primary sites for missing primary citations "
+                    "(use site:<domain>):\n- " + "\n- ".join(site_lines)
+                )
         if executed_queries:
             topic += (
                 "\nThese searches were already run. Do not repeat them:\n- "
@@ -900,10 +1075,17 @@ class CoverageReviewStage:
                 "local semantic adaptive planner produced no authorized queries: "
                 + detail
             )
-        already_run = {_query_key(text) for text in executed_queries}
         fresh = [
             query for query in queries if _query_key(query["query"]) not in already_run
         ]
+        if official_queries:
+            existing_keys = {_query_key(q["query"]) for q in fresh}
+            for oq in official_queries:
+                if _query_key(oq["query"]) not in existing_keys:
+                    fresh.insert(0, oq)
+                    existing_keys.add(_query_key(oq["query"]))
+                    break
+            fresh = fresh[: max(1, min(5, remaining_branches))]
         if not fresh:
             # Every proposal repeats an earlier search, so ask the open questions
             # as they are written.

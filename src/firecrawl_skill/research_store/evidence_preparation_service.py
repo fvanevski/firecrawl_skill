@@ -66,6 +66,7 @@ class EvidencePreparationResult:
     claim_count: int
     binding_count: int
     passage_count: int
+    missing_primary_hints: tuple[dict[str, Any], ...] = ()
 
 
 class EvidencePreparationError(RuntimeError):
@@ -1187,6 +1188,7 @@ class EvidencePreparationService:
 
         primary_sources: dict[str, set[str]] = {}
         unowned_claims: set[str] = set()
+        primary_hints: dict[str, dict[str, Any]] = {}
         bound_revision = initial_revision
         if claims:
             from .assessment.binding import ClaimBindingService
@@ -1200,6 +1202,7 @@ class EvidencePreparationService:
                 else "claim-binding-v3-specificity",
                 primary_sources=primary_sources if check_sources else None,
                 unowned_claims=unowned_claims if check_sources else None,
+                primary_hints=primary_hints if check_sources else None,
                 model_name=self.config.generative_model,
                 provider="local",
                 questions={
@@ -1404,6 +1407,32 @@ class EvidencePreparationService:
                     confidence=binding.confidence,
                 )
 
+        item_subject_by_id = {
+            str(item.get("coverage_item_id")): str(item.get("subject_id") or "")
+            for item in coverage_items
+            if item.get("coverage_item_id") is not None
+        }
+        missing_primary_hints: list[dict[str, Any]] = []
+        seen_hint_keys: set[tuple[str, tuple[str, ...]]] = set()
+        for cid, hint in primary_hints.items():
+            item_id = claim_to_item.get(UUID(cid))
+            question_text = questions.get(str(item_id), "") if item_id else ""
+            subject_id = item_subject_by_id.get(str(item_id), "") if item_id else ""
+            sites = tuple(hint.get("sites") or ())
+            owner = str(hint.get("owner") or "")
+            dedup_key = (subject_id or question_text, sites)
+            if dedup_key in seen_hint_keys:
+                continue
+            seen_hint_keys.add(dedup_key)
+            missing_primary_hints.append(
+                {
+                    "question_id": subject_id,
+                    "question": question_text,
+                    "owner": owner,
+                    "sites": list(sites),
+                }
+            )
+
         return EvidencePreparationResult(
             packet_revision=final_revision,
             coverage_revision=terminal_coverage_revision,
@@ -1411,6 +1440,7 @@ class EvidencePreparationService:
             claim_count=len(final_packet.claims),
             binding_count=len(final_packet.claim_evidence_bindings),
             passage_count=len(final_packet.passages),
+            missing_primary_hints=tuple(missing_primary_hints),
         )
 
     def _packet_passages(
