@@ -142,9 +142,10 @@ class EvidencePreparationService:
     PROMPT_VERSION = "claim-extraction-v4"
 
     # Passages offered to the model for the whole run, and how many of those may be
-    # kept from the round before. About 16 fit the token limit.
-    MAX_POOL_PASSAGES = 50
-    MAX_POOL_TOKENS = 16000
+    # kept from the round before. Bounded to keep claim_extraction and claim_binding
+    # prompt tokens compact while preserving multi-source coverage.
+    MAX_POOL_PASSAGES = 24
+    MAX_POOL_TOKENS = 10000
     ANSWERING_FIRST = 8
 
     def __init__(
@@ -1032,7 +1033,7 @@ class EvidencePreparationService:
                 "answered=false. Classify source authority and freshness. "
                 "Do not invent facts, identifiers, sources, or missing coverage."
             ),
-            user_prompt=json.dumps(prompt_payload, indent=2, default=str),
+            user_prompt=json.dumps(prompt_payload, separators=(",", ":"), default=str),
             prompt_version=self.PROMPT_VERSION,
         )
         if result.error or not result.value:

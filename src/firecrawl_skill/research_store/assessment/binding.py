@@ -606,7 +606,7 @@ class ClaimBindingService:
                 for passage in prompt_passages
             ],
         }
-        user_prompt = json.dumps(user_prompt_data, indent=2)
+        user_prompt = json.dumps(user_prompt_data, separators=(",", ":"))
         context = self._context(
             run_id,
             packet_revision,
