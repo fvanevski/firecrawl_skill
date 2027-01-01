@@ -797,6 +797,20 @@ class CoverageReviewStage:
         context[ContextKeys.COVERAGE_LEDGER] = ledger
         context[ContextKeys.COVERAGE_STATUS] = overall_status
         context[ContextKeys.OVERALL_STATUS] = overall_status
+        exact_gap = context.get("exact_source_coverage_gap")
+        exact_reqs = (
+            exact_gap.get("requirements") if isinstance(exact_gap, Mapping) else None
+        )
+        exact_source_exhausted = bool(
+            isinstance(exact_reqs, Sequence)
+            and exact_reqs
+            and all(
+                isinstance(req, Mapping)
+                and req.get("acquired") is True
+                and req.get("reason") == "required_exact_source_not_evidentially_usable"
+                for req in exact_reqs
+            )
+        )
         decision_type, reason = _coverage_decision(
             overall_status,
             budget_exhausted=context.get("_budget_exhausted", False),
@@ -807,6 +821,7 @@ class CoverageReviewStage:
                 and item.status.value not in ("satisfied", "waived")
             }
             == {"contradicted"},
+            exact_source_exhausted=exact_source_exhausted,
         )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):

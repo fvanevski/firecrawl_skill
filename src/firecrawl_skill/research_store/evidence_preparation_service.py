@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -171,6 +171,45 @@ class EvidencePreparationService:
         )
         self.schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
+    def _exact_passages_for_item(
+        self,
+        item_text: str,
+        req_passages: Sequence[dict[str, Any]],
+        *,
+        max_tokens: int | None = None,
+        max_passages: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Rank all chunks of an acquired exact source specifically for one item."""
+        if len(req_passages) <= 1:
+            return list(req_passages)
+        token_cap = max(
+            1, max_tokens if max_tokens is not None else self.MAX_POOL_TOKENS
+        )
+        passage_cap = max(
+            1, max_passages if max_passages is not None else self.MAX_POOL_PASSAGES
+        )
+        order = rank_passages(
+            [item_text],
+            [str(passage.get("text", "")) for passage in req_passages],
+        )
+        selected: list[dict[str, Any]] = []
+        used_tokens = 0
+        for idx in order:
+            passage = req_passages[idx]
+            raw_tokens = passage.get("token_count")
+            tokens = (
+                int(raw_tokens)
+                if isinstance(raw_tokens, int) and raw_tokens > 0
+                else max(1, len(str(passage.get("text", ""))) // 4)
+            )
+            if selected and (
+                len(selected) >= passage_cap or used_tokens + tokens > token_cap
+            ):
+                break
+            selected.append(passage)
+            used_tokens += tokens
+        return selected
+
     def _select_exact_source_passages(
         self,
         *,
@@ -236,10 +275,23 @@ class EvidencePreparationService:
         ]
         requirement_ids = [str(value["requirement_id"]) for value in exact_requirements]
         item_ids = [str(value["coverage_item_id"]) for value in semantic_items]
+        item_text = str(semantic_items[0].get("text", ""))
+        req_count = max(1, len(requirement_ids))
+        per_req_tokens = max(1, self.MAX_POOL_TOKENS // req_count)
+        per_req_passages = max(1, self.MAX_POOL_PASSAGES // req_count)
+        scoped_exact_passages = {
+            requirement_id: self._exact_passages_for_item(
+                item_text,
+                exact_passages[requirement_id],
+                max_tokens=per_req_tokens,
+                max_passages=per_req_passages,
+            )
+            for requirement_id in requirement_ids
+        }
         all_passage_ids = sorted(
             {
                 str(passage["chunk_id"])
-                for passages in exact_passages.values()
+                for passages in scoped_exact_passages.values()
                 for passage in passages
             }
         )
@@ -295,7 +347,7 @@ class EvidencePreparationService:
                             or passage.get("source_url"),
                             "text": passage["text"],
                         }
-                        for passage in exact_passages[requirement_id]
+                        for passage in scoped_exact_passages[requirement_id]
                     ],
                 }
             )
@@ -394,7 +446,7 @@ class EvidencePreparationService:
         passage_by_requirement = {
             requirement_id: {
                 str(passage["chunk_id"]): passage
-                for passage in exact_passages[requirement_id]
+                for passage in scoped_exact_passages[requirement_id]
             }
             for requirement_id in requirement_ids
         }
@@ -757,6 +809,35 @@ class EvidencePreparationService:
                 chunk_to_candidate=chunk_to_candidate,
             )
             exact_groups = requirement_candidate_groups(exact_requirements, identities)
+            resolved_exact_candidate_ids = {
+                candidate_id
+                for candidate_ids in exact_groups.values()
+                for candidate_id in candidate_ids
+            }
+            # Load ALL chunks belonging to acquired exact-source assets so large
+            # documents (e.g. RFCs, config files) are never truncated before
+            # per-question exact-source passage selection.
+            exact_chunk_owner: dict[UUID, UUID] = {}
+            for asset in ordered_assets:
+                if asset.candidate_id in resolved_exact_candidate_ids:
+                    for cid in asset.chunk_ids:
+                        exact_chunk_owner.setdefault(cid, asset.candidate_id)
+            loaded_exact_passages = (
+                self.corpus.load_run_passages(run_id, list(exact_chunk_owner))
+                if exact_chunk_owner
+                else []
+            )
+            if loaded_exact_passages:
+                qualifying_exact, _ = partition_temporal_passages(
+                    loaded_exact_passages,
+                    spec,
+                    now=temporal_reference,
+                )
+                full_exact_semantic = (
+                    qualifying_exact if temporal_required else loaded_exact_passages
+                )
+            else:
+                full_exact_semantic = semantic_passages
             asset_by_candidate = {
                 asset.candidate_id: asset for asset in extracted_assets
             }
@@ -805,10 +886,18 @@ class EvidencePreparationService:
                 )
                 matches = [
                     passage
-                    for passage in semantic_passages
-                    if chunk_to_candidate.get(UUID(str(passage["chunk_id"])))
+                    for passage in full_exact_semantic
+                    if exact_chunk_owner.get(
+                        UUID(str(passage["chunk_id"])),
+                        chunk_to_candidate.get(UUID(str(passage["chunk_id"]))),
+                    )
                     in candidate_ids
                 ]
+                for passage in matches:
+                    pid_uuid = UUID(str(passage["chunk_id"]))
+                    owner_cid = exact_chunk_owner.get(pid_uuid)
+                    if owner_cid is not None:
+                        chunk_to_candidate.setdefault(pid_uuid, owner_cid)
                 exact_passages[requirement_id] = matches
                 if not matches:
                     missing_states.append(
@@ -1136,14 +1225,21 @@ class EvidencePreparationService:
             spec_revision=1,
             run_revision=run_revision,
         )
-        if not exact_requirements:
+        cited_packet_ids = {
+            passage_id
+            for item_id in answered_ids
+            for passage_id in by_item[item_id]["source_passage_ids"]
+        }
+        if exact_requirements:
+            passages = self._packet_passages(
+                passages,
+                cited_ids=cited_packet_ids | set(required_exact_passage_ids),
+                max_tokens=budget.effective_caps.max_evidence_packet_tokens,
+            )
+        else:
             passages = self._packet_passages(
                 semantic_passages,
-                cited_ids={
-                    passage_id
-                    for item_id in answered_ids
-                    for passage_id in by_item[item_id]["source_passage_ids"]
-                },
+                cited_ids=cited_packet_ids,
                 max_tokens=budget.effective_caps.max_evidence_packet_tokens,
             )
         candidate_rows = [
@@ -1479,7 +1575,8 @@ class EvidencePreparationService:
 
         cited = [item for item in passages if str(item["chunk_id"]) in cited_ids]
         others = [item for item in passages if str(item["chunk_id"]) not in cited_ids]
-        size = self.evidence.tokenizer.encode
+        tokenizer = getattr(self.evidence, "tokenizer", None)
+        size = tokenizer.encode if tokenizer is not None else str.split
         room = max_tokens - sum(len(size(item["text"])) for item in cited)
         kept = cited
         for item in others:
