@@ -317,3 +317,35 @@ def test_terminal_4xx_fails_in_single_attempt_without_fallback(
     assert preflight["classification"] == "http_error"
     assert preflight["terminal"] is True
     assert str(status_code) in preflight["reason"]
+
+
+def test_default_fallback_excludes_hard_403_forums_and_uses_12s_timeout(
+    service: Service, firecrawl: Any
+) -> None:
+    firecrawl(REFUSED)
+    adapter = BoundedFirecrawlSearchAdapter()
+    assert adapter.page_fallback is not None
+    assert adapter.page_fallback.timeout_seconds == 12.0
+    assert not adapter.page_fallback.allows("https://stackoverflow.com/questions/1")
+    assert not adapter.page_fallback.allows("https://unix.stackexchange.com/q/1")
+    assert adapter.page_fallback.allows("https://docs.python.org/3/")
+
+    adapter.scrape_url("https://stackoverflow.com/questions/1")
+    assert len(service.asked) == 0
+
+
+def test_fallback_circuit_breaker_skips_repeat_attempts_on_same_host(
+    service: Service, firecrawl: Any
+) -> None:
+    service.reply = _solved("Forbidden", status=403)
+    firecrawl(REFUSED)
+    adapter = BoundedFirecrawlSearchAdapter()
+
+    adapter.scrape_url("https://blocked.example/page-1")
+    adapter.scrape_url("https://blocked.example/page-2")
+    adapter.scrape_url("https://other.example/page-1")
+
+    assert [req["url"] for req in service.asked] == [
+        "https://blocked.example/page-1",
+        "https://other.example/page-1",
+    ]

@@ -229,3 +229,46 @@ def test_dictionary_noise_labels_exclude_candidates_from_selection() -> None:
     selection = select_candidates(candidates, labels, max_selected=5)
 
     assert [item.candidate_id for item in selection.selected_candidates] == [nasa_id]
+
+
+def test_pre_exclusion_drops_hard_403_forums_and_mirrors_unless_exact_required() -> (
+    None
+):
+    from firecrawl_skill.research_store.candidate_selection_policy import (
+        _is_pre_excluded_candidate,
+    )
+    from firecrawl_skill.research_store.evidence_preparation_service import (
+        EvidencePreparationService,
+    )
+
+    spec = _spec("What is the default eviction policy of Redis?")
+    assert (
+        _is_pre_excluded_candidate("https://stackoverflow.com/questions/123", spec)
+        is not None
+    )
+    assert (
+        _is_pre_excluded_candidate(
+            "https://github.com/nexcess/whitepaper-v1-configs/blob/master/redis/redis.conf",
+            spec,
+        )
+        is not None
+    )
+    assert (
+        _is_pre_excluded_candidate(
+            "https://redis.io/docs/latest/develop/reference/eviction", spec
+        )
+        is None
+    )
+
+    exact_spec = _spec(
+        "Check https://stackoverflow.com/questions/123",
+        exact_urls=("https://stackoverflow.com/questions/123",),
+    )
+    assert (
+        _is_pre_excluded_candidate(
+            "https://stackoverflow.com/questions/123", exact_spec
+        )
+        is None
+    )
+    assert EvidencePreparationService.MAX_POOL_PASSAGES == 24
+    assert EvidencePreparationService.MAX_POOL_TOKENS == 10000

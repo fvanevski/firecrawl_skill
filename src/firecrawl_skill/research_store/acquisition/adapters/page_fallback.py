@@ -32,6 +32,16 @@ from ...provider_preflight import (
 )
 
 READ_BY = "page_fallback"
+DEFAULT_FALLBACK_TIMEOUT_SECONDS = 12.0
+DEFAULT_EXCLUDED_HOSTS = frozenset(
+    {
+        "stackoverflow.com",
+        "serverfault.com",
+        "superuser.com",
+        "stackexchange.com",
+        "quora.com",
+    }
+)
 _HEAD = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
 _BASE = re.compile(r"""<base\s[^>]*?href\s*=\s*["']?([^"'\s>]+)""", re.IGNORECASE)
 # The service is on this machine or nearby; a proxy for the web must not be used.
@@ -59,8 +69,8 @@ class PageFallback:
     """One attempt at one page, with its own time limit."""
 
     url: str
-    timeout_seconds: float = 20.0
-    excluded: frozenset[str] = frozenset()
+    timeout_seconds: float = DEFAULT_FALLBACK_TIMEOUT_SECONDS
+    excluded: frozenset[str] = DEFAULT_EXCLUDED_HOSTS
 
     @classmethod
     def from_env(cls) -> PageFallback | None:
@@ -70,12 +80,15 @@ class PageFallback:
         if validate_candidate_url(url) is not None:
             raise ValueError("PAGE_FALLBACK_URL must be an absolute HTTP(S) address")
         excluded = os.environ.get("PAGE_FALLBACK_EXCLUDE", "").lower().split(",")
+        env_excluded = frozenset(
+            site.strip(" .") for site in excluded if site.strip(" .")
+        )
         return cls(
             url=url,
-            timeout_seconds=_env_float("PAGE_FALLBACK_TIMEOUT_SECONDS", 20.0),
-            excluded=frozenset(
-                site.strip(" .") for site in excluded if site.strip(" .")
+            timeout_seconds=_env_float(
+                "PAGE_FALLBACK_TIMEOUT_SECONDS", DEFAULT_FALLBACK_TIMEOUT_SECONDS
             ),
+            excluded=DEFAULT_EXCLUDED_HOSTS | env_excluded,
         )
 
     def allows(self, page: str) -> bool:

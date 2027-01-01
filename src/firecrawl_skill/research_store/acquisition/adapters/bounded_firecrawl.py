@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlsplit
 
 from ...domain import utcnow
 from ...provider_preflight import (
@@ -78,6 +80,8 @@ class BoundedFirecrawlSearchAdapter:
         self.deadline_policy = deadline_policy or ExtractionDeadlinePolicy.from_env()
         self.preflight_checker = preflight_checker or CandidatePreflightChecker()
         self.page_fallback = page_fallback or PageFallback.from_env()
+        self._failed_fallback_hosts: set[str] = set()
+        self._fallback_lock = threading.Lock()
 
     def search(
         self,
@@ -188,10 +192,18 @@ class BoundedFirecrawlSearchAdapter:
             return result
         if not fallback.allows(url):
             return result
+        host = (urlsplit(url).hostname or "").casefold().rstrip(".")
+        if host:
+            with self._fallback_lock:
+                if host in self._failed_fallback_hosts:
+                    return result
         try:
             return self._other_page(url, fallback, result)
         except Exception as exc:  # noqa: BLE001
             # What a page or the service sends must never stop the run.
+            if host:
+                with self._fallback_lock:
+                    self._failed_fallback_hosts.add(host)
             why = exc if isinstance(exc, NoPage) else type(exc).__name__
             noted = replace(
                 outcome, reason=f"{outcome.reason}; the other service failed too: {why}"
