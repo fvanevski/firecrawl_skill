@@ -434,8 +434,6 @@ class ClaimBindingService:
                 )
             if primary_hints is not None:
                 for cid, evaluation in evaluations.items():
-                    if primary_sources.get(cid):
-                        continue
                     hint = _extract_primary_hint(evaluation)
                     if hint is not None:
                         primary_hints[cid] = hint
@@ -856,20 +854,20 @@ class ClaimBindingService:
                     for pid in binding["passage_ids"]
                 }
                 if not (cited_supporting & primary):
+                    existing_pids = {
+                        pid
+                        for binding in evaluation["bindings"]
+                        for pid in binding["passage_ids"]
+                    }
                     agreeing_primary = [
                         pid
                         for pid in sorted(primary)
-                        if pid not in cited_supporting
+                        if pid not in existing_pids
                         and (stmt := evaluation.get("statements", {}).get(pid))
                         and stmt.get("compared") == "same"
                         and str(stmt.get("says") or "").strip()
                     ][:2]
                     if agreeing_primary:
-                        existing_pids = {
-                            pid
-                            for binding in evaluation["bindings"]
-                            for pid in binding["passage_ids"]
-                        }
                         evaluation["bindings"] = list(evaluation["bindings"]) + [
                             {
                                 "passage_ids": [pid],
@@ -878,7 +876,6 @@ class ClaimBindingService:
                                 "uncertainty": "",
                             }
                             for pid in agreeing_primary
-                            if pid not in existing_pids
                         ]
             if (
                 check_current

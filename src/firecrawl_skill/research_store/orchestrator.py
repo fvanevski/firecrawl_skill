@@ -608,7 +608,10 @@ def _official_domain_follow_up_queries(
         q_clean = " ".join(query.split())
         if not q_clean:
             return
-        key = _query_key(q_clean)
+        try:
+            key = _query_key(q_clean)
+        except ValueError:
+            return
         if key in seen_keys:
             return
         seen_keys.add(key)
@@ -638,9 +641,11 @@ def _official_domain_follow_up_queries(
         qid = str(hint.get("question_id") or "")
         if qid not in known_qids:
             qid = default_qid
-        terms = _concise_query_terms(q_text, max_terms=6)
+        terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
+            spec_model.objective, max_terms=6
+        )
         if not terms:
-            terms = _concise_query_terms(spec_model.objective, max_terms=6)
+            continue
         _add(f"site:{sites[0]} {terms}", qid, owner, sites[0])
 
     # Pass 2: secondary official site or natural owner fallback if budget remains.
@@ -655,11 +660,15 @@ def _official_domain_follow_up_queries(
         qid = str(hint.get("question_id") or "")
         if qid not in known_qids:
             qid = default_qid
-        terms = _concise_query_terms(q_text, max_terms=6)
+        terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
+            spec_model.objective, max_terms=6
+        )
+        if not terms:
+            continue
         if len(sites) > 1:
             _add(f"site:{sites[1]} {terms}", qid, owner, sites[1])
         elif owner:
-            owner_clean = owner.split("(")[0].strip()
+            owner_clean = _concise_query_terms(owner.split("(")[0], max_terms=4)
             if owner_clean and owner_clean.casefold() not in terms.casefold():
                 _add(f"{owner_clean} {terms}", qid, owner, sites[0] if sites else "")
 

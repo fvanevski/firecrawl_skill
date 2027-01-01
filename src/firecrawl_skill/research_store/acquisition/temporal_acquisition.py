@@ -461,10 +461,13 @@ class TemporalAcquisitionService:
             raise AcquisitionIdempotencyConflictError(
                 "persisted candidate selection fingerprint is malformed"
             )
+        raw_preferred = snapshot.get("preferred_official_hosts")
+        if raw_preferred is not None and not isinstance(raw_preferred, list):
+            raise AcquisitionIdempotencyConflictError(
+                "persisted candidate selection preferred_official_hosts is malformed"
+            )
         preferred_hosts = [
-            str(value)
-            for value in (snapshot.get("preferred_official_hosts") or ())
-            if str(value).strip()
+            str(value) for value in (raw_preferred or ()) if str(value).strip()
         ]
         try:
             recomputed = select_candidates(
@@ -640,11 +643,19 @@ class TemporalAcquisitionService:
                 "error": str(redact_sensitive(f"{type(exc).__name__}: {exc}"))[:1000],
             }
 
+        preferred_hosts = _site_hosts_from_query(
+            " ".join(
+                str(getattr(c, "query_text", "") or "")
+                for c in candidates
+                if getattr(c, "query_text", None)
+            )
+        )
         selection = select_candidates(
             candidates,
             labels,
             max_selected=max_selected,
             coverage_gap_question_ids=coverage_gap_question_ids,
+            preferred_official_hosts=preferred_hosts,
         )
         fingerprint = selection_fingerprint(
             candidates,
@@ -652,6 +663,7 @@ class TemporalAcquisitionService:
             selection,
             max_selected=max_selected,
             coverage_gap_question_ids=coverage_gap_question_ids,
+            preferred_official_hosts=preferred_hosts,
         )
         payload = {
             "schema_version": CANDIDATE_SELECTION_SCHEMA_VERSION,
@@ -663,6 +675,8 @@ class TemporalAcquisitionService:
             "semantic_labels": labels,
             "decision": selection.to_dict(),
         }
+        if preferred_hosts:
+            payload["preferred_official_hosts"] = list(preferred_hosts)
         with self.uow_factory() as uow:
             raced = self._persisted_selection_snapshot(uow, run_id, search_response_id)
             if raced is not None:

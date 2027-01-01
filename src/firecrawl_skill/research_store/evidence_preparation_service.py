@@ -1411,6 +1411,15 @@ class EvidencePreparationService:
                     confidence=binding.confidence,
                 )
 
+        bound_primary_by_claim: dict[str, bool] = {}
+        for binding in final_packet.claim_evidence_bindings:
+            if binding.relationship.value not in {"supports", "qualifies"}:
+                continue
+            cid_str = str(binding.claim_id)
+            official_pids = primary_sources.get(cid_str, set())
+            if any(str(pid) in official_pids for pid in binding.passage_ids):
+                bound_primary_by_claim[cid_str] = True
+
         item_subject_by_id = {
             str(item.get("coverage_item_id")): str(item.get("subject_id") or "")
             for item in coverage_items
@@ -1419,6 +1428,8 @@ class EvidencePreparationService:
         missing_primary_hints: list[dict[str, Any]] = []
         seen_hint_keys: set[tuple[str, tuple[str, ...]]] = set()
         for cid, hint in primary_hints.items():
+            if bound_primary_by_claim.get(cid):
+                continue
             item_id = claim_to_item.get(UUID(cid))
             question_text = questions.get(str(item_id), "") if item_id else ""
             subject_id = item_subject_by_id.get(str(item_id), "") if item_id else ""

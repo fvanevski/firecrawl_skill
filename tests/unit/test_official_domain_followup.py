@@ -313,3 +313,92 @@ def test_store_evaluations_attaches_agreeing_uncited_primary_passage(
     ]
     assert blog_pid in bound_pids
     assert doc_pid in bound_pids
+
+
+def test_official_domain_followup_sanitizes_colon_owner_and_malformed_queries() -> None:
+    spec = _spec_with_questions("What does HTTP 421 mean in RFC 9110?")
+    qid = str(spec.questions[0].question_id)
+    queries = _official_domain_follow_up_queries(
+        spec_model=spec,
+        missing_primary_hints=[
+            {
+                "question_id": qid,
+                "question": spec.questions[0].text,
+                "owner": "IETF: HTTPWG (RFC:9110)",
+                "sites": ["rfc-editor.org"],
+            }
+        ],
+        already_run=set(),
+        max_queries=3,
+    )
+    assert len(queries) == 2
+    assert queries[0]["query"].startswith("site:rfc-editor.org ")
+    assert ":" not in queries[1]["query"]
+
+
+def test_selection_from_snapshot_validates_preferred_official_hosts() -> None:
+    import pytest
+
+    from firecrawl_skill.research_store.acquisition.service import (
+        AcquisitionIdempotencyConflictError,
+    )
+    from firecrawl_skill.research_store.acquisition.temporal_acquisition import (
+        TemporalAcquisitionService,
+    )
+    from firecrawl_skill.research_store.candidate_selection_policy import (
+        CANDIDATE_SELECTION_SCHEMA_VERSION,
+        select_candidates,
+        selection_fingerprint,
+    )
+    from firecrawl_skill.research_store.read_models import CandidateOccurrenceRecord
+
+    cid = uuid4()
+    cand = CandidateOccurrenceRecord(
+        occurrence_id=uuid4(),
+        candidate_id=cid,
+        run_id=uuid4(),
+        search_response_id=uuid4(),
+        plan_id=None,
+        plan_query_id=None,
+        query_text="site:postgresql.org max_connections",
+        canonical_url="https://www.postgresql.org/docs/current/runtime-config-connection.html",
+        original_url="https://www.postgresql.org/docs/current/runtime-config-connection.html",
+        source_url="https://www.postgresql.org/docs/current/runtime-config-connection.html",
+        final_url="https://www.postgresql.org/docs/current/runtime-config-connection.html",
+        title="PostgreSQL Docs",
+        snippet="max_connections",
+        rank=1,
+        raw_item={},
+        branches=("b1",),
+    )
+    labels = [
+        {
+            "candidate_id": str(cid),
+            "relevance": "high",
+            "source_suitability": "primary",
+            "evidence_role": "direct",
+            "target_question_ids": [],
+        }
+    ]
+    sel = select_candidates(
+        [cand], labels, max_selected=1, preferred_official_hosts=["postgresql.org"]
+    )
+    fp = selection_fingerprint(
+        [cand], labels, sel, max_selected=1, preferred_official_hosts=["postgresql.org"]
+    )
+    svc = TemporalAcquisitionService(MagicMock())
+    snapshot = {
+        "schema_version": CANDIDATE_SELECTION_SCHEMA_VERSION,
+        "max_selected": 1,
+        "coverage_gap_question_ids": [],
+        "preferred_official_hosts": ["postgresql.org"],
+        "fingerprint": fp,
+        "semantic_labels": labels,
+        "decision": sel.to_dict(),
+    }
+    selected, _meta = svc._selection_from_snapshot([cand], snapshot, max_selected=1)
+    assert len(selected) == 1
+
+    bad_snapshot = {**snapshot, "preferred_official_hosts": "postgresql.org"}
+    with pytest.raises(AcquisitionIdempotencyConflictError):
+        svc._selection_from_snapshot([cand], bad_snapshot, max_selected=1)
