@@ -1077,8 +1077,9 @@ class ClaimBindingService:
                     semantic_status = SemanticStatus.UNSUPPORTED.value
                     said.insert(0, gap)
             if time_window and semantic_status in ANSWERING_STATUSES:
+                statements = evaluation.get("statements") or {}
                 supporting = {
-                    pid: evaluation["statements"][pid]["as_of"]
+                    pid: str((statements.get(pid) or {}).get("as_of") or "")
                     for binding in evaluation["bindings"]
                     if binding["relationship"] in {"supports", "qualifies"}
                     for pid in binding["passage_ids"]

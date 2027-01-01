@@ -142,38 +142,50 @@ def time_window_gap(
 ) -> str:
     """Reject dated supporting claims that fall strictly outside spec.time_window.
 
-    Point-in-time ``as_of`` questions are skipped because an earlier or later
-    source can legitimately report the state that held on the target date.
+    Point-in-time ``current_as_of`` questions are skipped because an earlier or
+    later source can legitimately report the state that held on the target date.
     """
-    if not time_window or temporal_basis == "as_of":
+    if not time_window or temporal_basis in {"as_of", "current_as_of"}:
         return ""
-    start_dt, end_dt = _window_bounds(time_window)
+    try:
+        start_dt, end_dt = _window_bounds(time_window)
+    except ValueError:
+        return ""
     start_date = start_dt.date() if start_dt is not None else None
     end_date = (
         (end_dt - timedelta(microseconds=1)).date() if end_dt is not None else None
     )
     if start_date is None and end_date is None:
         return ""
-    dated_ranges: list[tuple[date, date]] = []
+    dated_ranges: list[tuple[date, date, bool]] = []
     for pid, as_of in sources.items():
-        days = answer_date_range(as_of) or answer_date_range(
-            publications.get(pid) or ""
-        )
-        if days is None:
+        as_of_days = answer_date_range(as_of)
+        if as_of_days is not None:
+            dated_ranges.append((as_of_days[0], as_of_days[1], False))
+            continue
+        pub_days = answer_date_range(publications.get(pid) or "")
+        if pub_days is None:
             return ""
-        dated_ranges.append(days)
+        dated_ranges.append((pub_days[0], pub_days[1], True))
     if not dated_ranges:
         return ""
-    for low, high in dated_ranges:
+    for low, high, from_pub in dated_ranges:
         in_start = start_date is None or high >= start_date
-        in_end = end_date is None or low <= end_date
+        # For event_within, a retrospective page published *after* end_date can
+        # still report an event inside [start_date, end_date]; only a page
+        # published before start_date cannot report an event in that window.
+        in_end = (
+            True
+            if (from_pub and temporal_basis == "event_within")
+            else (end_date is None or low <= end_date)
+        )
         if in_start and in_end:
             return ""
     bounds = (
         f"{start_date.isoformat() if start_date else '..'} to "
         f"{end_date.isoformat() if end_date else '..'}"
     )
-    latest = max(high for _, high in dated_ranges)
+    latest = max(high for _, high, _ in dated_ranges)
     return (
         f"the cited evidence is dated {latest.isoformat()}, "
         f"outside the requested time window ({bounds})"
@@ -188,9 +200,10 @@ _FUTURE_PAST_OUTCOME_RE = re.compile(
     re.IGNORECASE,
 )
 _FUTURE_SCHEDULED_CUE_RE = re.compile(
-    r"\b(?:will|scheduled|planned|expected|forecast|predict(?:ed|ion)?|"
+    r"\b(?:will|scheduled?|planned|expected|forecast|predict(?:ed|ion)?|"
     r"candidates?|host(?:ing)?|roadmap|upcoming|odds|polls?|qualified|"
-    r"codename|target(?:ed)?|slated)\b",
+    r"codename|target(?:ed)?|slated|bid|draft|budget|rules?|selection|"
+    r"announced?)\b",
     re.IGNORECASE,
 )
 

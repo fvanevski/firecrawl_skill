@@ -28,6 +28,7 @@ import re
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -50,6 +51,7 @@ from .run_service import (
     ResearchRunService,
 )
 from .semantic_service import SemanticCallService
+from .temporal_policy import is_unanswerable_future_outcome
 from .stages import (
     STRATEGY_DECISION_FAIL,
     STRATEGY_DECISION_PARTIAL,
@@ -811,6 +813,16 @@ class CoverageReviewStage:
                 for req in exact_reqs
             )
         )
+        spec_ctx = context.get("spec")
+        spec_map = spec_ctx if isinstance(spec_ctx, Mapping) else {}
+        future_event_unanswerable = bool(context.get("_future_event_reason")) or (
+            not spec_map.get("exact_source_requirements")
+            and is_unanswerable_future_outcome(
+                str(spec_map.get("objective") or ""),
+                today=datetime.now(timezone.utc).date(),
+            )
+            is not None
+        )
         decision_type, reason = _coverage_decision(
             overall_status,
             budget_exhausted=context.get("_budget_exhausted", False),
@@ -822,7 +834,7 @@ class CoverageReviewStage:
             }
             == {"contradicted"},
             exact_source_exhausted=exact_source_exhausted,
-            future_event_unanswerable=bool(context.get("_future_event_reason")),
+            future_event_unanswerable=future_event_unanswerable,
         )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):

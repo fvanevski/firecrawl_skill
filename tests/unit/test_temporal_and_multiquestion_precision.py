@@ -253,13 +253,55 @@ def test_time_window_gap_rejects_prior_year_and_allows_in_window_and_as_of() -> 
         == ""
     )
 
-    # Point-in-time as_of questions are not rejected by start/end bounds.
+    # Point-in-time current_as_of (the real ResearchSpec basis) is not rejected
+    # by single-day start/end bounds.
     assert (
         time_window_gap(
             {"p1": "2019-10"},
             {"p1": None},
             {"start": "2020-01-01", "end": "2020-01-31"},
-            temporal_basis="as_of",
+            temporal_basis="current_as_of",
+        )
+        == ""
+    )
+    assert (
+        time_window_gap(
+            {"p1": "2026-12-15"},
+            {"p1": None},
+            {"start": "2027-01-01", "end": "2027-01-01"},
+            temporal_basis="current_as_of",
+        )
+        == ""
+    )
+
+    # Retrospective page published AFTER an event_within window is still valid
+    # when as_of is empty (only published BEFORE start_date is impossible).
+    assert (
+        time_window_gap(
+            {"p1": ""},
+            {"p1": "2026-05-01"},
+            {"start": "2020-01-01", "end": "2020-12-31"},
+            temporal_basis="event_within",
+        )
+        == ""
+    )
+    assert (
+        time_window_gap(
+            {"p1": ""},
+            {"p1": "2019-11-01"},
+            {"start": "2020-01-01", "end": "2020-12-31"},
+            temporal_basis="event_within",
+        )
+        != ""
+    )
+
+    # Malformed time_window strings fail safe (return empty gap instead of raising).
+    assert (
+        time_window_gap(
+            {"p1": "2026-11-19"},
+            {"p1": None},
+            {"start": "not-a-date", "end": None},
+            temporal_basis="event_within",
         )
         == ""
     )
@@ -302,27 +344,53 @@ def test_is_unanswerable_future_outcome_detects_past_tense_and_allows_scheduled(
         )
         is not None
     )
-    # Scheduled / planned / comparative questions must NOT be blocked.
-    assert (
-        is_unanswerable_future_outcome(
-            "Where will the 2028 Summer Olympics be held?", today=today
-        )
-        is None
-    )
-    assert (
-        is_unanswerable_future_outcome(
-            "What is the internal project codename of the Redis release planned for the year 2031?",
-            today=today,
-        )
-        is None
-    )
-    assert (
-        is_unanswerable_future_outcome(
-            "Compare the 2024 and 2028 US election rules.", today=today
-        )
-        is None
-    )
+    # Scheduled / planned / bid / draft / rules / comparative questions must NOT be blocked.
+    for allowed in (
+        "Where will the 2028 Summer Olympics be held?",
+        "What is the internal project codename of the Redis release planned for the year 2031?",
+        "Compare the 2024 and 2028 US election rules.",
+        "Who won the bid for the 2028 World Cup?",
+        "What changed in the 2028 US election rules?",
+        "What draft schedule was released for the 2028 Olympics?",
+    ):
+        assert is_unanswerable_future_outcome(allowed, today=today) is None, allowed
     assert _coverage_decision("insufficient", future_event_unanswerable=True) == (
         STRATEGY_DECISION_PARTIAL,
         "future_event_not_yet_occurred",
     )
+
+
+def test_coverage_review_stage_recovers_future_event_decision_without_ephemeral_ctx() -> (
+    None
+):
+    """Blocking #2 regression: crash/resume in coverage_review still short-circuits."""
+    from unittest.mock import MagicMock
+
+    from firecrawl_skill.research_domain.models import (
+        CoverageLedger,
+        OverallCoverageStatus,
+    )
+    from firecrawl_skill.research_store.orchestrator import CoverageReviewStage
+
+    run_id = uuid4()
+    run_service = MagicMock()
+    coverage_service = MagicMock()
+    coverage_service.rebuild_projection.return_value = CoverageLedger(
+        schema_version="coverage-ledger-v1",
+        run_id=run_id,
+        revision=1,
+        items=(),
+        overall_status=OverallCoverageStatus.INSUFFICIENT,
+        mechanical_failures=(),
+    )
+    stage = CoverageReviewStage(
+        run_service=run_service,
+        coverage_service=coverage_service,
+        strategy_service=MagicMock(),
+        config=MagicMock(),
+    )
+    # Fresh ctx after crash/restart: no "_future_event_reason" key present.
+    ctx = {"spec": {"objective": "Who won the 2099 World Cup?"}}
+    result = stage.execute(run_id, 2, 1, "coverage_review", ctx)
+    assert result.details["next_action"] == "partial"
+    assert run_service.partial.called

@@ -369,9 +369,12 @@ def run_resume(
                 raise SmartResumeError("resume loop exceeded its safety bound")
 
             if state == "acquiring":
-                if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) == 0:
+                spec_dict = spec if isinstance(spec, dict) else {}
+                if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) == 0 and not spec_dict.get(
+                    "exact_source_requirements"
+                ):
                     future_reason = is_unanswerable_future_outcome(
-                        str((spec or {}).get("objective") or ""),
+                        str(spec_dict.get("objective") or ""),
                         today=datetime.now(timezone.utc).date(),
                     )
                     if future_reason:
