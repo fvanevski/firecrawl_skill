@@ -53,8 +53,7 @@ select = ["E4", "E7", "E9", "F"]
 ignore = ["E402"]
 
 [tool.pyrefly]
-# Pyrefly is the repository's authoritative static type checker. Existing debt
-# is isolated in one reviewed baseline; normal validation must never update it.
+# Pyrefly is the repository's authoritative static type checker (zero-baseline).
 # Operator Python under scripts/ remains checked even though scripts/ is no
 # longer part of the installed package boundary.
 project-includes = ["scripts/**/*.py", "src/**/*.py"]
@@ -62,4 +61,3 @@ project-excludes = ["scripts/test_*.py", "scripts/**/test_*.py"]
 search-path = ["scripts", "src", "."]
 python-platform = "linux"
 python-version = "3.13"
-baseline = "pyrefly-baseline.json"

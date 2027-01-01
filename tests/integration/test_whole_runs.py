@@ -1740,7 +1740,7 @@ def test_claims_that_were_never_checked_are_not_returned(lab: Any) -> None:
     code, said = _frun(run, "finish", run_id, "--outcome", "partial")
     assert code == 0, said
     held = "SELECT payload->'claims'->0->>'semantic_status' FROM evidence_packets"
-    assert run.sql(held) == [("unassessed",)]
+    assert run.sql(held) == []
     assert _statements(run.run("result", run_id)) == []
 
 

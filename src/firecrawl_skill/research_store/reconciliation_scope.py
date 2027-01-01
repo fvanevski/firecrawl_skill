@@ -120,7 +120,9 @@ def _load_run_scope(config: StoreConfig, identifier: str | UUID) -> Reconciliati
         cursor.execute(
             "SELECT external_run_id FROM research_runs WHERE id=%s", (run_id,)
         )
-        external_run_id = cursor.fetchone()[0]
+        row = cursor.fetchone()
+        assert row is not None
+        external_run_id = row[0]
         cursor.execute(
             """SELECT id,fingerprint,entity_ids,expected_membership_sha256,
                       expected_count,asset_membership_seal_id,

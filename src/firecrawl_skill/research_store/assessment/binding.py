@@ -402,6 +402,45 @@ class ClaimBindingService:
             (schemas / "claim-correction-v1.json").read_text()
         )
 
+    def evaluate_packet(
+        self,
+        *,
+        run_id: UUID,
+        packet_dict: dict[str, Any],
+        packet_revision: int,
+        prompt_version: str,
+        model_name: str,
+        provider: str = "local",
+        questions: Mapping[str, str],
+        today: str,
+        required_passage_ids_by_claim: Mapping[str, list[str]],
+        page_dates: Mapping[str, str | None] | None = None,
+        compare_with_others: bool = True,
+        primary_sources: dict[str, set[str]] | None = None,
+        unowned_claims: set[str] | None = None,
+        primary_hints: dict[str, dict[str, Any]] | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Evaluate claims against passages and return the bound packet in memory."""
+        return self._evaluate_claims_impl(
+            run_id=run_id,
+            packet_dict=deepcopy(packet_dict),
+            packet_revision=packet_revision,
+            prompt_version=prompt_version,
+            model_name=model_name,
+            provider=provider,
+            questions=questions,
+            today=today,
+            required_passage_ids_by_claim=required_passage_ids_by_claim,
+            page_dates=page_dates,
+            compare_with_others=compare_with_others,
+            primary_sources=primary_sources,
+            unowned_claims=unowned_claims,
+            primary_hints=primary_hints,
+            idempotency_key=idempotency_key,
+            persist=False,
+        )
+
     def evaluate_claims(
         self,
         run_id: UUID,
@@ -435,9 +474,52 @@ class ClaimBindingService:
         if not packet_record:
             raise ValueError(f"EvidencePacket {run_id} r{packet_revision} not found")
         packet_dict = packet_record.get("payload", packet_record)
+        if not packet_dict.get("claims", []):
+            return packet_revision
+        return int(
+            self._evaluate_claims_impl(
+                run_id=run_id,
+                packet_dict=packet_dict,
+                packet_revision=packet_revision,
+                prompt_version=prompt_version,
+                model_name=model_name,
+                provider=provider,
+                questions=questions,
+                today=today,
+                required_passage_ids_by_claim=required_passage_ids_by_claim,
+                page_dates=page_dates,
+                compare_with_others=compare_with_others,
+                primary_sources=primary_sources,
+                unowned_claims=unowned_claims,
+                primary_hints=primary_hints,
+                idempotency_key=idempotency_key,
+                persist=True,
+            )
+        )
+
+    def _evaluate_claims_impl(
+        self,
+        *,
+        run_id: UUID,
+        packet_dict: dict[str, Any],
+        packet_revision: int,
+        prompt_version: str,
+        model_name: str,
+        provider: str,
+        questions: Mapping[str, str],
+        today: str,
+        required_passage_ids_by_claim: Mapping[str, list[str]],
+        page_dates: Mapping[str, str | None] | None,
+        compare_with_others: bool,
+        primary_sources: dict[str, set[str]] | None,
+        unowned_claims: set[str] | None,
+        primary_hints: dict[str, dict[str, Any]] | None,
+        idempotency_key: str | None,
+        persist: bool,
+    ) -> Any:
         claims = packet_dict.get("claims", [])
         if not claims:
-            return packet_revision
+            return packet_revision if persist else load_model(packet_dict)
 
         required = dict(required_passage_ids_by_claim)
         version = 4 if primary_sources is not None else BINDING_SCHEMA_VERSION
@@ -530,6 +612,7 @@ class ClaimBindingService:
             model_name=model_name,
             prompt_version=prompt_version,
             packet_revision=packet_revision,
+            persist=persist,
         )
 
     def _correct(
@@ -863,7 +946,8 @@ class ClaimBindingService:
         model_name: str,
         prompt_version: str,
         packet_revision: int,
-    ) -> int:
+        persist: bool = True,
+    ) -> Any:
         new_bindings = []
         updated_claims_map: dict[str, str] = {}
         uncertainties: dict[str, list[str]] = {}
@@ -1012,4 +1096,4 @@ class ClaimBindingService:
                 claim["uncertainty"] = "; ".join(dict.fromkeys(uncertainties[claim_id]))
         packet_dict["claim_evidence_bindings"].extend(new_bindings)
         new_packet = load_model(packet_dict)
-        return self.evidence.persist_packet(new_packet)
+        return self.evidence.persist_packet(new_packet) if persist else new_packet

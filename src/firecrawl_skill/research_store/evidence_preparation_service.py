@@ -1198,19 +1198,20 @@ class EvidencePreparationService:
                         for requirement in exact_requirements
                     )
                 )
-        initial_revision = self.evidence.persist_packet(packet)
+        planned_revision = self.evidence.next_packet_revision(run_id)
 
         primary_sources: dict[str, set[str]] = {}
         unowned_claims: set[str] = set()
         primary_hints: dict[str, dict[str, Any]] = {}
-        bound_revision = initial_revision
+        bound_packet: Any = packet
         if claims:
             from .assessment.binding import ClaimBindingService
 
             binding_service = ClaimBindingService(self.semantic, self.evidence)
-            bound_revision = binding_service.evaluate_claims(
+            bound_packet = binding_service.evaluate_packet(
                 run_id=run_id,
-                packet_revision=initial_revision,
+                packet_dict=serialize_model(packet),
+                packet_revision=planned_revision,
                 prompt_version="claim-binding-v4-specificity"
                 if check_sources
                 else "claim-binding-v3-specificity",
@@ -1241,12 +1242,8 @@ class EvidencePreparationService:
                     for claim_id, item_id in claim_to_item.items()
                 },
             )
-        final_revision = self.evidence.group_evidence(run_id, bound_revision)
-        packet_record = self.evidence.export_packet(run_id, final_revision)
-        if packet_record is None:
-            raise EvidencePreparationError("persisted EvidencePacket is unavailable")
-        packet_payload = packet_record.get("payload", packet_record)
-        final_packet = load_model(packet_payload)
+        final_packet = self.evidence.group_packet(bound_packet)
+        final_revision = planned_revision
         validation = EvidencePacketValidator().validate(
             final_packet,
             effective_caps=budget.effective_caps,

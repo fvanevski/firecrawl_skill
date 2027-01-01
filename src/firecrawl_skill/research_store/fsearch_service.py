@@ -440,7 +440,7 @@ class FSearchService:
                 status="empty" if acquisition.status == "empty" else "complete",
             )
 
-        ranked_candidates = self._rank_candidates(acquisition.candidates)
+        ranked_candidates = self._rank_occurrences(acquisition.candidates)
         selected = ranked_candidates[: request.scrape_limit]
         requests = tuple(
             self._scrape_request(candidate, request.profile) for candidate in selected
@@ -480,7 +480,7 @@ class FSearchService:
             error=error,
         )
 
-    def _rank_candidates(
+    def _rank_occurrences(
         self, candidates: Sequence[CandidateOccurrenceRecord]
     ) -> list[CandidateOccurrenceRecord]:
         if (

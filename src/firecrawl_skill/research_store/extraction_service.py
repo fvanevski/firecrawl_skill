@@ -329,7 +329,9 @@ class ExtractionService:
             )
             uow.commit()
             result = uow.extraction_attempts.get_attempt(attempt_id)
-            return ExtractionAttempt.from_mapping(result) if result else None
+            if result is None:
+                raise ValueError(f"completed attempt {attempt_id} not found")
+            return ExtractionAttempt.from_mapping(result)
 
     def evaluate_and_set_disposition(
         self,

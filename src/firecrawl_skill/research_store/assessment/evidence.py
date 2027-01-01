@@ -232,6 +232,25 @@ class EvidenceService:
             packet_record = uow.evidence_packets.get_evidence_packet(run_id, revision)
             return packet_record.to_dict() if packet_record else None
 
+    def next_packet_revision(self, run_id: UUID) -> int:
+        with self.uow_factory() as uow:
+            latest = uow.evidence_packets.get_evidence_packet(run_id)
+            return latest.packet_revision + 1 if latest else 1
+
+    def group_packet(self, packet: EvidencePacket) -> EvidencePacket:
+        """Apply evidence grouping in memory without persisting an intermediate revision."""
+        if not packet.claim_evidence_bindings:
+            return packet
+        try:
+            return self.grouping_service.build_packet_with_groups(packet)
+        except ValueError as exc:  # pragma: no cover
+            logger.error(
+                "Evidence grouping failed for %s: %s; returning packet unchanged.",
+                packet.run_id,
+                exc,
+            )
+            return packet
+
     def group_evidence(self, run_id: UUID, revision: int | None = None) -> int:
         with self.uow_factory() as uow:
             packet_record = uow.evidence_packets.get_evidence_packet(run_id, revision)

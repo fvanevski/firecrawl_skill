@@ -45,7 +45,7 @@ test isn't being run at all.
 - Name files after the feature they cover, not the issue or pull request.
 - Test behaviour. Don't assert on documentation wording or source text.
 
-## Type-check baseline
+## Type checking
 
-`pyrefly-baseline.json` lists known type errors. Fix new errors instead of adding
-them. After fixing old ones, shrink it with `pyrefly check --prune-baseline`.
+`pyrefly check` runs with zero baseline suppressions across `src/` and `scripts/`.
+Fix type errors directly rather than adding `# type: ignore` or a baseline file.

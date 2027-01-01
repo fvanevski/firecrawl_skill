@@ -185,7 +185,8 @@ class PostgresAuditRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        conditions, params = ["sa.assessment_id = %s"], [str(assessment_id)]
+        conditions: list[str] = ["sa.assessment_id = %s"]
+        params: list[Any] = [str(assessment_id)]
         if stage is not None:
             conditions.append("sa.stage = %s")
             params.append(stage)

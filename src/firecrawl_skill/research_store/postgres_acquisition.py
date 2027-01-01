@@ -588,7 +588,7 @@ class PostgresSearchAcquisitionRepository:
                 result_count, error_message, transport_metadata, payload_summary,
                 idempotency_key, requested_at, responded_at, created_at
                 FROM search_responses WHERE run_id=%s"""
-            params = [run_id]
+            params: list[Any] = [run_id]
             if plan_id is not None:
                 query += " AND plan_id=%s"
                 params.append(UUID(str(plan_id)))
@@ -935,7 +935,7 @@ class PostgresCandidateRepository:
                 snippet,domain,backend,published_at,date_signals,backend_metadata,recurrence_count,
                 duplicate_group_id,first_seen_at,last_seen_at,created_at,independence_assessment
                 FROM search_candidates WHERE run_id=%s"""
-            params = [run_id]
+            params: list[Any] = [run_id]
             if domain is not None:
                 query += " AND domain=%s"
                 params.append(domain)
