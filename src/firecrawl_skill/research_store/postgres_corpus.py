@@ -24,6 +24,14 @@ from .ingestion_batch_semantics import (
 )
 from .read_models import ExtractedAssetRecord
 
+# document_blocks.text is only read for 160-char outline previews in inspect_asset;
+# full text is already stored in documents.normalized_text, chunks.text, and BLOB_ROOT.
+_DOCUMENT_BLOCK_PREVIEW_CHARS = 240
+
+
+def _document_block_stored_text(text: str) -> str:
+    return text[:_DOCUMENT_BLOCK_PREVIEW_CHARS]
+
 
 class _BatchPersistenceAdapter:
     """Private compatibility target for the authoritative issue #217 functions."""
@@ -205,7 +213,7 @@ class PostgresCorpusRepository:
                             block.ordinal,
                             block.char_start,
                             block.char_end,
-                            block.text,
+                            _document_block_stored_text(block.text),
                             json.dumps(block.metadata),
                             parser_version,
                         ),

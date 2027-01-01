@@ -11,6 +11,11 @@ from firecrawl_skill.research_domain.models import MechanicalStatus, RetrievalEx
 from ..config import StoreConfig
 from . import reciprocal_rank_fusion
 
+# Cap per-stage retrieval_events logging so hybrid searches do not write
+# ~1,000+ trace rows per query; full stage counts live in retrieval_executions.
+MAX_LOGGED_STAGE_EVENTS = 20
+MAX_LOGGED_FINAL_STAGE_EVENTS = 40
+
 
 class RetrievalService:
     """Retrieval/search capability shared by the corpus compatibility service."""
@@ -205,7 +210,12 @@ class RetrievalService:
                 def _add_stage_events(
                     stage_name, source_list, limit=None, final_stage=False
                 ):
-                    for rank, item in enumerate(source_list, 1):
+                    log_cap = (
+                        MAX_LOGGED_FINAL_STAGE_EVENTS
+                        if final_stage
+                        else MAX_LOGGED_STAGE_EVENTS
+                    )
+                    for rank, item in enumerate(source_list[:log_cap], 1):
                         selected = final_stage and limit is not None and rank <= limit
                         rejection_reason = None
                         if not selected and limit is not None and rank > limit:
