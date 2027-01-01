@@ -11,7 +11,7 @@ the audited run.
 PostgreSQL remains authoritative for run lifecycle, candidate identity,
 extraction attempts, and exact completion membership. `BLOB_ROOT` remains the
 immutable payload/content store and Qdrant remains a rebuildable projection.
-The bounded provider layer does not use Qdrant, Valkey, presentation exports,
+The bounded provider layer does not use Qdrant, presentation exports,
 or provisional synthesis as lifecycle or completion evidence.
 
 The production path is deliberately split:
@@ -71,8 +71,8 @@ and returns the HTML, and Firecrawl converts that to text.
 | Variable | Default | Meaning |
 |---|---:|---|
 | `PAGE_FALLBACK_URL` | empty | Address of the service, for example `http://127.0.0.1:8191/v1`. Empty turns it off. |
-| `PAGE_FALLBACK_EXCLUDE` | empty | Sites never to read this way, separated by commas. A site covers the hosts below it, and pages that lead there. |
-| `PAGE_FALLBACK_TIMEOUT_SECONDS` | `40` | Limit for one page, on top of the page's own limit. A service that stops in the middle of its reply can take twice as long. |
+| `PAGE_FALLBACK_EXCLUDE` | built-in forum list | Sites never to read this way, separated by commas (extends built-in `DEFAULT_EXCLUDED_HOSTS`: `stackoverflow.com`, `serverfault.com`, `superuser.com`, `stackexchange.com`, `quora.com`). A site covers the hosts below it, and pages that lead there. |
+| `PAGE_FALLBACK_TIMEOUT_SECONDS` | `12` | Limit for one page, on top of the page's own limit. A service that stops in the middle of its reply can take twice as long. A host that fails fallback once is skipped for the rest of the run. |
 
 - A page goes there once, and only after HTTP 403, a challenge page, or when none of
   Firecrawl's own ways of reading worked. Pages that are missing or too slow do not.

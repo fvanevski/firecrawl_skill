@@ -203,7 +203,9 @@ def index_build(config, document_id=None, *, repair_orphans=False):
             WHERE manifest_id=ANY(%s) AND operation='upsert' AND status='pending'""",
             (requeue_ids,),
         )
-        pending_verified = cur.fetchone()[0]
+        pending_row = cur.fetchone()
+        assert pending_row is not None
+        pending_verified = pending_row[0]
         if pending_verified != len(requeue_ids):
             raise RuntimeError(
                 f"index-build reconciliation failed: expected {len(requeue_ids)} "
@@ -295,7 +297,9 @@ def activate_index(config, identifier, action):
                 config.chunker_version,
             ),
         )
-        complete = cur.fetchone()[0]
+        complete_row = cur.fetchone()
+        assert complete_row is not None
+        complete = complete_row[0]
         if complete != total_chunks:
             raise SystemExit(
                 f"index coverage incomplete: {complete} complete manifests for {total_chunks} chunks"
@@ -331,7 +335,9 @@ def activate_index(config, identifier, action):
             VALUES(%s,%s,%s) RETURNING id""",
             (definition_id, previous[0] if previous else None, action),
         )
-        journal_id = cur.fetchone()[0]
+        journal_row = cur.fetchone()
+        assert journal_row is not None
+        journal_id = journal_row[0]
     switched = index.switch_alias(config.qdrant_alias, collection)
     with database(config) as conn, conn.cursor() as cur:
         cur.execute(

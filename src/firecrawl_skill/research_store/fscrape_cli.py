@@ -31,8 +31,11 @@ from .fscrape_contract import (
 from .fscrape_service import FScrapeService
 
 
+from typing import NoReturn
+
+
 class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         raise FScrapeArgumentError(message)
 
 

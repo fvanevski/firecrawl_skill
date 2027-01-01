@@ -1,101 +1,10 @@
 {
   "errors": [
     {
-      "column": 38,
-      "path": "src/firecrawl_skill/research_domain/registry.py",
-      "name": "bad-assignment",
-      "concise_description": "`tuple[Any, str]` is not assignable to TypedDict key `readable_versions` with type `tuple[str]`",
-      "severity": "error"
-    },
-    {
-      "column": 39,
-      "path": "src/firecrawl_skill/research_domain/registry.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Unknown | None` is not assignable to parameter `key` with type `str` in function `dict.get`",
-      "severity": "error"
-    },
-    {
       "column": 9,
       "path": "src/firecrawl_skill/research_store/alembic/env.py",
       "name": "bad-argument-type",
       "concise_description": "Argument `dict[str, str] | None` is not assignable to parameter `configuration` with type `dict[str, Any]` in function `sqlalchemy.engine.create.engine_from_config`",
-      "severity": "error"
-    },
-    {
-      "column": 14,
-      "path": "src/firecrawl_skill/research_store/asset_promotion_store.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `_AssetPromotionStoreMixin` has no attribute `uow_factory`",
-      "severity": "error"
-    },
-    {
-      "column": 14,
-      "path": "src/firecrawl_skill/research_store/asset_promotion_store.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `_AssetPromotionStoreMixin` has no attribute `uow_factory`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/firecrawl_skill/research_store/cli/evidence.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `dict` has no attribute `to_dict`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/firecrawl_skill/research_store/cli/evidence.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `dict` has no attribute `to_dict`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `change_execution_mode`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `id`",
-      "severity": "error"
-    },
-    {
-      "column": 18,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `transition`",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/firecrawl_skill/research_store/cli/runs.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `NoneType` has no attribute `id`",
-      "severity": "error"
-    },
-    {
-      "column": 26,
-      "path": "src/firecrawl_skill/research_store/corpus_service.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IngestRequest` has no attribute `get`",
-      "severity": "error"
-    },
-    {
-      "column": 55,
-      "path": "src/firecrawl_skill/research_store/corpus_service.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IngestRequest` has no attribute `get`",
-      "severity": "error"
-    },
-    {
-      "column": 44,
-      "path": "src/firecrawl_skill/research_store/corpus_service.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `IngestRequest` has no attribute `get`",
       "severity": "error"
     },
     {
@@ -114,121 +23,9 @@
     },
     {
       "column": 9,
-      "path": "src/firecrawl_skill/research_store/fscrape_cli.py",
-      "name": "bad-override",
-      "concise_description": "Class member `_Parser.error` overrides parent class `ArgumentParser` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/firecrawl_skill/research_store/fsearch_policy_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[dict[str, Any], ...]` is not assignable to parameter `extraction_outcomes` with type `tuple[FSearchExtractionOutcome, ...]` in function `firecrawl_skill.research_store.fsearch_service.FSearchResult.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/firecrawl_skill/research_store/fsearch_policy_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[dict[str, Any], ...]` is not assignable to parameter `extraction_outcomes` with type `tuple[FSearchExtractionOutcome, ...]` in function `firecrawl_skill.research_store.fsearch_service.FSearchResult.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/firecrawl_skill/research_store/fsearch_policy_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[dict[str, Any], ...]` is not assignable to parameter `extraction_outcomes` with type `tuple[FSearchExtractionOutcome, ...]` in function `firecrawl_skill.research_store.fsearch_service.FSearchResult.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
       "path": "src/firecrawl_skill/research_store/fsearch_policy_service.py",
       "name": "bad-override",
       "concise_description": "Class member `PolicyFSearchService._rank_candidates` overrides parent class `FSearchService` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "bad-override",
-      "concise_description": "Class member `_FSearchArgumentParser.error` overrides parent class `ArgumentParser` in an inconsistent manner",
-      "severity": "error"
-    },
-    {
-      "column": 13,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[dict[str, Any], ...]` is not assignable to parameter `extraction_outcomes` with type `tuple[FSearchExtractionOutcome, ...]` in function `FSearchResult.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[dict[str, Any], ...]` is not assignable to parameter `extraction_outcomes` with type `tuple[FSearchExtractionOutcome, ...]` in function `FSearchResult.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[dict[str, Any], ...]` is not assignable to parameter `extraction_outcomes` with type `tuple[FSearchExtractionOutcome, ...]` in function `FSearchResult.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "not-callable",
-      "concise_description": "Expected a callable, got `None`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "not-callable",
-      "concise_description": "Expected a callable, got `None`",
-      "severity": "error"
-    },
-    {
-      "column": 27,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[float, Literal[100] | float, Mapping[str, Any]]` is not assignable to parameter `object` with type `tuple[float, int, Mapping[str, Any]]` in function `list.append`",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/firecrawl_skill/research_store/fsearch_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, list[str] | str | dict[str, dict[str, list[str] | str] | dict[str, list[str] | str | dict[str, str]] | dict[str, list[str] | str | dict[str, list[str] | str | dict[str, dict[str, str]]]] | dict[str, list[str] | str | dict[str, list[str] | str | dict[str, dict[str, list[str] | dict[str, str]] | dict[str, str]]]]]] | dict[str, list[str] | str | dict[str, dict[str, list[str] | str]]] | dict[str, list[str] | str | dict[str, dict[str, list[str] | str] | dict[str, list[str] | str | dict[str, str]] | dict[str, list[str] | str | dict[str, list[str] | str | dict[str, dict[str, str]]]]]] | dict[str, list[str] | str | dict[str, dict[str, list[str] | str] | dict[str, list[str] | str | dict[str, str]]]] | list[str] | Any` is not assignable to parameter `schema` with type `Mapping[str, Any] | None` in function `firecrawl_skill.research_store.acquisition.models.DirectScrapeRequest.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 33,
-      "path": "src/firecrawl_skill/research_store/handoff.py",
-      "name": "no-matching-overload",
-      "concise_description": "No matching overload found for function `max` called with arguments: (dict[str, int], key=Overload[\n  (self: dict[str, int], key: str, default: None = None, /) -> int | None\n  (self: dict[str, int], key: str, default: int, /) -> int\n  [_T](self: dict[str, int], key: str, default: _T, /) -> int | _T\n])",
-      "severity": "error"
-    },
-    {
-      "column": 28,
-      "path": "src/firecrawl_skill/research_store/index_admin.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 20,
-      "path": "src/firecrawl_skill/research_store/index_admin.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 22,
-      "path": "src/firecrawl_skill/research_store/index_admin.py",
-      "name": "unsupported-operation",
-      "concise_description": "`None` is not subscriptable",
       "severity": "error"
     },
     {
@@ -236,13 +33,6 @@
       "path": "src/firecrawl_skill/research_store/ingestion_batch_semantics.py",
       "name": "not-callable",
       "concise_description": "Expected a callable, got `None`",
-      "severity": "error"
-    },
-    {
-      "column": 9,
-      "path": "src/firecrawl_skill/research_store/inspection_cli.py",
-      "name": "bad-override",
-      "concise_description": "Class member `_Parser.error` overrides parent class `ArgumentParser` in an inconsistent manner",
       "severity": "error"
     },
     {
@@ -274,55 +64,6 @@
       "severity": "error"
     },
     {
-      "column": 43,
-      "path": "src/firecrawl_skill/research_store/parsing/html_main_content.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `dict[str, str]`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/firecrawl_skill/research_store/parsing/html_main_content.py",
-      "name": "bad-assignment",
-      "concise_description": "`str | None` is not assignable to attribute `_current_href` with type `str`",
-      "severity": "error"
-    },
-    {
-      "column": 45,
-      "path": "src/firecrawl_skill/research_store/parsing/html_main_content.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `dict[str, str]`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "src/firecrawl_skill/research_store/parsing/html_main_content.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `dict[str, str]`",
-      "severity": "error"
-    },
-    {
-      "column": 48,
-      "path": "src/firecrawl_skill/research_store/parsing/html_main_content.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `dict[str, str]`",
-      "severity": "error"
-    },
-    {
-      "column": 42,
-      "path": "src/firecrawl_skill/research_store/parsing/html_main_content.py",
-      "name": "unsupported-operation",
-      "concise_description": "Cannot set item in `dict[str, str]`",
-      "severity": "error"
-    },
-    {
-      "column": 34,
-      "path": "src/firecrawl_skill/research_store/parsing/html_parser.py",
-      "name": "bad-assignment",
-      "concise_description": "`str | None` is not assignable to attribute `_current_href` with type `str`",
-      "severity": "error"
-    },
-    {
       "column": 28,
       "path": "src/firecrawl_skill/research_store/postgres.py",
       "name": "unsupported-operation",
@@ -344,20 +85,6 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "src/firecrawl_skill/research_store/postgres_semantic_state.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `Literal['openai-compatible', 0] | None` is not assignable to parameter `provider` with type `str` in function `firecrawl_skill.research_domain.telemetry.EndpointUsageRecord.__init__`",
-      "severity": "error"
-    },
-    {
-      "column": 41,
-      "path": "src/firecrawl_skill/research_store/provider_preflight.py",
-      "name": "missing-attribute",
-      "concise_description": "Object of class `int` has no attribute `fileno`",
-      "severity": "error"
-    },
-    {
       "column": 27,
       "path": "src/firecrawl_skill/research_store/reconciliation_scope.py",
       "name": "unsupported-operation",
@@ -372,45 +99,10 @@
       "severity": "error"
     },
     {
-      "column": 26,
-      "path": "src/firecrawl_skill/research_store/semantic_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Any] | None` is not assignable to parameter `payload` with type `dict[str, Any]` in function `SemanticCallService.ingest_host_artifact`",
-      "severity": "error"
-    },
-    {
-      "column": 17,
-      "path": "src/firecrawl_skill/research_store/semantic_service.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `dict[str, Any] | None` is not assignable to parameter `payload` with type `dict[str, Any]` in function `SemanticCallService.ingest_deterministic_fixture`",
-      "severity": "error"
-    },
-    {
       "column": 24,
       "path": "src/firecrawl_skill/research_store/store_admin.py",
       "name": "unsupported-operation",
       "concise_description": "`None` is not subscriptable",
-      "severity": "error"
-    },
-    {
-      "column": 24,
-      "path": "src/firecrawl_skill/research_store/store_admin.py",
-      "name": "bad-index",
-      "concise_description": "Cannot index into `str`",
-      "severity": "error"
-    },
-    {
-      "column": 52,
-      "path": "src/firecrawl_skill/research_store/tokenizer_registry.py",
-      "name": "bad-assignment",
-      "concise_description": "`list[str]` is not assignable to attribute `_merge_rules` with type `list[tuple[str, str]]`",
-      "severity": "error"
-    },
-    {
-      "column": 43,
-      "path": "src/firecrawl_skill/research_store/tokenizer_registry.py",
-      "name": "bad-argument-type",
-      "concise_description": "Argument `tuple[str, str]` is not assignable to parameter `object` with type `str` in function `list.append`",
       "severity": "error"
     }
   ]

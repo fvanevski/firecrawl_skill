@@ -33,7 +33,6 @@ Host agent or user
         -> PostgreSQL workflow, provenance, identities, evidence, and jobs
         -> BLOB_ROOT immutable provider bytes
         -> Qdrant rebuildable projection
-        -> Valkey optional wakeups
      -> bounded terminal result / host handoff
 ```
 
@@ -57,7 +56,6 @@ Primary entry points:
 - PostgreSQL owns workflow, invocation, provenance, corpus identity, evidence, audit, and job truth.
 - `BLOB_ROOT` owns immutable provider payload bytes referenced by digest.
 - Qdrant is a replaceable projection.
-- Valkey is optional coordination.
 - Ephemeral files are never runtime authority.
 
 Do not migrate payload bytes into PostgreSQL, add a second workflow store, or treat a presentation export as an input without an explicit future-target issue.
@@ -173,7 +171,7 @@ If a claim answers the question but also says things its passages do not state, 
 
 The same call compares each claim with every passage in the packet, not only the cited ones. The model reports what each passage says, for which date, and whether both can be right. Code decides from that, because the model often described a disagreement and then denied it. If another page gives a different answer about the same thing, the claim is recorded as `contradicted`. If a newer page gives another answer to something that changes, it is `unsupported`. Either way the question stays open, and the claim's `uncertainty` and bindings name both sides. An older or undated page does not dispute a dated answer about something that changes. A question that names its pages is not compared with other pages.
 
-When the spec requires a primary or controlling source, the same check names the organisation responsible for the fact, its publishing sites or repositories, and which pages it issued. Code matches the stored host (and repository path on shared code hosts), so versioned documentation paths on the same official host still count while an archived user message with `issued=false` does not. Only supporting citations can satisfy the source requirement, and in multi-question runs every answered question must cite a verified primary source for the requirement to be satisfied. A supported answer from a third party is still returned, with an open source requirement if no qualifying citation was found.
+When the spec requires a primary or controlling source, the same check names the organisation responsible for the fact, its publishing sites or repositories, and which pages it issued. Code matches the stored host (and repository path on shared code hosts), so versioned documentation paths on the same official host still count while an archived user message with `issued=false` does not. When a factual claim has no single controlling issuer (for example general-knowledge or conceptual comparisons where `owning_organization` is `none` and `official_sites` is empty), the claim is recorded in `unowned_claims` and does not block completion. Only supporting citations can satisfy the source requirement, and in multi-question runs every answered question must cite a verified primary source for the requirement to be satisfied. A supported answer from a third party is still returned, with an open source requirement if no qualifying citation was found.
 
 Primary-source verification is separate from dispute reporting: general encyclopedias (such as Wikipedia or Britannica) never count as a primary owner, and disagreements remain `contradicted` (or `unsupported` when a newer page supersedes a changing fact) with both sides shown rather than being silently settled by a primary citation. Questions that name their pages keep their existing scope.
 
@@ -212,7 +210,7 @@ rtk proxy "<skill-root>/scripts/research-db" endpoint-health
 rtk proxy "<skill-root>/scripts/research-db" doctor
 ```
 
-Valkey loss must be tolerated through PostgreSQL polling. Qdrant loss must be recoverable through index rebuild.
+Qdrant loss must be recoverable through index rebuild.
 
 ## 12. Configuration variables
 
@@ -223,7 +221,6 @@ Key variables:
 - `DATABASE_URL`
 - `BLOB_ROOT`
 - `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_ALIAS`
-- `VALKEY_URL`
 - `EMBEDDING_URL`, `EMBEDDING_MODEL`, `EMBEDDING_REVISION`, `EMBEDDING_DIMENSION`
 - `RERANKER_URL`, `RERANKER_MODEL`
 - `GENERATIVE_URL`, `GENERATIVE_MODEL`
@@ -259,7 +256,6 @@ Every acquisition change requires focused tests for:
 - bounded inspection and cursor scope;
 - blob integrity;
 - worker lease expiry and restart;
-- Valkey notification loss;
 - Qdrant deletion, rebuild, activation, and rollback;
 - explicit export reproducibility;
 - monitored temporary storage purity.

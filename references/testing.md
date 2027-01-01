@@ -30,7 +30,7 @@ weak source. `scripts/score-answer-check` runs the real check on them with the r
 model, and writes to no store. Add `3` to check three answers per call. Its texts are public,
 so keep them short, and give made-up pages an `.example` address.
 
-`scripts/run-tests` starts throwaway PostgreSQL, Qdrant and Valkey containers on
+`scripts/run-tests` starts throwaway PostgreSQL and Qdrant containers on
 free ports and removes them afterwards. It discards inherited service URLs and
 credentials, because tests drop and recreate schemas. Don't point plain `pytest`
 at a live store.

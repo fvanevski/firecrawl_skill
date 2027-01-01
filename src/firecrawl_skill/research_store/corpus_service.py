@@ -400,17 +400,21 @@ class CorpusService(RetrievalService):
                 if ordinal in seen_ordinals:
                     raise ValueError(f"duplicate ingestion result ordinal: {ordinal}")
                 seen_ordinals.add(ordinal)
-                request = (
-                    item if isinstance(item, IngestRequest) else item.get("request")
-                )
-                requested_url = (
-                    request.requested_url
-                    if request is not None
-                    else item.get("requested_url") or item.get("url") or "unknown:"
-                )
+                if isinstance(item, IngestRequest):
+                    request: IngestRequest | None = item
+                    requested_url = item.requested_url
+                    item_error = None
+                else:
+                    request = item.get("request")
+                    requested_url = (
+                        request.requested_url
+                        if request is not None
+                        else item.get("requested_url") or item.get("url") or "unknown:"
+                    )
+                    item_error = item.get("error")
                 try:
                     if request is None:
-                        raise RuntimeError(item.get("error") or "acquisition failed")
+                        raise RuntimeError(item_error or "acquisition failed")
                     prepared = self._prepare_ingest(request)
                     with uow.savepoint():
                         result = uow.persist_ingest(*prepared.persist_args())

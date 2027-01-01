@@ -16,8 +16,8 @@ import os
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, NoReturn
 from uuid import UUID, uuid4
 
 from firecrawl_skill.research_store.acquisition.direct_scrape_application import (
@@ -94,7 +94,7 @@ class FSearchArgumentError(ValueError):
 
 
 class _FSearchArgumentParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         raise FSearchArgumentError(message)
 
 
@@ -407,13 +407,11 @@ class FSearchService:
             _candidate_uuid(candidate)
             for candidate in _ordered_candidates(acquisition.candidates)
         )
-        searched = FSearchResult(
-            **{
-                **asdict(base_result),
-                "search_response_id": UUID(str(acquisition.search_response_id)),
-                "candidate_ids": candidate_ids,
-                "search_replayed": acquisition.replayed,
-            }
+        searched = replace(
+            base_result,
+            search_response_id=UUID(str(acquisition.search_response_id)),
+            candidate_ids=candidate_ids,
+            search_replayed=acquisition.replayed,
         )
         if not acquisition.postgres_committed:
             raise FSearchError(
@@ -437,11 +435,9 @@ class FSearchService:
             )
             raise FSearchError("candidate_parsing", str(error), result=searched)
         if acquisition.status == "empty" or request.scrape_limit == 0:
-            return FSearchResult(
-                **{
-                    **asdict(searched),
-                    "status": "empty" if acquisition.status == "empty" else "complete",
-                }
+            return replace(
+                searched,
+                status="empty" if acquisition.status == "empty" else "complete",
             )
 
         ranked_candidates = self._rank_candidates(acquisition.candidates)
@@ -450,7 +446,7 @@ class FSearchService:
             self._scrape_request(candidate, request.profile) for candidate in selected
         )
         if not requests:
-            return FSearchResult(**{**asdict(searched), "status": "complete"})
+            return replace(searched, status="complete")
 
         try:
             extraction: DirectScrapeBatchResult = self.direct_scrape_factory().execute(
@@ -474,25 +470,28 @@ class FSearchService:
                 if failed and failed[0].error
                 else "one or more selected extractions failed"
             )
-        return FSearchResult(
-            **{
-                **asdict(searched),
-                "status": status,
-                "extraction_invocation_id": UUID(str(extraction.invocation_id)),
-                "extraction_status": extraction.status,
-                "extraction_replayed": extraction.replayed,
-                "extraction_outcomes": outcomes,
-                "error": error,
-            }
+        return replace(
+            searched,
+            status=status,
+            extraction_invocation_id=UUID(str(extraction.invocation_id)),
+            extraction_status=extraction.status,
+            extraction_replayed=extraction.replayed,
+            extraction_outcomes=outcomes,
+            error=error,
         )
 
     def _rank_candidates(
         self, candidates: Sequence[CandidateOccurrenceRecord]
     ) -> list[CandidateOccurrenceRecord]:
-        if compute_ranking_score is None or UrlType is None:
+        if (
+            compute_ranking_score is None
+            or UrlType is None
+            or classify_url is None
+            or assess_freshness is None
+        ):
             return _ordered_candidates(candidates)
 
-        scored: list[tuple[float, int, CandidateOccurrenceRecord]] = []
+        scored: list[tuple[float, float, CandidateOccurrenceRecord]] = []
         for candidate in candidates:
             url = str(
                 candidate.original_url
@@ -553,7 +552,10 @@ class FSearchService:
         snippet = str(candidate.snippet or candidate.raw_item.get("description") or "")
         category, matched = self.classify_target(url, title, snippet)
         if category == profile and matched:
-            schema = self.profiles[profile]["target_schema"]
+            schema_raw = self.profiles[profile]["target_schema"]
+            schema: Mapping[str, Any] | None = (
+                schema_raw if isinstance(schema_raw, Mapping) else None
+            )
             return DirectScrapeRequest(
                 candidate_id=candidate_id,
                 format="json",

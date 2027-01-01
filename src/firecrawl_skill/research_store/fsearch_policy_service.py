@@ -8,7 +8,7 @@ does not resolve infrastructure or the canonical composition root itself.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -220,13 +220,11 @@ class PolicyFSearchService(FSearchService):
         search_key: str,
     ) -> FSearchResult:
         candidate_ids = tuple(_candidate_uuid(item) for item in acquisition.candidates)
-        searched = FSearchResult(
-            **{
-                **asdict(base_result),
-                "search_response_id": UUID(str(acquisition.search_response_id)),
-                "candidate_ids": candidate_ids,
-                "search_replayed": acquisition.replayed,
-            }
+        searched = replace(
+            base_result,
+            search_response_id=UUID(str(acquisition.search_response_id)),
+            candidate_ids=candidate_ids,
+            search_replayed=acquisition.replayed,
         )
         if not acquisition.postgres_committed:
             raise FSearchError(
@@ -253,7 +251,7 @@ class PolicyFSearchService(FSearchService):
             )
             raise FSearchError("candidate_parsing", str(error), result=searched)
         if acquisition.status == "empty":
-            return FSearchResult(**{**asdict(searched), "status": "empty"})
+            return replace(searched, status="empty")
 
         ranked = self._rank_candidates(
             searched.run_id,
@@ -285,7 +283,7 @@ class PolicyFSearchService(FSearchService):
         self._require_budget(pre, searched)
 
         if request.scrape_limit == 0 or not selected:
-            return FSearchResult(**{**asdict(searched), "status": "complete"})
+            return replace(searched, status="complete")
 
         requests = tuple(
             self._scrape_request(item.candidate, request.profile) for item in selected
@@ -312,16 +310,14 @@ class PolicyFSearchService(FSearchService):
                 if failed and failed[0].error
                 else "one or more selected extractions failed"
             )
-        extracted = FSearchResult(
-            **{
-                **asdict(searched),
-                "status": status,
-                "extraction_invocation_id": UUID(str(extraction.invocation_id)),
-                "extraction_status": extraction.status,
-                "extraction_replayed": extraction.replayed,
-                "extraction_outcomes": outcomes,
-                "error": error,
-            }
+        extracted = replace(
+            searched,
+            status=status,
+            extraction_invocation_id=UUID(str(extraction.invocation_id)),
+            extraction_status=extraction.status,
+            extraction_replayed=extraction.replayed,
+            extraction_outcomes=outcomes,
+            error=error,
         )
         if status == "complete":
             try:

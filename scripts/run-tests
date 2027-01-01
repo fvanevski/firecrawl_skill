@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the test suite against throwaway PostgreSQL, Qdrant and Valkey containers.
+# Run the test suite against throwaway PostgreSQL and Qdrant containers.
 #
 #   scripts/run-tests                         whole suite
 #   scripts/run-tests tests/unit -k budget    any pytest arguments

@@ -110,9 +110,7 @@ class _BpeTokenizer:
 
     def __init__(self) -> None:
         self._vocab = _build_bpe_vocab()
-        self._merge_rules: list[tuple[str, str]] = sorted(
-            self._vocab.keys(), key=len, reverse=True
-        )
+        self._merge_rules: list[str] = sorted(self._vocab.keys(), key=len, reverse=True)
         # Filter to actual mergeable bigrams (length >= 2)
         self._merge_rules = [m for m in self._merge_rules if len(m) >= 2]
 

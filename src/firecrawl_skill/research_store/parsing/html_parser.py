@@ -137,7 +137,7 @@ class _HtmlBlockCollector(HTMLParser):
             self._in_tr = True
             self._current_text.append("| ")
         elif tag == "a":
-            href = dict(attrs).get("href", "")
+            href = dict(attrs).get("href") or ""
             self._current_href = href
             self._current_text.append("[")
         elif tag == "img":

@@ -87,6 +87,7 @@ def run(args, config, deps) -> int:
             else status.lifecycle_revision
         )
     if command == "run-mode-change":
+        assert run_service is not None and status is not None
         result = run_service.change_execution_mode(
             status.id,
             args.mode,
@@ -101,6 +102,7 @@ def run(args, config, deps) -> int:
         print(deps.dumps(result.to_dict()))
         return 0
     if command == "run-transition":
+        assert run_service is not None and status is not None
         result = run_service.transition(
             status.id,
             args.next_state,
