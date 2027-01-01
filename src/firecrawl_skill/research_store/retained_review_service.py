@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from firecrawl_skill.research_domain import serialize_model
@@ -39,6 +40,76 @@ _RETAINED_EVALUATION_EVENT = "controller.retained_evaluation_recorded"
 _MAX_EVENT_READ = 2
 # A saved page read longer ago may be out of date, so the run reads it again.
 SAVED_PAGE_MAX_AGE = timedelta(days=7)
+# Minimum cross-encoder reranker score for a hybrid retained candidate to enter
+# retained review; drops off-topic dense neighbors and un-reranked tail items.
+MIN_RETAINED_RERANKER_SCORE = 0.25
+# Maximum retained passages carried alongside freshly acquired pages when
+# retained review was insufficient and the run proceeded to web acquisition.
+MAX_CARRIED_RETAINED_ASSETS = 8
+
+_MAILING_LIST_HOSTS = frozenset(
+    {"mail-archive.com", "www.mail-archive.com", "marc.info", "groups.google.com"}
+)
+_PREVIEW_HOST_SUFFIXES = (".netlify.app", ".vercel.app", ".pages.dev")
+_CODE_HOSTS = frozenset({"github.com", "raw.githubusercontent.com", "gitlab.com"})
+_CONFIG_FILE_SUFFIXES = (".conf", ".ini", ".cfg", ".yaml", ".yml", ".toml")
+
+
+def _is_low_authority_retained_url(url: str) -> bool:
+    """Return whether a retained URL is a mailing-list archive, preview, or 3rd-party config mirror."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").casefold().removeprefix("www.")
+    path = (parsed.path or "").casefold()
+    if not host:
+        return False
+    if (
+        host.startswith("lists.")
+        or host in _MAILING_LIST_HOSTS
+        or "/message-id/" in path
+        or "/pipermail/" in path
+        or "/lists/" in path
+    ):
+        return True
+    if any(host.endswith(suffix) for suffix in _PREVIEW_HOST_SUFFIXES):
+        subdomain = host.split(".", 1)[0]
+        if "--" in subdomain:
+            return True
+    if host in _CODE_HOSTS and path.endswith(_CONFIG_FILE_SUFFIXES):
+        parts = [part for part in path.split("/") if part]
+        if len(parts) >= 2:
+            owner, repo = parts[0], parts[1]
+            if (
+                owner != repo
+                and not repo.startswith(f"{owner}-")
+                and not owner.startswith(f"{repo}-")
+            ):
+                return True
+    return False
+
+
+def _filter_retained_candidates(
+    candidates: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Drop low-authority mirrors/archives and low-scoring hybrid/un-reranked tail items."""
+    has_reranker = any(item.get("reranker_score") is not None for item in candidates)
+    kept: list[Mapping[str, Any]] = []
+    for item in candidates:
+        if _is_low_authority_retained_url(str(item.get("url") or "")):
+            continue
+        if has_reranker:
+            raw_score = item.get("reranker_score")
+            if raw_score is None:
+                continue
+            try:
+                if float(raw_score) < MIN_RETAINED_RERANKER_SCORE:
+                    continue
+            except (TypeError, ValueError):
+                continue
+        kept.append(item)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -278,7 +349,8 @@ class RetainedReviewService:
             executed_modes.append(
                 str(getattr(execution, "executed_mode", "postgres_fts"))
             )
-            found = {str(item["candidate_id"]): item for item in candidates}
+            filtered = _filter_retained_candidates(candidates)
+            found = {str(item["candidate_id"]): item for item in filtered}
             shared = share_between_pages(
                 [(key, str(item["snapshot_id"])) for key, item in found.items()]
             )
@@ -482,7 +554,10 @@ def with_retained_assets(
         for item in selection
         if item["snapshot_id"] not in fetched_snapshots | rejected
         and canonicalize_url(item["url"]) not in fetched_pages
+        and not _is_low_authority_retained_url(item["url"])
     ]
+    if acquired:
+        kept = kept[:MAX_CARRIED_RETAINED_ASSETS]
     first = max((asset.ordinal for asset in acquired), default=-1) + 1
     return [*acquired, *_retained_assets(kept, first_ordinal=first)]
 

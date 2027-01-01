@@ -196,3 +196,96 @@ def test_hybrid_search_recalls_semantic_hit_drops_ghosts_and_degrades_cleanly() 
     assert degraded_exec.executed_mode == "lexical"
     assert degraded_exec.mechanical_status is MechanicalStatus.DEGRADED
     assert degraded_results == []
+
+
+def test_retained_filter_drops_low_reranker_scores_and_unreranked_tail() -> None:
+    from firecrawl_skill.research_store.retained_review_service import (
+        MIN_RETAINED_RERANKER_SCORE,
+        _filter_retained_candidates,
+    )
+
+    good = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://redis.io/docs/latest/develop/reference/eviction",
+        "reranker_score": MIN_RETAINED_RERANKER_SCORE + 0.15,
+    }
+    weak = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://blog.example/unrelated",
+        "reranker_score": MIN_RETAINED_RERANKER_SCORE - 0.10,
+    }
+    tail = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://planet.postgresql.org/",
+        "reranker_score": None,
+    }
+
+    assert _filter_retained_candidates([good, weak, tail]) == [good]
+    # When reranking did not run (e.g. lexical fallback), keep non-mirror items.
+    lex = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://redis.io/docs/latest/develop/reference/eviction",
+    }
+    assert _filter_retained_candidates([lex]) == [lex]
+
+
+def test_retained_filter_drops_low_authority_mirrors_and_archives_but_keeps_official() -> (
+    None
+):
+    from firecrawl_skill.research_store.retained_review_service import (
+        _is_low_authority_retained_url,
+    )
+
+    assert _is_low_authority_retained_url(
+        "https://github.com/nexcess/whitepaper-v1-configs/blob/master/redis/redis.conf"
+    )
+    assert _is_low_authority_retained_url(
+        "https://github.com/lijuqiang/redis-for-windows-64/blob/2.4/redis.conf"
+    )
+    assert _is_low_authority_retained_url(
+        "https://master--redis-doc.netlify.app/docs/reference/eviction"
+    )
+    assert _is_low_authority_retained_url(
+        "https://www.postgresql.org/message-id/20040101.abc@example.org"
+    )
+    assert _is_low_authority_retained_url(
+        "https://lists.postgresql.org/pgsql-general/2004-01/msg00001.html"
+    )
+
+    assert not _is_low_authority_retained_url(
+        "https://redis.io/docs/latest/develop/reference/eviction"
+    )
+    assert not _is_low_authority_retained_url(
+        "https://github.com/redis/redis/blob/unstable/redis.conf"
+    )
+    assert not _is_low_authority_retained_url(
+        "https://github.com/redis/redis-doc/blob/master/docs/reference/eviction/index.md"
+    )
+    assert not _is_low_authority_retained_url("https://github.com/BurntSushi/ripgrep")
+
+
+def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> None:
+    from firecrawl_skill.research_store.research_controller_contract import (
+        ControllerConfig,
+    )
+    from firecrawl_skill.research_store.retained_review_service import (
+        MAX_CARRIED_RETAINED_ASSETS,
+    )
+
+    assert ControllerConfig().max_retained_candidates == 12
+
+    fetched = _acquired("https://redis.io/docs/latest/develop/reference/eviction")
+    mirror = _retained(
+        "https://github.com/nexcess/whitepaper-v1-configs/blob/master/redis/redis.conf"
+    )
+    extras = [_retained(f"https://docs{i}.example/page") for i in range(15)]
+
+    assets = with_retained_assets(_Store([mirror, *extras], set()), uuid4(), [fetched])
+
+    urls = [asset.requested_url for asset in assets]
+    assert mirror["url"] not in urls
+    assert len(assets) == 1 + MAX_CARRIED_RETAINED_ASSETS

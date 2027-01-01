@@ -58,7 +58,7 @@ class ControllerConfig:
     max_actions: int = 32
     max_repeated_state: int = 2
     # The candidate budget of a run, which every saved passage counts against.
-    max_retained_candidates: int = 40
+    max_retained_candidates: int = 12
     max_deadline_seconds: float = 900.0
 
     def __post_init__(self) -> None:
