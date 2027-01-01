@@ -533,6 +533,23 @@ def test_unowned_claims_tracks_claims_with_no_single_owner(
     assert primary[claim] == set()
 
 
+def test_pointer_only_answer_flagged_not_answering_becomes_unsupported(
+    service, check, ids
+):
+    claim, one, two = ids
+    evaluation = _evaluation(
+        {one: _judged()},
+        statements={one: _says("nothing"), two: _says("nothing")},
+    ) | {
+        "answers_question": False,
+        "all_stated": True,
+    }
+    check({"evaluations": {claim: evaluation}}, {claim: [one]})
+    (packet,) = service.evidence.persisted
+    assert packet.claims[0].semantic_status == "unsupported"
+    assert "do not state the answer" in packet.claims[0].uncertainty
+
+
 def test_two_cited_passages_that_disagree_dispute_the_answer(service, check, ids):
     claim, one, two = ids
     statements = {one: _says("same"), two: _says("different", says="the opposite")}

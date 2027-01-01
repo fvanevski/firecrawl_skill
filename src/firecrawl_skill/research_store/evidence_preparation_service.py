@@ -139,7 +139,7 @@ def _evidence_candidate_row(
 class EvidencePreparationService:
     """Build claims, bindings, and a validated packet from exact run assets."""
 
-    PROMPT_VERSION = "claim-extraction-v3"
+    PROMPT_VERSION = "claim-extraction-v4"
 
     # Passages offered to the model for the whole run, and how many of those may be
     # kept from the round before. About 16 fit the token limit.
@@ -1022,7 +1022,11 @@ class EvidencePreparationService:
                 "source_passage_ids=[] and an empty statement, and say in gap what "
                 "information is missing. Never write a statement saying that the answer "
                 "is unavailable: that is answered=false. A passage that is merely on the "
-                "same topic is not an answer. The statement must be about exactly what "
+                "same topic is not an answer. If the item asks for a specific number, "
+                "limit, size, date, version, or exact value, a vague summary or pointer "
+                "to another page without stating that value does not answer it: set "
+                "answered=false and name the missing value or referenced page in gap. "
+                "The statement must be about exactly what "
                 "the item names. Passages about another version, product, person, place "
                 "or year than the one named do not answer it, however similar: then set "
                 "answered=false. Classify source authority and freshness. "
@@ -1190,9 +1194,9 @@ class EvidencePreparationService:
             bound_revision = binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=initial_revision,
-                prompt_version="claim-binding-v4-content-date"
+                prompt_version="claim-binding-v4-specificity"
                 if check_sources
-                else "claim-binding-v3-content-date",
+                else "claim-binding-v3-specificity",
                 primary_sources=primary_sources if check_sources else None,
                 unowned_claims=unowned_claims if check_sources else None,
                 model_name=self.config.generative_model,

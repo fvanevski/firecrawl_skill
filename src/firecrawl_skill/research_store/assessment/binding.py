@@ -561,7 +561,10 @@ class ClaimBindingService:
             "otherwise false. "
             "Then set answers_question: does what the passages do state "
             "answer the question, about exactly the thing, version, person, place and "
-            "date the question names? A true statement about another one does not. An "
+            "date the question names? A true statement about another one does not. "
+            "If the question asks for a specific number, limit, size, date, or version, "
+            "a vague summary or pointer to another page without stating that value does "
+            "not answer it (answers_question=false). An "
             "unstated detail that the question does not ask for makes a claim "
             "qualified, not contradicted. "
             + _COMPARE
