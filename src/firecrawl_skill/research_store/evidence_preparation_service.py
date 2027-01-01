@@ -55,6 +55,7 @@ from .temporal_coverage import (
 from .temporal_policy import (
     has_temporal_obligations,
     passage_temporal_qualification,
+    resolved_temporal_basis,
 )
 
 
@@ -1314,6 +1315,8 @@ class EvidencePreparationService:
                 primary_sources=primary_sources if check_sources else None,
                 unowned_claims=unowned_claims if check_sources else None,
                 primary_hints=primary_hints if check_sources else None,
+                time_window=spec.get("time_window"),
+                temporal_basis=resolved_temporal_basis(spec),
                 model_name=self.config.generative_model,
                 provider="local",
                 questions={

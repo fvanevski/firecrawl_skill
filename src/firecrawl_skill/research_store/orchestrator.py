@@ -822,6 +822,7 @@ class CoverageReviewStage:
             }
             == {"contradicted"},
             exact_source_exhausted=exact_source_exhausted,
+            future_event_unanswerable=bool(context.get("_future_event_reason")),
         )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):

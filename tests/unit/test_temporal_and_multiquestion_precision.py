@@ -227,3 +227,102 @@ def test_passage_pool_scales_above_24_for_large_multi_question_runs() -> None:
     assert len(pool_large) == 27
     # Large multi-question runs preserve more than ANSWERING_FIRST=8 kept passages.
     assert len([cid for cid in pool_large if cid in answering]) >= 9
+
+
+def test_time_window_gap_rejects_prior_year_and_allows_in_window_and_as_of() -> None:
+    from firecrawl_skill.research_store.temporal_policy import time_window_gap
+
+    # temporal-this-year on 2027-01-01 must reject a 2026-11-19 release.
+    gap = time_window_gap(
+        {"p1": "2026-11-19"},
+        {"p1": None},
+        {"start": "2027-01-01", "end": None},
+        temporal_basis="event_within",
+    )
+    assert "2026-11-19" in gap
+    assert "2027-01-01" in gap
+
+    # temporal-last-30d on 2027-01-01 accepts a 2026-12-08 release.
+    assert (
+        time_window_gap(
+            {"p1": "2026-12-08"},
+            {"p1": None},
+            {"start": "2026-12-02", "end": "2027-01-01"},
+            temporal_basis="event_within",
+        )
+        == ""
+    )
+
+    # Point-in-time as_of questions are not rejected by start/end bounds.
+    assert (
+        time_window_gap(
+            {"p1": "2019-10"},
+            {"p1": None},
+            {"start": "2020-01-01", "end": "2020-01-31"},
+            temporal_basis="as_of",
+        )
+        == ""
+    )
+
+    # Undated supporting passages are not falsely rejected.
+    assert (
+        time_window_gap(
+            {"p1": ""},
+            {"p1": None},
+            {"start": "2027-01-01", "end": None},
+            temporal_basis="event_within",
+        )
+        == ""
+    )
+
+
+def test_is_unanswerable_future_outcome_detects_past_tense_and_allows_scheduled() -> (
+    None
+):
+    from datetime import date
+
+    from firecrawl_skill.research_store.stages import (
+        STRATEGY_DECISION_PARTIAL,
+        _coverage_decision,
+    )
+    from firecrawl_skill.research_store.temporal_policy import (
+        is_unanswerable_future_outcome,
+    )
+
+    today = date(2027, 1, 1)
+    assert (
+        is_unanswerable_future_outcome(
+            "Who won the 2028 United States presidential election?", today=today
+        )
+        is not None
+    )
+    assert (
+        is_unanswerable_future_outcome(
+            "What were the medal standings of the 2028 Olympics?", today=today
+        )
+        is not None
+    )
+    # Scheduled / planned / comparative questions must NOT be blocked.
+    assert (
+        is_unanswerable_future_outcome(
+            "Where will the 2028 Summer Olympics be held?", today=today
+        )
+        is None
+    )
+    assert (
+        is_unanswerable_future_outcome(
+            "What is the internal project codename of the Redis release planned for the year 2031?",
+            today=today,
+        )
+        is None
+    )
+    assert (
+        is_unanswerable_future_outcome(
+            "Compare the 2024 and 2028 US election rules.", today=today
+        )
+        is None
+    )
+    assert _coverage_decision("insufficient", future_event_unanswerable=True) == (
+        STRATEGY_DECISION_PARTIAL,
+        "future_event_not_yet_occurred",
+    )
