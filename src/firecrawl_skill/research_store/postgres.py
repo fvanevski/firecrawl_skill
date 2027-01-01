@@ -84,7 +84,9 @@ def migrate(database_url: str, revision: str = "head") -> int:
             os.environ["DATABASE_URL"] = previous
     with connect(database_url) as connection, connection.cursor() as cursor:
         cursor.execute("SELECT version_num FROM alembic_version")
-        applied_revision = cursor.fetchone()[0]
+        row = cursor.fetchone()
+        assert row is not None
+        applied_revision = row[0]
     return int(applied_revision[:4])
 
 

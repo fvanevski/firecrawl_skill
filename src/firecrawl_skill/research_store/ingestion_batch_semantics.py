@@ -829,6 +829,7 @@ def _corpus_finalize_ingestion_batch(
 
 def _promotion_list_assets(self, run_id: UUID) -> list[dict[str, Any]]:
     """Expose explicit ARC-05 stage flags without inferring historical intent."""
+    assert _ORIGINAL_PROMOTION_LIST_ASSETS is not None
     items = _ORIGINAL_PROMOTION_LIST_ASSETS(self, run_id)
     events = self.list_events(run_id)
     reached: dict[str, set[str]] = defaultdict(set)

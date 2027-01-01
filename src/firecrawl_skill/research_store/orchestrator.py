@@ -722,8 +722,8 @@ class CoverageReviewStage:
                 "coverage_review", f"projection rebuild failed: {exc}"
             )
         overall_status = ledger.overall_status.value if ledger else "unassessed"
+        new_coverage_revision = (coverage_revision or 0) + 1
         try:
-            new_coverage_revision = (coverage_revision or 0) + 1
             self.coverage_service.create_snapshot(
                 run_id,
                 ledger={

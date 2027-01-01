@@ -199,14 +199,13 @@ class PostgresCorpusRepository:
                 block_ids = {ordinal: block_id for block_id, ordinal in cur.fetchall()}
             else:
                 cur.execute(
-                    """INSERT INTO documents(snapshot_id,title,published_at,normalized_markdown,normalized_text,parser_name,
+                    """INSERT INTO documents(snapshot_id,title,published_at,normalized_text,parser_name,
                     parser_version,normalization_version,document_sha256,metadata,extraction_attempt_id)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                     (
                         snapshot_id,
                         request.title,
                         request.published_at,
-                        normalized_text,
                         normalized_text,
                         parser_name,
                         parser_version,

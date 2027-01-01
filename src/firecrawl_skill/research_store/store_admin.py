@@ -86,7 +86,8 @@ def ingest_ready(config) -> dict[str, Any]:
                     "SELECT has_table_privilege(current_user,%s,%s)",
                     (f"public.{table}", privilege),
                 )
-                if not cur.fetchone()[0]:
+                priv_row = cur.fetchone()
+                if not priv_row or not priv_row[0]:
                     missing.append(f"{table}:{privilege}")
         if missing:
             raise SystemExit(

@@ -922,7 +922,9 @@ def build_run_export(config: Any, identifier: str) -> dict[str, Any]:
                ('historical_unresolved','unresolved_compatibility')""",
             (run_id,),
         )
-        unresolved_search = int(cursor.fetchone()[0])
+        unresolved_row = cursor.fetchone()
+        assert unresolved_row is not None
+        unresolved_search = int(unresolved_row[0])
         timing = _terminal_timing(cursor, run_id, census_ids, fingerprint)
         projection = _projection(cursor, census_ids, fingerprint)
         diagnostics = _diagnostics(

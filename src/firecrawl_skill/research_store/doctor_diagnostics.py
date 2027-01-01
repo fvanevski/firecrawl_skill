@@ -232,7 +232,9 @@ def doctor(config: Any) -> tuple[dict[str, Any], bool]:
                     """SELECT count(*) FILTER(WHERE status IN ('partial','failed')),
                     min(started_at) FILTER(WHERE status='running') FROM ingestion_batches"""
                 )
-                bad, oldest_running = cur.fetchone()
+                row = cur.fetchone()
+                assert row is not None
+                bad, oldest_running = row
                 checks["ingestion_batches"] = {
                     "partial_or_failed": bad,
                     "oldest_running": oldest_running,

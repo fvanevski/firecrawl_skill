@@ -909,7 +909,7 @@ class NormalizedBlock:
     """
 
     id: UUID
-    source_block_id: UUID
+    source_block_id: UUID | None
     document_id: UUID | None
     ordinal: int
     block_type: str
@@ -932,7 +932,7 @@ class NormalizedBlock:
     @classmethod
     def from_source_block(
         cls,
-        source_block_id: UUID,
+        source_block_id: UUID | None,
         document_id: UUID | None,
         ordinal: int,
         block_type: str,
