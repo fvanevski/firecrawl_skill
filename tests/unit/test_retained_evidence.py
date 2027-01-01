@@ -305,6 +305,87 @@ def test_superseded_doc_url_respects_date_paths_and_repo_prefixes() -> None:
     )
 
 
+def test_retained_pre_gate_skips_doomed_llm_rounds_and_respects_retained_only() -> None:
+    from firecrawl_skill.research_domain.models import (
+        ExactSourceRequirement,
+        ResearchQuestion,
+    )
+    from firecrawl_skill.research_store.budget_policy import conservative_research_spec
+    from firecrawl_skill.research_store.retained_review_service import (
+        MIN_RETAINED_SETTLEMENT_SCORE,
+        _retained_pre_gate_reason,
+    )
+    from dataclasses import replace
+
+    base = conservative_research_spec("Test question", "general")
+    q1 = ResearchQuestion(uuid4(), "Question one")
+    q2 = ResearchQuestion(uuid4(), "Question two")
+
+    # 1. Missing exact_source_requirement skips pre-search LLM round.
+    exact_spec = replace(
+        base,
+        exact_source_requirements=(
+            ExactSourceRequirement(uuid4(), "https://example.com/missing.html"),
+        ),
+    )
+    sel_other = [
+        {
+            "chunk_id": str(uuid4()),
+            "snapshot_id": str(uuid4()),
+            "url": "https://example.com/other.html",
+            "query_index": "0",
+            "rank": "1",
+            "reranker_score": "0.90",
+        }
+    ]
+    assert _retained_pre_gate_reason(sel_other, exact_spec) is not None
+    assert _retained_pre_gate_reason(sel_other, exact_spec, retained_only=True) is None
+
+    # 2. All reranker scores below settlement threshold skips LLM round.
+    sel_weak = [
+        {
+            "chunk_id": str(uuid4()),
+            "snapshot_id": str(uuid4()),
+            "url": "https://example.com/a",
+            "query_index": "0",
+            "rank": "1",
+            "reranker_score": f"{MIN_RETAINED_SETTLEMENT_SCORE - 0.05:.2f}",
+        }
+    ]
+    assert _retained_pre_gate_reason(sel_weak, base) is not None
+
+    # 3. Multi-question spec with a missing query_index skips LLM round.
+    multi_spec = replace(base, questions=(q1, q2))
+    sel_partial = [
+        {
+            "chunk_id": str(uuid4()),
+            "snapshot_id": str(uuid4()),
+            "url": "https://example.com/a",
+            "query_index": "0",
+            "rank": "1",
+            "reranker_score": "0.85",
+        }
+    ]
+    assert _retained_pre_gate_reason(sel_partial, multi_spec) is not None
+    assert (
+        _retained_pre_gate_reason(sel_partial, multi_spec, retained_only=True) is None
+    )
+
+    # 4. Strong full-coverage selection proceeds to _prepare_evidence.
+    sel_full = [
+        *sel_partial,
+        {
+            "chunk_id": str(uuid4()),
+            "snapshot_id": str(uuid4()),
+            "url": "https://example.com/b",
+            "query_index": "1",
+            "rank": "1",
+            "reranker_score": "0.75",
+        },
+    ]
+    assert _retained_pre_gate_reason(sel_full, multi_spec) is None
+
+
 def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> None:
     from firecrawl_skill.research_store.research_controller_contract import (
         ControllerConfig,

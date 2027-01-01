@@ -23,6 +23,7 @@ from .evidence_preparation_service import (
 )
 from .exact_source_authority import (
     ExactSourceCoverageUnsatisfied,
+    canonical_source_identity,
     is_low_authority_mirror_or_archive,
 )
 from .read_models import ExtractedAssetRecord
@@ -46,6 +47,9 @@ SAVED_PAGE_MAX_AGE = timedelta(days=7)
 # Minimum cross-encoder reranker score for a hybrid retained candidate to enter
 # retained review; drops off-topic dense neighbors and un-reranked tail items.
 MIN_RETAINED_RERANKER_SCORE = 0.25
+# Minimum top reranker score needed to attempt pre-search LLM settlement in
+# retained review; selections below this still carry over via with_retained_assets.
+MIN_RETAINED_SETTLEMENT_SCORE = 0.35
 # Maximum retained passages carried alongside freshly acquired pages when
 # retained review was insufficient and the run proceeded to web acquisition.
 MAX_CARRIED_RETAINED_ASSETS = 8
@@ -74,6 +78,64 @@ def _filter_retained_candidates(
                 continue
         kept.append(item)
     return kept
+
+
+def _retained_pre_gate_reason(
+    selection: Sequence[Mapping[str, str]],
+    spec: ResearchSpec,
+    *,
+    retained_only: bool = False,
+) -> str | None:
+    """Return a skip reason when retained evidence cannot plausibly settle the run.
+
+    Skipped runs still persist ``selection`` so top retained passages carry over
+    via ``with_retained_assets()`` after fresh acquisition, while avoiding ~20s
+    of doomed pre-search ``claim_extraction`` + ``claim_binding`` LLM calls.
+    """
+    if retained_only or not selection:
+        return None
+    if spec.exact_source_requirements:
+        present_urls = {
+            identity
+            for item in selection
+            if (identity := canonical_source_identity(item.get("url"))) is not None
+        }
+        missing = [
+            req.canonical_url
+            for req in spec.exact_source_requirements
+            if req.canonical_url not in present_urls
+        ]
+        if missing:
+            return (
+                "retained selection is missing a required exact source; "
+                "proceeding directly to acquisition"
+            )
+    scores: list[float] = []
+    for item in selection:
+        raw_score = item.get("reranker_score")
+        if raw_score is None or raw_score == "":
+            continue
+        try:
+            score = float(raw_score)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(score):
+            scores.append(score)
+    if scores:
+        if max(scores) < MIN_RETAINED_SETTLEMENT_SCORE:
+            return (
+                "retained selection scored below settlement threshold; "
+                "proceeding directly to acquisition"
+            )
+        query_count = len(_retained_query_texts(spec))
+        if query_count > 1:
+            covered_queries = {item.get("query_index") or "0" for item in selection}
+            if any(str(idx) not in covered_queries for idx in range(query_count)):
+                return (
+                    "retained selection does not cover every question; "
+                    "proceeding directly to acquisition"
+                )
+    return None
 
 
 @dataclass(frozen=True)
@@ -154,6 +216,8 @@ class RetainedReviewService:
         self,
         status: RunStatus,
         bundle: PlanningBundle,
+        *,
+        retained_only: bool = False,
     ) -> RetainedEvaluation:
         existing = self.load_evaluation(status.id)
         if existing is not None:
@@ -177,6 +241,18 @@ class RetainedReviewService:
                 "insufficient",
                 "authoritative retained corpus returned no bounded candidates",
                 0,
+            )
+            self._record_evaluation(status, evaluation)
+            return evaluation
+
+        skip_reason = _retained_pre_gate_reason(
+            selection, bundle.spec, retained_only=retained_only
+        )
+        if skip_reason is not None:
+            evaluation = RetainedEvaluation(
+                "insufficient",
+                skip_reason,
+                len(selection),
             )
             self._record_evaluation(status, evaluation)
             return evaluation
@@ -482,15 +558,16 @@ def load_retained_selection(
             raise ControllerBlockedError(
                 "persisted retained selection contains an empty source URL"
             )
-        normalized.append(
-            {
-                "chunk_id": chunk_id,
-                "snapshot_id": snapshot_id,
-                "url": url,
-                "query_index": str(raw_item.get("query_index") or "0"),
-                "rank": str(raw_item.get("rank") or "0"),
-            }
-        )
+        entry = {
+            "chunk_id": chunk_id,
+            "snapshot_id": snapshot_id,
+            "url": url,
+            "query_index": str(raw_item.get("query_index") or "0"),
+            "rank": str(raw_item.get("rank") or "0"),
+        }
+        if raw_item.get("reranker_score") is not None:
+            entry["reranker_score"] = str(raw_item["reranker_score"])
+        normalized.append(entry)
     return normalized
 
 
@@ -597,13 +674,17 @@ def _selection_item(
     UUID(snapshot_id)
     if not url:
         raise ValueError("retained candidate is missing its authoritative source URL")
-    return {
+    item = {
         "chunk_id": chunk_id,
         "snapshot_id": snapshot_id,
         "url": url,
         "query_index": str(query_index),
         "rank": str(rank),
     }
+    raw_score = candidate.get("reranker_score")
+    if raw_score is not None:
+        item["reranker_score"] = str(raw_score)
+    return item
 
 
 def _coverage_items(spec: ResearchSpec, ledger: Any) -> list[dict[str, Any]]:

@@ -288,6 +288,7 @@ class ResearchWorkflowController:
                         else self.retained_review.evaluate(
                             status,
                             bundle,
+                            retained_only=policy.retained_only,
                         )
                     )
                     response = self._apply_retained_decision(
