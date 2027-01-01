@@ -203,6 +203,10 @@ def _temporal_status(item: CandidateOccurrenceRecord) -> str:
     return status if status in {"eligible", "unknown", "ineligible"} else "unknown"
 
 
+MAX_CARD_SNIPPET_CHARS = 220
+MAX_LABELED_CANDIDATES = 18
+
+
 def candidate_cards(
     candidates: Sequence[CandidateOccurrenceRecord],
 ) -> list[dict[str, Any]]:
@@ -212,22 +216,20 @@ def candidate_cards(
     for item in candidates:
         raw_map = item.raw_item
         url = _candidate_url(item)
-        cards.append(
-            {
-                "candidate_id": _candidate_id(item),
-                "title": item.title or raw_map.get("title"),
-                "url": url,
-                "domain": _domain(url),
-                "snippet": str(
-                    item.snippet
-                    or raw_map.get("snippet")
-                    or raw_map.get("description")
-                    or ""
-                )[:700],
-                "rank": _provider_rank(item),
-                "temporal_assessment": item.temporal_assessment,
-            }
-        )
+        card: dict[str, Any] = {
+            "candidate_id": _candidate_id(item),
+            "title": item.title or raw_map.get("title"),
+            "url": url,
+            "snippet": str(
+                item.snippet
+                or raw_map.get("snippet")
+                or raw_map.get("description")
+                or ""
+            )[:MAX_CARD_SNIPPET_CHARS],
+            "rank": _provider_rank(item),
+            "temporal_assessment": item.temporal_assessment,
+        }
+        cards.append(card)
     return cards
 
 
@@ -345,12 +347,34 @@ def semantic_candidate_labels(
         is not None
     ]
     noise_ids = {label["candidate_id"] for label in noise_labels}
-    to_label = [
+    eligible_to_label = [
         item for item in canonical_candidates if _candidate_id(item) not in noise_ids
     ]
+    overflow_labels: list[dict[str, Any]] = []
+    if len(eligible_to_label) > MAX_LABELED_CANDIDATES:
+        exact_ids = {
+            canonical_source_identity(req.canonical_url)
+            for req in spec.exact_source_requirements
+            if req.canonical_url
+        }
+        ordered = sorted(
+            eligible_to_label,
+            key=lambda item: (
+                0
+                if canonical_source_identity(_candidate_url(item)) in exact_ids
+                else 1,
+                _provider_rank(item),
+                -len(set(item.branches)),
+                _candidate_id(item),
+            ),
+        )
+        to_label = sorted(ordered[:MAX_LABELED_CANDIDATES], key=_candidate_id)
+        overflow_labels = fallback_candidate_labels(ordered[MAX_LABELED_CANDIDATES:])
+    else:
+        to_label = eligible_to_label
     cards = candidate_cards(to_label)
     if not cards:
-        return noise_labels, {
+        return [*noise_labels, *overflow_labels], {
             "status": "not_needed",
             "schema_version": CANDIDATE_LABEL_SCHEMA_VERSION,
         }
@@ -433,12 +457,16 @@ def semantic_candidate_labels(
         "error": result.error or "",
     }
     if not result.value or result.error:
-        return [*fallback_candidate_labels(to_label), *noise_labels], {
+        return [
+            *fallback_candidate_labels(to_label),
+            *noise_labels,
+            *overflow_labels,
+        ], {
             "status": "degraded",
             **provenance,
         }
     post_validate(result.value)
-    return [*result.value["labels"], *noise_labels], {
+    return [*result.value["labels"], *noise_labels, *overflow_labels], {
         "status": "succeeded",
         **provenance,
     }

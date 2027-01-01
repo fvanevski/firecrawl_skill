@@ -102,10 +102,17 @@ class PageFallback:
         self,
         page: str,
         convert: Callable[[list[str], float], ProviderCommandResult],
+        *,
+        timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Return the page as Firecrawl would have, or raise ``NoPage``."""
-        deadline = time.monotonic() + self.timeout_seconds
-        solution = self._open(page, deadline)
+        effective_timeout = (
+            min(self.timeout_seconds, max(0.5, float(timeout_seconds)))
+            if timeout_seconds is not None
+            else self.timeout_seconds
+        )
+        deadline = time.monotonic() + effective_timeout
+        solution = self._open(page, deadline, timeout_seconds=effective_timeout)
         status = solution.get("status")
         if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
             raise NoPage(f"HTTP status {status}")
@@ -153,19 +160,22 @@ class PageFallback:
         }
         return converted
 
-    def _open(self, page: str, deadline: float) -> Mapping[str, Any]:
+    def _open(
+        self, page: str, deadline: float, *, timeout_seconds: float | None = None
+    ) -> Mapping[str, Any]:
+        effective = self.timeout_seconds if timeout_seconds is None else timeout_seconds
         body = {
             "cmd": "request.get",
             "url": page,
             # The service gives up a little earlier, so that it can say why.
-            "maxTimeout": int(self.timeout_seconds * 1000 * 0.85),
+            "maxTimeout": int(effective * 1000 * 0.85),
         }
         request = urllib.request.Request(
             self.url, json.dumps(body).encode(), {"Content-Type": "application/json"}
         )
         data = b""
         try:
-            with _OPENER.open(request, timeout=self.timeout_seconds) as reply:
+            with _OPENER.open(request, timeout=effective) as reply:
                 while chunk := reply.read1(1 << 16):
                     data += chunk
                     if time.monotonic() > deadline:
