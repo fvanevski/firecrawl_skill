@@ -34,6 +34,101 @@ from ..models import SearchAdapterResult
 from .page_fallback import READ_BY, NoPage, PageFallback, refused_firecrawl
 
 _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
+_TWO_PART_PUBLIC_SUFFIXES = frozenset(
+    {
+        "gc.ca",
+        "co.uk",
+        "org.uk",
+        "gov.uk",
+        "ac.uk",
+        "com.au",
+        "gov.au",
+        "edu.au",
+        "co.jp",
+        "go.jp",
+        "co.nz",
+        "com.br",
+    }
+)
+MAX_FIRECRAWL_ELAPSED_FOR_FALLBACK_SECONDS = 20.0
+COMBINED_FALLBACK_BUDGET_SECONDS = 22.0
+
+
+def _registrable_domain(url_or_host: str) -> str:
+    raw = (url_or_host or "").strip()
+    if not raw:
+        return ""
+    host = (
+        ((urlsplit(raw).hostname or "") if "://" in raw else raw).casefold().rstrip(".")
+    )
+    parts = [p for p in host.split(".") if p]
+    if len(parts) <= 2:
+        return host
+    if ".".join(parts[-2:]) in _TWO_PART_PUBLIC_SUFFIXES and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+class _DomainScrapeBreaker:
+    """Per-run registrable-domain fallback probe gate & transport-error breaker."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fallback_state: dict[str, str] = {}
+        self._probe_locks: dict[str, threading.Lock] = {}
+        self._transport_failed_hosts: set[str] = set()
+
+    def is_transport_broken(self, host: str) -> bool:
+        if not host:
+            return False
+        with self._lock:
+            return host in self._transport_failed_hosts
+
+    def mark_transport_failed(self, host: str) -> None:
+        if not host:
+            return
+        with self._lock:
+            self._transport_failed_hosts.add(host)
+
+    def acquire_fallback_probe(self, domain: str) -> tuple[bool, threading.Lock | None]:
+        """Serialize only the first fallback probe per registrable domain.
+
+        Returns ``(allowed, held_probe_lock)``. If the first probe succeeds,
+        subsequent URLs on that domain run in parallel; if it fails, all waiting
+        and future URLs on that domain skip fallback immediately.
+        """
+        if not domain:
+            return True, None
+        with self._lock:
+            state = self._fallback_state.get(domain)
+            if state == "failed":
+                return False, None
+            if state == "ok":
+                return True, None
+            probe_lock = self._probe_locks.setdefault(domain, threading.Lock())
+        probe_lock.acquire()
+        with self._lock:
+            state = self._fallback_state.get(domain)
+            if state == "failed":
+                probe_lock.release()
+                return False, None
+            if state == "ok":
+                probe_lock.release()
+                return True, None
+        return True, probe_lock
+
+    def finish_fallback_probe(
+        self,
+        domain: str,
+        probe_lock: threading.Lock | None,
+        *,
+        succeeded: bool,
+    ) -> None:
+        if domain:
+            with self._lock:
+                self._fallback_state[domain] = "ok" if succeeded else "failed"
+        if probe_lock is not None:
+            probe_lock.release()
 
 
 # What the Firecrawl command prints when it gets no usable reply from Firecrawl.
@@ -80,6 +175,7 @@ class BoundedFirecrawlSearchAdapter:
         self.deadline_policy = deadline_policy or ExtractionDeadlinePolicy.from_env()
         self.preflight_checker = preflight_checker or CandidatePreflightChecker()
         self.page_fallback = page_fallback or PageFallback.from_env()
+        self._breaker = _DomainScrapeBreaker()
         self._failed_fallback_hosts: set[str] = set()
         self._fallback_lock = threading.Lock()
 
@@ -179,6 +275,33 @@ class BoundedFirecrawlSearchAdapter:
         include_temporal_sidecar: bool = False,
     ) -> SearchAdapterResult:
         """Read a page. If the site refuses Firecrawl, try the other service once."""
+        host = (urlsplit(url).hostname or "").casefold().rstrip(".")
+        if host and self._breaker.is_transport_broken(host):
+            now = utcnow()
+            outcome = CandidatePreflightResult(
+                classification="provider_error",
+                reason_code="provider_transport_error",
+                reason=f"skipped {host} after prior provider transport failure in this run",
+                failure_stage="provider_transport",
+                elapsed_seconds=0.0,
+                provider_operation_seconds=0.0,
+                cancelled=False,
+                terminal=True,
+            )
+            return SearchAdapterResult(
+                raw_payload=b"{}",
+                http_status=None,
+                provider_request_id=None,
+                transport_error=outcome.reason,
+                transport_metadata={
+                    "operation": "candidate_scrape",
+                    "elapsed_seconds": 0.0,
+                    "preflight": outcome.to_metadata(),
+                },
+                requested_at=now,
+                responded_at=now,
+            )
+
         result = self._firecrawl_page(
             url,
             transient_retries=transient_retries,
@@ -187,18 +310,40 @@ class BoundedFirecrawlSearchAdapter:
         outcome = CandidatePreflightResult.from_metadata(
             result.transport_metadata["preflight"]
         )
+        if (
+            host
+            and outcome.reason_code == "provider_transport_error"
+            and not firecrawl_is_unreachable(result.transport_error)
+        ):
+            self._breaker.mark_transport_failed(host)
+
         fallback = self.page_fallback
         if fallback is None or not refused_firecrawl(outcome):
             return result
         if not fallback.allows(url):
             return result
-        host = (urlsplit(url).hostname or "").casefold().rstrip(".")
-        if host:
-            with self._fallback_lock:
-                if host in self._failed_fallback_hosts:
-                    return result
+
+        firecrawl_elapsed = float(
+            result.transport_metadata.get("elapsed_seconds") or 0.0
+        )
+        if firecrawl_elapsed >= MAX_FIRECRAWL_ELAPSED_FOR_FALLBACK_SECONDS:
+            return result
+
+        domain = _registrable_domain(host)
+        allowed, probe_lock = self._breaker.acquire_fallback_probe(domain)
+        if not allowed:
+            return result
+        remaining_budget = min(
+            fallback.timeout_seconds,
+            max(3.0, COMBINED_FALLBACK_BUDGET_SECONDS - firecrawl_elapsed),
+        )
+        succeeded = False
         try:
-            return self._other_page(url, fallback, result)
+            fallback_result = self._other_page(
+                url, fallback, result, timeout_seconds=remaining_budget
+            )
+            succeeded = True
+            return fallback_result
         except Exception as exc:  # noqa: BLE001
             # What a page or the service sends must never stop the run.
             if host:
@@ -216,13 +361,24 @@ class BoundedFirecrawlSearchAdapter:
                     "preflight": noted.to_metadata(),
                 },
             )
+        finally:
+            self._breaker.finish_fallback_probe(domain, probe_lock, succeeded=succeeded)
 
     def _other_page(
-        self, url: str, fallback: PageFallback, refused: SearchAdapterResult
+        self,
+        url: str,
+        fallback: PageFallback,
+        refused: SearchAdapterResult,
+        *,
+        timeout_seconds: float | None = None,
     ) -> SearchAdapterResult:
         """Return the page from the other service, judged like any other page."""
         started = time.monotonic()
-        page = fallback.read(page_fetch_url(url), self._run_command)
+        page = fallback.read(
+            page_fetch_url(url),
+            self._run_command,
+            timeout_seconds=timeout_seconds,
+        )
         metadata = extract_response_metadata(page)
         if page_fetch_url(url) != url:
             metadata = {**metadata, "url": url, "sourceURL": url}

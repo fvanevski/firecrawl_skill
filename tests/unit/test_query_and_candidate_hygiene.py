@@ -272,3 +272,69 @@ def test_pre_exclusion_drops_hard_403_forums_and_mirrors_unless_exact_required()
     )
     assert EvidencePreparationService.MAX_POOL_PASSAGES == 24
     assert EvidencePreparationService.MAX_POOL_TOKENS == 10000
+
+
+def test_candidate_cards_and_semantic_labeling_are_compact_and_capped(
+    monkeypatch: object,
+) -> None:
+    from unittest.mock import MagicMock
+
+    import pytest
+
+    from firecrawl_skill.research_store import candidate_selection_policy as csp
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+
+    cands = [
+        CandidateOccurrenceRecord(
+            occurrence_id=uuid4(),
+            candidate_id=uuid4(),
+            run_id=uuid4(),
+            search_response_id=uuid4(),
+            plan_id=None,
+            plan_query_id=None,
+            query_text="postgres limits",
+            canonical_url=f"https://doc-{i}.example/page",
+            original_url=f"https://doc-{i}.example/page",
+            source_url=f"https://doc-{i}.example/page",
+            final_url=f"https://doc-{i}.example/page",
+            title=f"Doc {i}",
+            snippet="s" * 600,
+            rank=i + 1,
+            raw_item={},
+            branches=("b1",),
+        )
+        for i in range(25)
+    ]
+    cards = csp.candidate_cards(cands[:2])
+    assert len(cards[0]["snippet"]) == csp.MAX_CARD_SNIPPET_CHARS
+    assert "domain" not in cards[0]
+
+    captured_count: list[int] = []
+
+    def fake_call(**kwargs: object) -> object:
+        fixture = kwargs["deterministic_fixture"]
+        assert isinstance(fixture, dict)
+        captured_count.append(len(fixture["labels"]))
+        return type(
+            "R",
+            (),
+            {
+                "value": fixture,
+                "error": None,
+                "provenance": {},
+                "semantic_call_id": None,
+                "artifact_ids": (),
+            },
+        )()
+
+    monkeypatch.setattr(csp, "call_authorized_structured", fake_call)
+    labels, _prov = csp.semantic_candidate_labels(
+        candidates=cands,
+        spec=_spec("PostgreSQL limits"),
+        semantic_service=MagicMock(),
+        semantic_context={},
+    )
+
+    assert captured_count == [csp.MAX_LABELED_CANDIDATES]
+    assert len(labels) == 25

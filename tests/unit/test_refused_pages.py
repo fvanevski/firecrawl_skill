@@ -349,3 +349,66 @@ def test_fallback_circuit_breaker_skips_repeat_attempts_on_same_host(
         "https://blocked.example/page-1",
         "https://other.example/page-1",
     ]
+
+
+def test_concurrent_fallback_probe_serializes_per_registrable_domain(
+    service: Service, firecrawl: Any
+) -> None:
+    """4 concurrent threads on sibling subdomains trigger at most 1 failing fallback."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
+        _registrable_domain,
+    )
+
+    assert _registrable_domain("https://www150.statcan.gc.ca/a") == "statcan.gc.ca"
+    assert _registrable_domain("https://www12.statcan.gc.ca/b") == "statcan.gc.ca"
+    assert _registrable_domain("https://www.olympics.com/x") == "olympics.com"
+
+    service.reply = _solved("Forbidden", status=403)
+    firecrawl(REFUSED)
+    adapter = BoundedFirecrawlSearchAdapter()
+
+    urls = [
+        "https://www150.statcan.gc.ca/page-1",
+        "https://www12.statcan.gc.ca/page-2",
+        "https://www.statcan.gc.ca/page-3",
+        "https://data.statcan.gc.ca/page-4",
+    ]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(adapter.scrape_url, urls))
+
+    assert len(service.asked) == 1
+
+
+def test_fallback_skipped_when_firecrawl_already_burned_budget(
+    service: Service, firecrawl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from firecrawl_skill.research_store.acquisition.adapters import (
+        bounded_firecrawl as bf,
+    )
+
+    service.reply = _solved(f"<p>Recovered</p>{LONG}")
+    firecrawl(REFUSED)
+    adapter = BoundedFirecrawlSearchAdapter()
+
+    orig = adapter._firecrawl_page
+
+    def slow_firecrawl(*args: Any, **kwargs: Any) -> Any:
+        res = orig(*args, **kwargs)
+        return type(res)(
+            raw_payload=res.raw_payload,
+            http_status=res.http_status,
+            provider_request_id=res.provider_request_id,
+            transport_error=res.transport_error,
+            transport_metadata={
+                **res.transport_metadata,
+                "elapsed_seconds": bf.MAX_FIRECRAWL_ELAPSED_FOR_FALLBACK_SECONDS + 1.0,
+            },
+            requested_at=res.requested_at,
+            responded_at=res.responded_at,
+        )
+
+    monkeypatch.setattr(adapter, "_firecrawl_page", slow_firecrawl)
+    adapter.scrape_url("https://slow403.example/page")
+    assert len(service.asked) == 0
