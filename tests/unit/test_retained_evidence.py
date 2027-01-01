@@ -266,6 +266,43 @@ def test_retained_filter_drops_low_authority_mirrors_and_archives_but_keeps_offi
         "https://github.com/redis/redis-doc/blob/master/docs/reference/eviction/index.md"
     )
     assert not _is_low_authority_retained_url("https://github.com/BurntSushi/ripgrep")
+    assert not _is_low_authority_retained_url(
+        "https://redis.io/docs/latest/develop/data-types/lists/"
+    )
+    assert not _is_low_authority_retained_url("https://valkey.io/topics/lists/")
+    assert not _is_low_authority_retained_url(
+        "https://github.com/python/cpython/blob/main/pyproject.toml"
+    )
+    assert not _is_low_authority_retained_url(
+        "https://github.com/BurntSushi/ripgrep/blob/master/Cargo.toml"
+    )
+
+
+def test_superseded_doc_url_respects_date_paths_and_repo_prefixes() -> None:
+    from firecrawl_skill.research_store.exact_source_authority import (
+        is_superseded_doc_url,
+    )
+
+    # Date paths must not be misread as doc versions.
+    assert not is_superseded_doc_url(
+        "https://example.com/blog/2024/03/post",
+        ["https://example.com/blog/2023/11/post"],
+    )
+    # Unrelated repos on the same code host must not supersede each other.
+    assert not is_superseded_doc_url(
+        "https://github.com/orgB/repoB/blob/1.0/doc.md",
+        ["https://github.com/orgA/repoA/blob/main/doc.md"],
+    )
+    # Same repo older version IS superseded by main.
+    assert is_superseded_doc_url(
+        "https://github.com/orgA/repoA/blob/1.0/doc.md",
+        ["https://github.com/orgA/repoA/blob/main/doc.md"],
+    )
+    # Official Redis /lists/ doc must not be silenced by a blog.
+    assert not is_superseded_doc_url(
+        "https://redis.io/docs/latest/develop/data-types/lists/",
+        ["https://random-blog.example/redis"],
+    )
 
 
 def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> None:

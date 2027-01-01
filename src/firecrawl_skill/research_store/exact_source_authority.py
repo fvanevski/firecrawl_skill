@@ -43,10 +43,22 @@ _MAILING_LIST_HOSTS = frozenset(
 )
 _PREVIEW_HOST_SUFFIXES = (".netlify.app", ".vercel.app", ".pages.dev")
 _CODE_HOSTS = frozenset({"github.com", "raw.githubusercontent.com", "gitlab.com"})
-_CONFIG_FILE_SUFFIXES = (".conf", ".ini", ".cfg", ".yaml", ".yml", ".toml")
-_VERSIONED_DOC_RE = re.compile(r"/(?:docs/)?(\d+(?:\.\d+)+|\d{1,2})/")
-_CURRENT_DOC_RE = re.compile(
-    r"/(?:docs/)?(?:current|latest|stable|main|master|unstable)/", re.IGNORECASE
+_CONFIG_FILE_SUFFIXES = (".conf", ".ini", ".cfg")
+_DOC_VERSION_RE = re.compile(
+    r"^(?P<prefix>.*?/(?:docs|doc|refman|manual|en)/)(?P<ver>\d+(?:\.\d+)+|\d{1,2})/",
+    re.IGNORECASE,
+)
+_DOC_CURRENT_RE = re.compile(
+    r"^(?P<prefix>.*?/(?:docs|doc|refman|manual|en)/)(?:current|latest|stable)/",
+    re.IGNORECASE,
+)
+_REPO_VERSION_RE = re.compile(
+    r"^(?P<prefix>/[^/]+/[^/]+/(?:(?:blob|raw)/)?)(?P<ver>v?\d+(?:\.\d+)+)/",
+    re.IGNORECASE,
+)
+_REPO_CURRENT_RE = re.compile(
+    r"^(?P<prefix>/[^/]+/[^/]+/(?:(?:blob|raw)/)?)(?:main|master|unstable)/",
+    re.IGNORECASE,
 )
 
 
@@ -65,7 +77,8 @@ def is_low_authority_mirror_or_archive(url: str) -> bool:
         or host in _MAILING_LIST_HOSTS
         or "/message-id/" in path
         or "/pipermail/" in path
-        or "/lists/" in path
+        or "/archives/list/" in path
+        or "/mailing-lists/" in path
     ):
         return True
     if any(host.endswith(suffix) for suffix in _PREVIEW_HOST_SUFFIXES):
@@ -85,23 +98,34 @@ def is_low_authority_mirror_or_archive(url: str) -> bool:
     return False
 
 
-def _doc_version_tuple(path: str) -> tuple[int, ...] | None:
-    match = _VERSIONED_DOC_RE.search(path)
-    if not match:
+def _doc_version_scope(
+    host: str, path: str
+) -> tuple[str, tuple[int, ...] | str] | None:
+    """Return ``(prefix, version_tuple | 'current')`` for an explicit versioned doc or repo path."""
+    if host in _CODE_HOSTS:
+        if match := _REPO_CURRENT_RE.match(path):
+            return match.group("prefix").casefold(), "current"
+        if match := _REPO_VERSION_RE.match(path):
+            raw = match.group("ver").lstrip("vV")
+            return match.group("prefix").casefold(), tuple(
+                int(p) for p in raw.split(".")
+            )
         return None
-    parts = tuple(int(part) for part in match.group(1).split("."))
-    # Avoid treating 4-digit years (e.g. /2024/) as doc version numbers.
-    if len(parts) == 1 and parts[0] >= 1900:
-        return None
-    return parts
+    if match := _DOC_CURRENT_RE.match(path):
+        return match.group("prefix").casefold(), "current"
+    if match := _DOC_VERSION_RE.match(path):
+        return match.group("prefix").casefold(), tuple(
+            int(p) for p in match.group("ver").split(".")
+        )
+    return None
 
 
 def is_superseded_doc_url(other_url: str, cited_urls: Collection[str]) -> bool:
     """Return whether ``other_url`` is deterministically superseded by ``cited_urls``.
 
     True when ``other_url`` is a low-authority archive/mirror and at least one
-    cited URL is not, or when ``other_url`` is an older versioned doc on the
-    same host as a cited ``current``/``latest`` or newer-versioned doc.
+    cited URL is not, or when ``other_url`` is an older versioned doc under the
+    same host and path prefix as a cited ``current``/``latest`` or newer-versioned doc.
     """
     if not cited_urls:
         return False
@@ -112,8 +136,11 @@ def is_superseded_doc_url(other_url: str, cited_urls: Collection[str]) -> bool:
     except ValueError:
         return False
     other_host = (other_parsed.hostname or "").casefold().removeprefix("www.")
-    other_ver = _doc_version_tuple(other_parsed.path or "")
-    if not other_host or other_ver is None:
+    other_scope = _doc_version_scope(other_host, other_parsed.path or "")
+    if not other_host or other_scope is None:
+        return False
+    other_prefix, other_ver = other_scope
+    if not isinstance(other_ver, tuple):
         return False
     for cited_url in cited_urls:
         try:
@@ -123,11 +150,13 @@ def is_superseded_doc_url(other_url: str, cited_urls: Collection[str]) -> bool:
         cited_host = (cited_parsed.hostname or "").casefold().removeprefix("www.")
         if cited_host != other_host:
             continue
-        cited_path = cited_parsed.path or ""
-        if _CURRENT_DOC_RE.search(cited_path):
-            return True
-        cited_ver = _doc_version_tuple(cited_path)
-        if cited_ver is not None and cited_ver > other_ver:
+        cited_scope = _doc_version_scope(cited_host, cited_parsed.path or "")
+        if cited_scope is None or cited_scope[0] != other_prefix:
+            continue
+        cited_ver = cited_scope[1]
+        if cited_ver == "current" or (
+            isinstance(cited_ver, tuple) and cited_ver > other_ver
+        ):
             return True
     return False
 

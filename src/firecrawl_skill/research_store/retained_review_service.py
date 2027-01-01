@@ -519,6 +519,12 @@ def with_retained_assets(
         and not _is_low_authority_retained_url(item["url"])
     ]
     if acquired:
+        kept.sort(
+            key=lambda item: (
+                int(item.get("rank") or 0),
+                int(item.get("query_index") or 0),
+            )
+        )
         kept = kept[:MAX_CARRIED_RETAINED_ASSETS]
     first = max((asset.ordinal for asset in acquired), default=-1) + 1
     return [*acquired, *_retained_assets(kept, first_ordinal=first)]
