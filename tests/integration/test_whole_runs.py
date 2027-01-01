@@ -431,13 +431,33 @@ class World:
                                 if self.check_sources
                                 else {}
                             ),
-                            "says": self.disputing or claim["statement"][:100],
+                            "says": (
+                                self.disputing
+                                if self.disputing
+                                and self.disputing in passage["text"]
+                                and claim["statement"] == ANSWER
+                                else (
+                                    claim["statement"][:100]
+                                    if passage["passage_id"]
+                                    in claim["required_passage_ids"]
+                                    or claim["statement"] in passage["text"]
+                                    else ""
+                                )
+                            ),
                             "as_of": self.answer_dates.get(passage["address"], ""),
-                            "compared": "different"
-                            if self.disputing
-                            and self.disputing in passage["text"]
-                            and claim["statement"] == ANSWER
-                            else "same",
+                            "compared": (
+                                "different"
+                                if self.disputing
+                                and self.disputing in passage["text"]
+                                and claim["statement"] == ANSWER
+                                else (
+                                    "same"
+                                    if passage["passage_id"]
+                                    in claim["required_passage_ids"]
+                                    or claim["statement"] in passage["text"]
+                                    else "nothing"
+                                )
+                            ),
                         }
                         for passage in payload["passages"]
                     },
