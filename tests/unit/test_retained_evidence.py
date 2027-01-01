@@ -387,6 +387,9 @@ def test_retained_pre_gate_skips_doomed_llm_rounds_and_respects_retained_only() 
 
 
 def test_retrieval_event_logging_and_document_block_preview_are_bounded() -> None:
+    from firecrawl_skill.research_store.derivation_admin import (
+        _reconstruct_block_text,
+    )
     from firecrawl_skill.research_store.postgres_corpus import (
         _DOCUMENT_BLOCK_PREVIEW_CHARS,
         _document_block_stored_text,
@@ -397,8 +400,40 @@ def test_retrieval_event_logging_and_document_block_preview_are_bounded() -> Non
         RetrievalService,
     )
 
-    assert len(_document_block_stored_text("x" * 2000)) == _DOCUMENT_BLOCK_PREVIEW_CHARS
-    assert _document_block_stored_text("short preview") == "short preview"
+    long_block = "x" * 2000
+    doc_text = f"prefix\n\n{long_block}\n\nsuffix"
+    start = doc_text.index(long_block)
+    end = start + len(long_block)
+
+    # Lossless preview truncation when [char_start:char_end] matches normalized_text.
+    stored = _document_block_stored_text(
+        long_block,
+        normalized_text=doc_text,
+        char_start=start,
+        char_end=end,
+    )
+    assert len(stored) == _DOCUMENT_BLOCK_PREVIEW_CHARS
+    assert _reconstruct_block_text(stored, doc_text, start, end) == long_block
+
+    # Without matching offsets (e.g., HTML parser), full block text is preserved.
+    assert (
+        _document_block_stored_text(
+            long_block,
+            normalized_text=doc_text,
+            char_start=None,
+            char_end=None,
+        )
+        == long_block
+    )
+    assert (
+        _document_block_stored_text(
+            "short preview",
+            normalized_text="short preview",
+            char_start=0,
+            char_end=13,
+        )
+        == "short preview"
+    )
 
     lex_rows = [
         {
@@ -461,7 +496,7 @@ def test_retrieval_event_logging_and_document_block_preview_are_bounded() -> Non
     service = RetrievalService(cfg, lambda: _Uow())
     execution, _results = service.search_assets(
         "test query",
-        candidate_limit=100,
+        candidate_limit=12,
         run_id=uuid4(),
         requested_mode="lexical",
     )
@@ -472,6 +507,18 @@ def test_retrieval_event_logging_and_document_block_preview_are_bounded() -> Non
         by_stage[ev["stage"]] = by_stage.get(ev["stage"], 0) + 1
     assert by_stage["lexical"] == MAX_LOGGED_STAGE_EVENTS
     assert by_stage["fused"] == MAX_LOGGED_FINAL_STAGE_EVENTS
+
+    # When candidate_limit > MAX_LOGGED_FINAL_STAGE_EVENTS, all selected rows are still logged.
+    logged_batches.clear()
+    service.search_assets(
+        "test query",
+        candidate_limit=60,
+        run_id=uuid4(),
+        requested_mode="lexical",
+    )
+    fused_events = [ev for ev in logged_batches[0] if ev["stage"] == "fused"]
+    assert len(fused_events) == 60
+    assert all(ev["selected"] for ev in fused_events)
 
 
 def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> None:

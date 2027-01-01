@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any
+from typing import Any, NoReturn
 
 from .composition import build_inspection_service
 from .inspection_contract import InspectionError, PageRequest, PassageBounds
@@ -13,9 +13,6 @@ from .inspection_contract import InspectionError, PageRequest, PassageBounds
 
 class InspectionArgumentError(ValueError):
     pass
-
-
-from typing import NoReturn
 
 
 class _Parser(argparse.ArgumentParser):

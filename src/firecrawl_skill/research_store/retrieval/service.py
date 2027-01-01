@@ -211,7 +211,7 @@ class RetrievalService:
                     stage_name, source_list, limit=None, final_stage=False
                 ):
                     log_cap = (
-                        MAX_LOGGED_FINAL_STAGE_EVENTS
+                        max(MAX_LOGGED_FINAL_STAGE_EVENTS, limit or 0)
                         if final_stage
                         else MAX_LOGGED_STAGE_EVENTS
                     )

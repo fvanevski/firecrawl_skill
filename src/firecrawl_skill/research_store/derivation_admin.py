@@ -160,6 +160,27 @@ def normalize(config, args, *, database_fn=database) -> dict:
         return _normalize_with_connection(conn, args)
 
 
+def _reconstruct_block_text(
+    stored_text: str | None,
+    normalized_text: str | None,
+    char_start: int | None,
+    char_end: int | None,
+) -> str:
+    """Recover full block text from ``documents.normalized_text`` when stored as a preview."""
+    preview = stored_text or ""
+    doc_text = normalized_text or ""
+    if (
+        char_start is not None
+        and char_end is not None
+        and 0 <= char_start <= char_end <= len(doc_text)
+        and (char_end - char_start) > len(preview)
+    ):
+        candidate = doc_text[char_start:char_end]
+        if candidate.startswith(preview):
+            return candidate
+    return preview
+
+
 def _normalize_with_connection(conn, args) -> dict:
     """Normalize and persist documents within one caller-owned transaction."""
     with conn.cursor() as cur:
@@ -167,7 +188,8 @@ def _normalize_with_connection(conn, args) -> dict:
             cur.execute(
                 """SELECT d.id, d.title, snap.requested_url, d.document_sha256,
                    db.id AS block_id, db.ordinal, db.block_type,
-                   db.char_start, db.char_end, db.text, db.parser_version
+                   db.char_start, db.char_end, db.text, db.parser_version,
+                   d.normalized_text
                    FROM documents d
                    JOIN asset_snapshots snap ON snap.id = d.snapshot_id
                    JOIN document_blocks db ON db.document_id = d.id
@@ -179,7 +201,8 @@ def _normalize_with_connection(conn, args) -> dict:
             cur.execute(
                 """SELECT d.id, d.title, snap.requested_url, d.document_sha256,
                    db.id AS block_id, db.ordinal, db.block_type,
-                   db.char_start, db.char_end, db.text, db.parser_version
+                   db.char_start, db.char_end, db.text, db.parser_version,
+                   d.normalized_text
                    FROM documents d
                    JOIN asset_snapshots snap ON snap.id = d.snapshot_id
                    JOIN document_blocks db ON db.document_id = d.id
@@ -212,7 +235,12 @@ def _normalize_with_connection(conn, args) -> dict:
             TypedBlock(
                 ordinal=int(row[5]),
                 block_type=row[6],
-                text=row[9] or "",
+                text=_reconstruct_block_text(
+                    row[9],
+                    row[11] if len(row) > 11 else None,
+                    int(row[7]) if row[7] is not None else None,
+                    int(row[8]) if row[8] is not None else None,
+                ),
                 heading_path=(),
                 char_start=int(row[7]) if row[7] is not None else None,
                 char_end=int(row[8]) if row[8] is not None else None,

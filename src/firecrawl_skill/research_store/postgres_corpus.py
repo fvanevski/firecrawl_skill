@@ -24,13 +24,29 @@ from .ingestion_batch_semantics import (
 )
 from .read_models import ExtractedAssetRecord
 
-# document_blocks.text is only read for 160-char outline previews in inspect_asset;
-# full text is already stored in documents.normalized_text, chunks.text, and BLOB_ROOT.
+# When a block's exact text is recoverable from documents.normalized_text via
+# [char_start:char_end], store only a 240-char preview in document_blocks.text
+# (sufficient for inspect_asset's 160-char outline previews; derivation_admin
+# reconstructs full block text from documents.normalized_text when normalizing).
 _DOCUMENT_BLOCK_PREVIEW_CHARS = 240
 
 
-def _document_block_stored_text(text: str) -> str:
-    return text[:_DOCUMENT_BLOCK_PREVIEW_CHARS]
+def _document_block_stored_text(
+    text: str,
+    *,
+    normalized_text: str,
+    char_start: int | None,
+    char_end: int | None,
+) -> str:
+    if (
+        len(text) > _DOCUMENT_BLOCK_PREVIEW_CHARS
+        and char_start is not None
+        and char_end is not None
+        and 0 <= char_start <= char_end <= len(normalized_text)
+        and normalized_text[char_start:char_end] == text
+    ):
+        return text[:_DOCUMENT_BLOCK_PREVIEW_CHARS]
+    return text
 
 
 class _BatchPersistenceAdapter:
@@ -213,7 +229,12 @@ class PostgresCorpusRepository:
                             block.ordinal,
                             block.char_start,
                             block.char_end,
-                            _document_block_stored_text(block.text),
+                            _document_block_stored_text(
+                                block.text,
+                                normalized_text=normalized_text,
+                                char_start=block.char_start,
+                                char_end=block.char_end,
+                            ),
                             json.dumps(block.metadata),
                             parser_version,
                         ),

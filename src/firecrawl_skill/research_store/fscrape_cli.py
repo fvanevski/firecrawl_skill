@@ -8,7 +8,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from firecrawl_skill.research_store.acquisition.authority import (
     AcquisitionPreflightError,
@@ -29,9 +29,6 @@ from .fscrape_contract import (
     validate_schema,
 )
 from .fscrape_service import FScrapeService
-
-
-from typing import NoReturn
 
 
 class _Parser(argparse.ArgumentParser):
