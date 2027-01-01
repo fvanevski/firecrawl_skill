@@ -133,6 +133,97 @@ def current_answer_gap(
     return "the available sources do not establish when this answer was current"
 
 
+def time_window_gap(
+    sources: Mapping[str, str],
+    publications: Mapping[str, str | None],
+    time_window: Mapping[str, Any] | None,
+    *,
+    temporal_basis: str = "none",
+) -> str:
+    """Reject dated supporting claims that fall strictly outside spec.time_window.
+
+    Point-in-time ``current_as_of`` questions are skipped because an earlier or
+    later source can legitimately report the state that held on the target date.
+    """
+    if not time_window or temporal_basis in {"as_of", "current_as_of"}:
+        return ""
+    try:
+        start_dt, end_dt = _window_bounds(time_window)
+    except ValueError:
+        return ""
+    start_date = start_dt.date() if start_dt is not None else None
+    end_date = (
+        (end_dt - timedelta(microseconds=1)).date() if end_dt is not None else None
+    )
+    if start_date is None and end_date is None:
+        return ""
+    dated_ranges: list[tuple[date, date, bool]] = []
+    for pid, as_of in sources.items():
+        as_of_days = answer_date_range(as_of)
+        if as_of_days is not None:
+            dated_ranges.append((as_of_days[0], as_of_days[1], False))
+            continue
+        pub_days = answer_date_range(publications.get(pid) or "")
+        if pub_days is None:
+            return ""
+        dated_ranges.append((pub_days[0], pub_days[1], True))
+    if not dated_ranges:
+        return ""
+    for low, high, from_pub in dated_ranges:
+        in_start = start_date is None or high >= start_date
+        # For event_within, a retrospective page published *after* end_date can
+        # still report an event inside [start_date, end_date]; only a page
+        # published before start_date cannot report an event in that window.
+        in_end = (
+            True
+            if (from_pub and temporal_basis == "event_within")
+            else (end_date is None or low <= end_date)
+        )
+        if in_start and in_end:
+            return ""
+    bounds = (
+        f"{start_date.isoformat() if start_date else '..'} to "
+        f"{end_date.isoformat() if end_date else '..'}"
+    )
+    latest = max(high for _, high, _ in dated_ranges)
+    return (
+        f"the cited evidence is dated {latest.isoformat()}, "
+        f"outside the requested time window ({bounds})"
+    )
+
+
+_FUTURE_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2}|2100)\b")
+_FUTURE_PAST_OUTCOME_RE = re.compile(
+    r"\b(?:won|winner(?:\s+of)?|was\s+elected|were\s+elected|happened|"
+    r"released|died|scored|defeated|beat|medal\s+standings|final\s+score|"
+    r"certified\s+results|changed\s+in)\b",
+    re.IGNORECASE,
+)
+_FUTURE_SCHEDULED_CUE_RE = re.compile(
+    r"\b(?:will|scheduled?|planned|expected|forecast|predict(?:ed|ion)?|"
+    r"candidates?|host(?:ing)?|roadmap|upcoming|odds|polls?|qualified|"
+    r"codename|target(?:ed)?|slated|bid|draft|budget|rules?|selection|"
+    r"announced?)\b",
+    re.IGNORECASE,
+)
+
+
+def is_unanswerable_future_outcome(objective: str, *, today: date) -> str | None:
+    """Return a reason when objective asks for a past-tense outcome of a future year."""
+    if not objective or _FUTURE_SCHEDULED_CUE_RE.search(objective):
+        return None
+    years = [int(match.group(1)) for match in _FUTURE_YEAR_RE.finditer(objective)]
+    if not years or any(year <= today.year for year in years):
+        return None
+    if not _FUTURE_PAST_OUTCOME_RE.search(objective):
+        return None
+    future_year = min(years)
+    return (
+        f"asks for the outcome of a future year ({future_year}) "
+        f"before it has occurred (today is {today.isoformat()})"
+    )
+
+
 def resolved_temporal_basis(spec: Mapping[str, Any]) -> str:
     """Resolve explicit v1 ResearchSpec basis with a compatibility fallback."""
 
@@ -399,9 +490,11 @@ def passage_temporally_qualifies(
 __all__ = [
     "TemporalQualification",
     "has_temporal_obligations",
+    "is_unanswerable_future_outcome",
     "normalize_temporal",
     "parse_bound",
     "passage_temporal_qualification",
     "passage_temporally_qualifies",
     "resolved_temporal_basis",
+    "time_window_gap",
 ]

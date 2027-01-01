@@ -34,6 +34,7 @@ from ..temporal_policy import (
     answer_date_range,
     answer_recency_cutoff,
     current_answer_gap,
+    time_window_gap,
 )
 
 logger = logging.getLogger(__name__)
@@ -414,6 +415,8 @@ class ClaimBindingService:
         primary_sources: dict[str, set[str]] | None = None,
         unowned_claims: set[str] | None = None,
         primary_hints: dict[str, dict[str, Any]] | None = None,
+        time_window: Mapping[str, Any] | None = None,
+        temporal_basis: str = "none",
         idempotency_key: str | None = None,
     ) -> Any:
         """Evaluate claims against passages and return the bound packet in memory."""
@@ -432,6 +435,8 @@ class ClaimBindingService:
             primary_sources=primary_sources,
             unowned_claims=unowned_claims,
             primary_hints=primary_hints,
+            time_window=time_window,
+            temporal_basis=temporal_basis,
             idempotency_key=idempotency_key,
             persist=False,
         )
@@ -452,6 +457,8 @@ class ClaimBindingService:
         primary_sources: dict[str, set[str]] | None = None,
         unowned_claims: set[str] | None = None,
         primary_hints: dict[str, dict[str, Any]] | None = None,
+        time_window: Mapping[str, Any] | None = None,
+        temporal_basis: str = "none",
         idempotency_key: str | None = None,
     ) -> int:
         """Check each claim against its passages, and take out what they lack.
@@ -487,6 +494,8 @@ class ClaimBindingService:
                 primary_sources=primary_sources,
                 unowned_claims=unowned_claims,
                 primary_hints=primary_hints,
+                time_window=time_window,
+                temporal_basis=temporal_basis,
                 idempotency_key=idempotency_key,
                 persist=True,
             )
@@ -509,6 +518,8 @@ class ClaimBindingService:
         primary_sources: dict[str, set[str]] | None,
         unowned_claims: set[str] | None,
         primary_hints: dict[str, dict[str, Any]] | None,
+        time_window: Mapping[str, Any] | None = None,
+        temporal_basis: str = "none",
         idempotency_key: str | None,
         persist: bool,
     ) -> Any:
@@ -603,6 +614,8 @@ class ClaimBindingService:
             preferred=primary_sources if compare_with_others else None,
             check_current=compare_with_others,
             page_dates=page_dates,
+            time_window=time_window,
+            temporal_basis=temporal_basis,
             schema_version=version,
             model_name=model_name,
             prompt_version=prompt_version,
@@ -938,6 +951,8 @@ class ClaimBindingService:
         schema_version: int = BINDING_SCHEMA_VERSION,
         check_current: bool = False,
         page_dates: Mapping[str, str | None] | None = None,
+        time_window: Mapping[str, Any] | None = None,
+        temporal_basis: str = "none",
         model_name: str,
         prompt_version: str,
         packet_revision: int,
@@ -1061,6 +1076,23 @@ class ClaimBindingService:
                 if gap:
                     semantic_status = SemanticStatus.UNSUPPORTED.value
                     said.insert(0, gap)
+            if time_window and semantic_status in ANSWERING_STATUSES:
+                statements = evaluation.get("statements") or {}
+                supporting = {
+                    pid: str((statements.get(pid) or {}).get("as_of") or "")
+                    for binding in evaluation["bindings"]
+                    if binding["relationship"] in {"supports", "qualifies"}
+                    for pid in binding["passage_ids"]
+                }
+                w_gap = time_window_gap(
+                    supporting,
+                    page_dates or {},
+                    time_window,
+                    temporal_basis=temporal_basis,
+                )
+                if w_gap:
+                    semantic_status = SemanticStatus.UNSUPPORTED.value
+                    said.insert(0, w_gap)
             updated_claims_map[claim_id_value] = semantic_status
             uncertainties[claim_id_value] = said + [
                 text

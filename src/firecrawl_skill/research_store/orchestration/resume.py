@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -34,6 +35,7 @@ from ..stages import ContextKeys
 from ..temporal_coverage import (
     TemporalCoverageUnsatisfied,
 )
+from ..temporal_policy import is_unanswerable_future_outcome
 from .commands import RunResearchCommand
 from .ports import ResumeOrchestratorPort, ResumeStatePort
 from .resume_support import (
@@ -367,6 +369,30 @@ def run_resume(
                 raise SmartResumeError("resume loop exceeded its safety bound")
 
             if state == "acquiring":
+                spec_dict = spec if isinstance(spec, dict) else {}
+                if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) == 0 and not spec_dict.get(
+                    "exact_source_requirements"
+                ):
+                    future_reason = is_unanswerable_future_outcome(
+                        str(spec_dict.get("objective") or ""),
+                        today=datetime.now(timezone.utc).date(),
+                    )
+                    if future_reason:
+                        ctx["_future_event_reason"] = future_reason
+                        orchestrator.run_service.transition(
+                            run_id,
+                            "coverage_review",
+                            expected_revision=revision,
+                            idempotency_key=(
+                                f"resume:future-event-unanswerable:{run_id}:{revision}"
+                            ),
+                            actor_type="orchestrator",
+                            actor_identifier="ResumableResearchOrchestrator",
+                            triggering_event="run.coverage_review",
+                            reason=future_reason,
+                        )
+                        state, revision = orchestrator._refresh(run_id)
+                        continue
                 if int(ctx.get(ContextKeys.WAVE_COUNT, 0)) >= max_cycles:
                     ctx["_budget_exhausted"] = True
                     orchestrator.run_service.transition(
