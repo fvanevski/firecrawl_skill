@@ -602,7 +602,7 @@ def _official_domain_follow_up_queries(
     proposals: list[dict[str, Any]] = []
     seen_keys = set(already_run)
 
-    def _add(query: str, qid: str, owner: str, domain: str) -> None:
+    def _add(query: str, qids: Sequence[str], owner: str, domain: str) -> None:
         if len(proposals) >= max_queries:
             return
         q_clean = " ".join(query.split())
@@ -615,11 +615,12 @@ def _official_domain_follow_up_queries(
         if key in seen_keys:
             return
         seen_keys.add(key)
+        target_qids = list(dict.fromkeys(qids)) or [default_qid]
         proposals.append(
             {
                 "query": q_clean,
                 "facet": "official_primary_source_followup",
-                "target_question_ids": [qid],
+                "target_question_ids": target_qids,
                 "target_claim_ids": [],
                 "intended_source_class": "primary or controlling source",
                 "expected_organizations": [owner] if owner else [],
@@ -630,23 +631,59 @@ def _official_domain_follow_up_queries(
         )
 
     # Pass 1: one concise site:<domain> query per missing-primary hint.
-    for hint in missing_primary_hints:
-        if len(proposals) >= max_queries:
-            break
-        sites = [str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()]
-        if not sites:
-            continue
-        owner = str(hint.get("owner") or "").strip()
-        q_text = str(hint.get("question") or spec_model.objective)
-        qid = str(hint.get("question_id") or "")
-        if qid not in known_qids:
-            qid = default_qid
-        terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
-            spec_model.objective, max_terms=6
-        )
-        if not terms:
-            continue
-        _add(f"site:{sites[0]} {terms}", qid, owner, sites[0])
+    # When more missing hints exist than remaining query slots, merge hints
+    # sharing the same primary domain so one branch covers all of them.
+    if len(missing_primary_hints) > max_queries:
+        grouped_by_site: dict[str, list[Mapping[str, Any]]] = {}
+        for hint in missing_primary_hints:
+            sites = [
+                str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()
+            ]
+            if not sites:
+                continue
+            grouped_by_site.setdefault(sites[0], []).append(hint)
+        for site, group in grouped_by_site.items():
+            if len(proposals) >= max_queries:
+                break
+            owner = next(
+                (
+                    str(h.get("owner") or "").strip()
+                    for h in group
+                    if str(h.get("owner") or "").strip()
+                ),
+                "",
+            )
+            qids: list[str] = []
+            combined_parts: list[str] = []
+            for hint in group:
+                qid = str(hint.get("question_id") or "")
+                qids.append(qid if qid in known_qids else default_qid)
+                combined_parts.append(str(hint.get("question") or spec_model.objective))
+            terms = _concise_query_terms(
+                " ".join(combined_parts), max_terms=8
+            ) or _concise_query_terms(spec_model.objective, max_terms=8)
+            if terms:
+                _add(f"site:{site} {terms}", qids, owner, site)
+    else:
+        for hint in missing_primary_hints:
+            if len(proposals) >= max_queries:
+                break
+            sites = [
+                str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()
+            ]
+            if not sites:
+                continue
+            owner = str(hint.get("owner") or "").strip()
+            q_text = str(hint.get("question") or spec_model.objective)
+            qid = str(hint.get("question_id") or "")
+            if qid not in known_qids:
+                qid = default_qid
+            terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
+                spec_model.objective, max_terms=6
+            )
+            if not terms:
+                continue
+            _add(f"site:{sites[0]} {terms}", [qid], owner, sites[0])
 
     # Pass 2: secondary official site or natural owner fallback if budget remains.
     for hint in missing_primary_hints:
@@ -666,11 +703,11 @@ def _official_domain_follow_up_queries(
         if not terms:
             continue
         if len(sites) > 1:
-            _add(f"site:{sites[1]} {terms}", qid, owner, sites[1])
+            _add(f"site:{sites[1]} {terms}", [qid], owner, sites[1])
         elif owner:
             owner_clean = _concise_query_terms(owner.split("(")[0], max_terms=4)
             if owner_clean and owner_clean.casefold() not in terms.casefold():
-                _add(f"{owner_clean} {terms}", qid, owner, sites[0] if sites else "")
+                _add(f"{owner_clean} {terms}", [qid], owner, sites[0] if sites else "")
 
     return proposals
 

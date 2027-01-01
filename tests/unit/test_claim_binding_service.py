@@ -803,6 +803,14 @@ def test_published_at_matches_versioned_docs_on_same_host_and_rejects_unissued()
         "https://www.postgresql.org/docs/19/limits.html",
         "https://www.postgresql.org/docs/current/limits.html",
     )
+    assert _published_at(
+        "https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql?view=sql-server-ver17",
+        "https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql?view=sql-server-ver17",
+    )
+    assert _published_at(
+        "https://learn.microsoft.com/en-us/sql/t-sql/statements/other?view=sql-server-ver16",
+        "https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql?view=sql-server-ver17",
+    )
     assert not _published_at(
         "https://blog.mysql.com/post",
         "https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html",
