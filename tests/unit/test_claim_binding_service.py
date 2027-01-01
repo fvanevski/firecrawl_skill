@@ -479,6 +479,7 @@ def test_undated_secondary_page_does_not_dispute_dated_changing_primary_answer(
     ("owner", "publications", "expected_unowned"),
     [
         ("", [], True),
+        ("", ["https://zeddb.example"], False),
         ("No single owner; general algorithmic trade-off", [], True),
         ("Zeddb", ["https://zeddb.example"], False),
         ("Zeddb", [], False),

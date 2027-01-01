@@ -2627,6 +2627,29 @@ def test_mixed_unowned_and_owned_questions_complete_when_owned_cites_primary(
     assert "no primary or controlling source" not in json.dumps(result["handoff"])
 
 
+def test_mixed_unowned_and_owned_questions_stay_partial_when_owned_lacks_primary(
+    lab: Any,
+) -> None:
+    q_unowned = "What is the official capital of Exampleland?"
+    a_unowned = "The official capital of Exampleland is Rivercity."
+    q_owned = "What is the default port of ZedDB?"
+    a_owned = "ZedDB listens on port 54321 by default."
+    pages = {
+        "https://geography.example/exampleland": f"{a_unowned} {FILLER}",
+        "https://hosting.example/zeddb-ports": f"{a_owned} {FILLER}",
+    }
+    run = lab(World({q_unowned: a_unowned, q_owned: a_owned}, [pages]))
+    run.world.unowned_questions = {q_unowned}
+    run.world.official_rounds = 0  # Owned question requires zeddb.example (missing)
+
+    result = run.run("run", f"{q_unowned} And {q_owned}")
+
+    assert result["outcome"] == "partial", result
+    assert "no primary or controlling source" in json.dumps(
+        result["handoff"]["unresolved_items"]
+    )
+
+
 def test_multi_question_round_batches_candidate_labeling_into_one_call(
     lab: Any,
 ) -> None:

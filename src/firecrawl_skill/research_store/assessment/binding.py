@@ -104,10 +104,10 @@ _NO_OWNER_RE = re.compile(
 
 def _claim_has_no_owner(evaluation: Mapping[str, Any]) -> bool:
     """Return whether claim_binding judged this fact to have no single owner."""
+    if evaluation.get("publications"):
+        return False
     owner = str(evaluation.get("owner") or "").strip()
-    if not owner:
-        return True
-    return not evaluation.get("publications") and bool(_NO_OWNER_RE.match(owner))
+    return not owner or bool(_NO_OWNER_RE.match(owner))
 
 
 def _is_non_owner_host(address: str) -> bool:

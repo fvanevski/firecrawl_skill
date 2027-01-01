@@ -1350,3 +1350,25 @@ def test_directive_url_negated_or_list_and_degraded_fixture() -> None:
         {"canonical_url": "https://example.com/one"},
         {"canonical_url": "https://example.com/two"},
     ]
+
+
+def test_directive_url_extraction_strips_markdown_and_handles_incidental_not() -> None:
+    from firecrawl_skill.research_store.exact_source_authority import (
+        extract_directive_urls,
+    )
+
+    assert extract_directive_urls(
+        "Using `https://www.rfc-editor.org/rfc/rfc9110.html`, **https://example.com/a**, "
+        "and *https://example.com/b*."
+    ) == (
+        "https://www.rfc-editor.org/rfc/rfc9110.html",
+        "https://example.com/a",
+        "https://example.com/b",
+    )
+    assert extract_directive_urls(
+        "What is not covered in https://example.com/spec? "
+        "Do not use blogs: check https://example.com/official, not https://example.com/unofficial."
+    ) == (
+        "https://example.com/spec",
+        "https://example.com/official",
+    )

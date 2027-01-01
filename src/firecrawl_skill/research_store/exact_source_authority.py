@@ -29,22 +29,23 @@ _IDENTITY_KEYS = (
     "url",
     "original_url",
 )
-_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
-_CLAUSE_SPLIT_RE = re.compile(r"[\n;!?(),]|(?:\.\s+)")
+_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
+_CLAUSE_SPLIT_RE = re.compile(r"[\n;!?(),]|(?::\s+)|(?:\.\s+)")
 _NEGATED_URL_RE = re.compile(
-    r"\b(?:do\s+not|don't|dont|never|not|without|avoid|avoiding|ignore|ignoring|"
+    r"(?:^\s*not\s*(?:use|using|from|cite|citing|read|reading|check|checking|fetch|fetching)?\s*$)|"
+    r"\b(?:do\s+not|don't|dont|never|without|avoid|avoiding|ignore|ignoring|"
     r"skip|skipping|exclude|excluding|except|instead\s+of|rather\s+than)\b",
     re.IGNORECASE,
 )
 
 
 def _strip_url_delimiters(raw: str) -> str:
-    """Trim trailing sentence punctuation and unmatched closing brackets."""
+    """Trim trailing sentence punctuation, markdown delimiters, and unmatched brackets."""
 
     text = raw.strip()
     while text:
         last = text[-1]
-        if last in ".,;:!?'\"":
+        if last in ".,;:!?'\"`*":
             text = text[:-1]
             continue
         if last == ")" and text.count(")") > text.count("("):
