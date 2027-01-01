@@ -273,11 +273,16 @@ _HISTORICAL_MONTH_YEAR_RE = re.compile(
     r"\b(?:as\s+of|in|during)\s+(" + "|".join(_MONTH_NUMBERS) + r")\.?\s+(\d{4})\b",
     re.IGNORECASE,
 )
+_ANY_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2}|2100)\b")
+_NON_HISTORICAL_CUE_RE = re.compile(
+    r"\b(?:vs\.?|versus|compare[ds]?|current(?:ly)?|latest|now|today|since)\b",
+    re.IGNORECASE,
+)
 
 
 def _historical_target_end(question: str, today: date) -> date | None:
     """Return the end date of an explicit past point-in-time question, if strictly before today."""
-    if not question:
+    if not question or _NON_HISTORICAL_CUE_RE.search(question):
         return None
     ends: list[date] = []
     for match in _HISTORICAL_MONTH_YEAR_RE.finditer(question):
@@ -288,10 +293,23 @@ def _historical_target_end(question: str, today: date) -> date | None:
             if days and days[1] < today:
                 ends.append(days[1])
     for match in _HISTORICAL_ISO_RE.finditer(question):
-        days = answer_date_range(match.group(1))
+        raw_date = match.group(1)
+        year_num = int(raw_date[:4])
+        if not (1900 <= year_num <= 2100):
+            continue
+        days = answer_date_range(raw_date)
         if days and days[1] < today:
             ends.append(days[1])
-    return max(ends) if ends else None
+    if not ends:
+        return None
+    target_end = max(ends)
+    # Disqualify if the question mentions any other plausible year later than
+    # target_end (e.g. "2022 vs 2026" or "in 2020 ... in 2027").
+    for year_match in _ANY_YEAR_RE.finditer(question):
+        year_num = int(year_match.group(1))
+        if year_num > target_end.year or year_num >= today.year:
+            return None
+    return target_end
 
 
 def _disagreement(

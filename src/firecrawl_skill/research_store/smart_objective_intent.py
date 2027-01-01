@@ -46,7 +46,8 @@ SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v15"
 _DISJUNCTIVE_OR_RE = re.compile(r"\bor\b", re.IGNORECASE)
 _CONJUNCTIVE_AND_RE = re.compile(r"\band\b", re.IGNORECASE)
 _LIST_MARKER_RE = re.compile(r"(?:^|\s)(?:\(\d+\)|\d+\.|;)")
-_COMPARE_PREFIX_RE = re.compile(r"^\s*(?:compare|which\b)", re.IGNORECASE)
+_COMPARE_CUE_RE = re.compile(r"\b(?:compare[ds]?|versus|vs\.?|which)\b", re.IGNORECASE)
+_MULTI_SENTENCE_RE = re.compile(r"[.?!]\s+\S")
 _WORD_RE = re.compile(r"[A-Za-z0-9]{3,}")
 _INTENT_STOPWORDS = frozenset(
     {
@@ -83,10 +84,11 @@ def _preserve_disjunctive_single_question(
     clean_obj = " ".join(objective.split())
     if (
         clean_obj.count("?") > 1
+        or _MULTI_SENTENCE_RE.search(clean_obj)
         or not _DISJUNCTIVE_OR_RE.search(clean_obj)
         or _CONJUNCTIVE_AND_RE.search(clean_obj)
         or _LIST_MARKER_RE.search(clean_obj)
-        or _COMPARE_PREFIX_RE.match(clean_obj)
+        or _COMPARE_CUE_RE.search(clean_obj)
     ):
         return
     obj_terms = {
@@ -97,7 +99,7 @@ def _preserve_disjunctive_single_question(
     if len(obj_terms) < 2:
         return
     for q in questions:
-        if not isinstance(q, str):
+        if not isinstance(q, str) or _DISJUNCTIVE_OR_RE.search(q):
             return
         q_terms = {
             w.casefold()

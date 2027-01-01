@@ -60,6 +60,32 @@ def test_disjunctive_or_single_question_is_preserved_without_affecting_compariso
     )
     assert len(and_payload["research_questions"]) == 2
 
+    # 4. Multi-sentence objectives & trailing source constraints are NOT collapsed.
+    trailing_payload = {
+        "research_questions": [
+            "What major Python release was published in the last 30 days?",
+            "What Python security fix was published in the last 30 days?",
+        ]
+    }
+    _preserve_disjunctive_single_question(
+        trailing_payload,
+        "What major Python release or security fix was published in the last 30 days? Use only python.org.",
+    )
+    assert len(trailing_payload["research_questions"]) == 2
+
+    # 5. Legitimate 2-question split that keeps "or" in sub-questions is NOT collapsed.
+    keep_or_payload = {
+        "research_questions": [
+            "What is the default port for Redis or Valkey?",
+            "What is the default timeout for Redis or Valkey?",
+        ]
+    }
+    _preserve_disjunctive_single_question(
+        keep_or_payload,
+        "What is the default port, timeout for Redis or Valkey?",
+    )
+    assert len(keep_or_payload["research_questions"]) == 2
+
 
 def test_historical_as_of_past_ignores_later_date_opposing_passage_but_keeps_same_period_dispute() -> (
     None
@@ -71,6 +97,16 @@ def test_historical_as_of_past_ignores_later_date_opposing_passage_but_keeps_sam
     assert (
         _historical_target_end(
             "What were the medal standings of the 2028 Olympics?", today
+        )
+        is None
+    )
+    # Non-year numbers, comparisons, and current-state questions must return None.
+    assert _historical_target_end("How many bytes fit in 1024 KB?", today) is None
+    assert _historical_target_end("What service runs on 1433?", today) is None
+    assert _historical_target_end("What happened in 2022 vs 2026?", today) is None
+    assert (
+        _historical_target_end(
+            "What is the current limit of the API introduced in 2020?", today
         )
         is None
     )
@@ -167,3 +203,27 @@ def test_select_candidates_round_robin_covers_multi_question_gaps() -> None:
     assert c_q1_a.canonical_url in selected_urls
     assert c_q2.canonical_url in selected_urls
     assert c_q3.canonical_url in selected_urls
+
+
+def test_passage_pool_scales_above_24_for_large_multi_question_runs() -> None:
+    from unittest.mock import MagicMock
+
+    from firecrawl_skill.research_store.evidence_preparation_service import (
+        EvidencePreparationService,
+    )
+
+    svc = EvidencePreparationService(
+        corpus_service=MagicMock(),
+        evidence_service=MagicMock(),
+        coverage_service=MagicMock(),
+        semantic_service=MagicMock(),
+        config=MagicMock(),
+    )
+    ranked = [(uuid4(), uuid4()) for _ in range(40)]
+    answering = {cid for cid, _ in ranked[:12]}
+    pool_small = svc._passage_pool(ranked, answering, questions=2)
+    pool_large = svc._passage_pool(ranked, answering, questions=9)
+    assert len(pool_small) == 24
+    assert len(pool_large) == 27
+    # Large multi-question runs preserve more than ANSWERING_FIRST=8 kept passages.
+    assert len([cid for cid in pool_large if cid in answering]) >= 9
