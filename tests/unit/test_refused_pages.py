@@ -412,3 +412,66 @@ def test_fallback_skipped_when_firecrawl_already_burned_budget(
     monkeypatch.setattr(adapter, "_firecrawl_page", slow_firecrawl)
     adapter.scrape_url("https://slow403.example/page")
     assert len(service.asked) == 0
+
+
+def test_fallback_timeout_is_clamped_by_remaining_combined_budget(
+    service: Service, firecrawl: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service.reply = _solved(f"<p>Recovered</p>{LONG}")
+    firecrawl(REFUSED)
+    adapter = BoundedFirecrawlSearchAdapter()
+    orig = adapter._firecrawl_page
+
+    def mid_firecrawl(*args: Any, **kwargs: Any) -> Any:
+        res = orig(*args, **kwargs)
+        return type(res)(
+            raw_payload=res.raw_payload,
+            http_status=res.http_status,
+            provider_request_id=res.provider_request_id,
+            transport_error=res.transport_error,
+            transport_metadata={**res.transport_metadata, "elapsed_seconds": 17.0},
+            requested_at=res.requested_at,
+            responded_at=res.responded_at,
+        )
+
+    monkeypatch.setattr(adapter, "_firecrawl_page", mid_firecrawl)
+    adapter.scrape_url("https://mid403.example/page")
+    # 22.0 - 17.0 = 5.0s clamped budget -> maxTimeout = int(5.0 * 1000 * 0.85) = 4250ms.
+    assert len(service.asked) == 1
+    assert service.asked[0]["maxTimeout"] == 4250
+
+
+def test_transport_breaker_excludes_outage_no_reply_and_refused_firecrawl(
+    service: Service, firecrawl: Any
+) -> None:
+    from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
+        _DomainScrapeBreaker,
+    )
+
+    # 1. Working domain probe stays "ok" even if a later parallel URL fails.
+    breaker = _DomainScrapeBreaker()
+    allowed, lock1 = breaker.acquire_fallback_probe("working.example")
+    assert allowed and lock1 is not None
+    breaker.finish_fallback_probe("working.example", lock1, succeeded=True)
+    allowed2, lock2 = breaker.acquire_fallback_probe("working.example")
+    assert allowed2 and lock2 is None
+    breaker.finish_fallback_probe("working.example", lock2, succeeded=False)
+    allowed3, _ = breaker.acquire_fallback_probe("working.example")
+    assert allowed3 is True
+
+    # 2. "scraping engines failed" (refused_firecrawl) does NOT trip transport breaker.
+    service.reply = _solved(f"<p>Recovered</p>{LONG}")
+    firecrawl(
+        "import sys; sys.stderr.write('All scraping engines failed'); sys.exit(1)"
+    )
+    adapter = BoundedFirecrawlSearchAdapter()
+    adapter.scrape_url("https://engines.example/p1")
+    assert not adapter._breaker.is_transport_broken("engines.example")
+
+    # 3. 502/503/504 (firecrawl_gave_no_reply) does NOT trip transport breaker.
+    firecrawl(
+        "import sys; sys.stderr.write('Request failed with status code 503'); sys.exit(1)"
+    )
+    adapter2 = BoundedFirecrawlSearchAdapter()
+    adapter2.scrape_url("https://gateway.example/p1")
+    assert not adapter2._breaker.is_transport_broken("gateway.example")

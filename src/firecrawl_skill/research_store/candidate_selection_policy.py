@@ -352,15 +352,17 @@ def semantic_candidate_labels(
     ]
     overflow_labels: list[dict[str, Any]] = []
     if len(eligible_to_label) > MAX_LABELED_CANDIDATES:
-        exact_urls = {
-            req.canonical_url.rstrip("/").casefold()
+        exact_ids = {
+            canonical_source_identity(req.canonical_url)
             for req in spec.exact_source_requirements
             if req.canonical_url
         }
         ordered = sorted(
             eligible_to_label,
             key=lambda item: (
-                0 if _candidate_url(item).rstrip("/").casefold() in exact_urls else 1,
+                0
+                if canonical_source_identity(_candidate_url(item)) in exact_ids
+                else 1,
                 _provider_rank(item),
                 -len(set(item.branches)),
                 _candidate_id(item),

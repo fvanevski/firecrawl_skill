@@ -124,10 +124,13 @@ class _DomainScrapeBreaker:
         *,
         succeeded: bool,
     ) -> None:
-        if domain:
-            with self._lock:
-                self._fallback_state[domain] = "ok" if succeeded else "failed"
-        if probe_lock is not None:
+        if probe_lock is None:
+            return
+        try:
+            if domain:
+                with self._lock:
+                    self._fallback_state[domain] = "ok" if succeeded else "failed"
+        finally:
             probe_lock.release()
 
 
@@ -176,8 +179,6 @@ class BoundedFirecrawlSearchAdapter:
         self.preflight_checker = preflight_checker or CandidatePreflightChecker()
         self.page_fallback = page_fallback or PageFallback.from_env()
         self._breaker = _DomainScrapeBreaker()
-        self._failed_fallback_hosts: set[str] = set()
-        self._fallback_lock = threading.Lock()
 
     def search(
         self,
@@ -313,7 +314,9 @@ class BoundedFirecrawlSearchAdapter:
         if (
             host
             and outcome.reason_code == "provider_transport_error"
+            and not refused_firecrawl(outcome)
             and not firecrawl_is_unreachable(result.transport_error)
+            and not firecrawl_gave_no_reply(result.transport_error)
         ):
             self._breaker.mark_transport_failed(host)
 
@@ -333,12 +336,12 @@ class BoundedFirecrawlSearchAdapter:
         allowed, probe_lock = self._breaker.acquire_fallback_probe(domain)
         if not allowed:
             return result
-        remaining_budget = min(
-            fallback.timeout_seconds,
-            max(3.0, COMBINED_FALLBACK_BUDGET_SECONDS - firecrawl_elapsed),
-        )
         succeeded = False
         try:
+            remaining_budget = min(
+                fallback.timeout_seconds,
+                max(3.0, COMBINED_FALLBACK_BUDGET_SECONDS - firecrawl_elapsed),
+            )
             fallback_result = self._other_page(
                 url, fallback, result, timeout_seconds=remaining_budget
             )
@@ -346,9 +349,6 @@ class BoundedFirecrawlSearchAdapter:
             return fallback_result
         except Exception as exc:  # noqa: BLE001
             # What a page or the service sends must never stop the run.
-            if host:
-                with self._fallback_lock:
-                    self._failed_fallback_hosts.add(host)
             why = exc if isinstance(exc, NoPage) else type(exc).__name__
             noted = replace(
                 outcome, reason=f"{outcome.reason}; the other service failed too: {why}"
