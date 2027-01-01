@@ -565,14 +565,24 @@ class EvidencePreparationService:
         kept = [chunk_id for chunk_id, _ in ranked if chunk_id in answering]
         fresh = [item for item in ranked if item[0] not in retained]
         saved = [item for item in ranked if item[0] in retained]
+        pool_cap = (
+            min(32, max(self.MAX_POOL_PASSAGES, questions * 3))
+            if questions > 4
+            else self.MAX_POOL_PASSAGES
+        )
+        kept_cap = (
+            min(max(self.ANSWERING_FIRST, questions), pool_cap // 2)
+            if questions > 2
+            else self.ANSWERING_FIRST
+        )
         pool = dict.fromkeys(
             [
-                *kept[: self.ANSWERING_FIRST],
+                *kept[:kept_cap],
                 *share_between_pages(fresh, questions, leads=leads),
                 *share_between_pages(saved, questions),
             ]
         )
-        return list(pool)[: self.MAX_POOL_PASSAGES]
+        return list(pool)[:pool_cap]
 
     def prepare(
         self,
