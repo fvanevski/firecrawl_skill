@@ -844,6 +844,43 @@ class ClaimBindingService:
                     for passage_id in found
                 ]
             if (
+                answers
+                and not others
+                and semantic_status in ANSWERING_STATUSES
+                and primary
+            ):
+                cited_supporting = {
+                    pid
+                    for binding in evaluation["bindings"]
+                    if binding["relationship"] in {"supports", "qualifies"}
+                    for pid in binding["passage_ids"]
+                }
+                if not (cited_supporting & primary):
+                    agreeing_primary = [
+                        pid
+                        for pid in sorted(primary)
+                        if pid not in cited_supporting
+                        and (stmt := evaluation.get("statements", {}).get(pid))
+                        and stmt.get("compared") == "same"
+                        and str(stmt.get("says") or "").strip()
+                    ][:2]
+                    if agreeing_primary:
+                        existing_pids = {
+                            pid
+                            for binding in evaluation["bindings"]
+                            for pid in binding["passage_ids"]
+                        }
+                        evaluation["bindings"] = list(evaluation["bindings"]) + [
+                            {
+                                "passage_ids": [pid],
+                                "relationship": EvidenceRelationship.SUPPORTS.value,
+                                "confidence": 0.9,
+                                "uncertainty": "",
+                            }
+                            for pid in agreeing_primary
+                            if pid not in existing_pids
+                        ]
+            if (
                 check_current
                 and evaluation["changes"]
                 and semantic_status in ANSWERING_STATUSES

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -156,3 +157,159 @@ def test_coverage_review_skips_llm_planner_when_only_source_requirement_open() -
     assert queries[0]["query"].startswith("site:redis.io ")
     # LLM planner must NOT have been invoked when deterministic official-domain queries suffice.
     stage.semantic_service.call.assert_not_called()
+
+
+def test_select_candidates_prioritizes_preferred_official_hosts() -> None:
+    from firecrawl_skill.research_store.candidate_selection_policy import (
+        select_candidates,
+        selection_fingerprint,
+    )
+    from firecrawl_skill.research_store.read_models import CandidateOccurrenceRecord
+
+    def _cand(url: str, rank: int) -> CandidateOccurrenceRecord:
+        cid = uuid4()
+        return CandidateOccurrenceRecord(
+            occurrence_id=uuid4(),
+            candidate_id=cid,
+            run_id=uuid4(),
+            search_response_id=uuid4(),
+            plan_id=None,
+            plan_query_id=None,
+            query_text="site:postgresql.org max_connections",
+            canonical_url=url,
+            original_url=url,
+            source_url=url,
+            final_url=url,
+            title=url,
+            snippet="docs",
+            rank=rank,
+            raw_item={},
+            branches=("b1",),
+        )
+
+    blog1 = _cand("https://blog1.example/pg", 1)
+    blog2 = _cand("https://blog2.example/pg", 2)
+    doc1 = _cand(
+        "https://www.postgresql.org/docs/current/runtime-config-connection.html", 5
+    )
+    doc2 = _cand("https://www.postgresql.org/docs/current/limits.html", 6)
+    candidates = [blog1, blog2, doc1, doc2]
+    labels = [
+        {
+            "candidate_id": str(c.candidate_id),
+            "relevance": "high",
+            "source_suitability": "independent_secondary",
+            "evidence_role": "direct",
+            "target_question_ids": [],
+        }
+        for c in candidates
+    ]
+
+    sel_default = select_candidates(candidates, labels, max_selected=2)
+    assert [c.canonical_url for c in sel_default.selected_candidates] == [
+        blog1.canonical_url,
+        blog2.canonical_url,
+    ]
+
+    sel_official = select_candidates(
+        candidates,
+        labels,
+        max_selected=2,
+        preferred_official_hosts=["postgresql.org"],
+    )
+    assert [c.canonical_url for c in sel_official.selected_candidates] == [
+        doc1.canonical_url,
+        doc2.canonical_url,
+    ]
+
+    # Fingerprint stays identical when preferred_official_hosts is omitted/empty.
+    fp1 = selection_fingerprint(candidates, labels, sel_default, max_selected=2)
+    fp2 = selection_fingerprint(
+        candidates,
+        labels,
+        sel_default,
+        max_selected=2,
+        preferred_official_hosts=(),
+    )
+    assert fp1 == fp2
+
+
+def test_store_evaluations_attaches_agreeing_uncited_primary_passage(
+    monkeypatch: Any,
+) -> None:
+    from firecrawl_skill.research_store.assessment import binding as binding_mod
+    from firecrawl_skill.research_store.assessment.binding import ClaimBindingService
+
+    claim_id = str(uuid4())
+    blog_pid = str(uuid4())
+    doc_pid = str(uuid4())
+    evidence = MagicMock()
+    evidence.persist_packet.return_value = 2
+    monkeypatch.setattr(binding_mod, "load_model", lambda payload: payload)
+    svc = ClaimBindingService(MagicMock(), evidence)
+
+    packet_dict = {
+        "run_id": str(uuid4()),
+        "packet_revision": 1,
+        "claims": [{"claim_id": claim_id, "statement": "Read Committed"}],
+        "passages": [
+            {"passage_id": blog_pid, "source_url": "https://blog.example/pg"},
+            {
+                "passage_id": doc_pid,
+                "source_url": "https://www.postgresql.org/docs/current/transaction-iso.html",
+            },
+        ],
+    }
+    evaluations = {
+        claim_id: {
+            "semantic_status": "supported",
+            "answers_question": True,
+            "outdated": False,
+            "all_stated": True,
+            "unstated": "",
+            "changes": False,
+            "owner": "PostgreSQL Global Development Group",
+            "publications": [
+                "https://www.postgresql.org/docs/current/transaction-iso.html"
+            ],
+            "statements": {
+                blog_pid: {
+                    "says": "Read Committed",
+                    "as_of": "",
+                    "compared": "same",
+                    "issued": False,
+                },
+                doc_pid: {
+                    "says": "Read Committed is the default",
+                    "as_of": "",
+                    "compared": "same",
+                    "issued": True,
+                },
+            },
+            "bindings": [
+                {
+                    "passage_ids": [blog_pid],
+                    "relationship": "supports",
+                    "confidence": 0.95,
+                    "uncertainty": "",
+                }
+            ],
+        }
+    }
+    svc._store_evaluations(
+        packet_dict=packet_dict,
+        evaluations=evaluations,
+        cited={claim_id: [blog_pid]},
+        today="2027-01-01",
+        notes={},
+        preferred={claim_id: {doc_pid}},
+        model_name="test-model",
+        prompt_version="claim-binding-v4",
+        packet_revision=1,
+    )
+    persisted = evidence.persist_packet.call_args.args[0]
+    bound_pids = [
+        pid for b in persisted["claim_evidence_bindings"] for pid in b["passage_ids"]
+    ]
+    assert blog_pid in bound_pids
+    assert doc_pid in bound_pids

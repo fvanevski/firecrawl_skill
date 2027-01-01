@@ -49,6 +49,20 @@ from .models import AcquisitionResult
 from .service import AcquisitionIdempotencyConflictError
 
 
+_SITE_HOST_RE = re.compile(r"(?:^|\s)site:([A-Za-z0-9.-]+)", re.IGNORECASE)
+
+
+def _site_hosts_from_query(query_text: str) -> tuple[str, ...]:
+    hosts: list[str] = []
+    seen: set[str] = set()
+    for match in _SITE_HOST_RE.findall(query_text or ""):
+        host = match.strip(".").lower().removeprefix("www.")
+        if host and "." in host and host not in seen:
+            seen.add(host)
+            hosts.append(host)
+    return tuple(hosts)
+
+
 class TemporalAcquisitionService:
     """Keep discovery recency and evidence temporal semantics distinct."""
 
@@ -447,12 +461,18 @@ class TemporalAcquisitionService:
             raise AcquisitionIdempotencyConflictError(
                 "persisted candidate selection fingerprint is malformed"
             )
+        preferred_hosts = [
+            str(value)
+            for value in (snapshot.get("preferred_official_hosts") or ())
+            if str(value).strip()
+        ]
         try:
             recomputed = select_candidates(
                 candidates,
                 [dict(item) for item in labels],
                 max_selected=stored_cap,
                 coverage_gap_question_ids=[str(value) for value in gaps],
+                preferred_official_hosts=preferred_hosts,
             )
             recomputed_fingerprint = selection_fingerprint(
                 candidates,
@@ -460,6 +480,7 @@ class TemporalAcquisitionService:
                 recomputed,
                 max_selected=stored_cap,
                 coverage_gap_question_ids=[str(value) for value in gaps],
+                preferred_official_hosts=preferred_hosts,
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise AcquisitionIdempotencyConflictError(
@@ -867,11 +888,15 @@ class TemporalAcquisitionService:
                 )[0]
                 for cid in resp_cids
             ]
+            preferred_hosts = _site_hosts_from_query(
+                str(result.search_response.get("query_text") or "")
+            )
             selection = select_candidates(
                 result.candidates,
                 resp_labels,
                 max_selected=max_selected,
                 coverage_gap_question_ids=coverage_gap_question_ids,
+                preferred_official_hosts=preferred_hosts,
             )
             fingerprint = selection_fingerprint(
                 result.candidates,
@@ -879,6 +904,7 @@ class TemporalAcquisitionService:
                 selection,
                 max_selected=max_selected,
                 coverage_gap_question_ids=coverage_gap_question_ids,
+                preferred_official_hosts=preferred_hosts,
             )
             payload = {
                 "schema_version": CANDIDATE_SELECTION_SCHEMA_VERSION,
@@ -890,6 +916,8 @@ class TemporalAcquisitionService:
                 "semantic_labels": resp_labels,
                 "decision": selection.to_dict(),
             }
+            if preferred_hosts:
+                payload["preferred_official_hosts"] = list(preferred_hosts)
             with self.uow_factory() as uow:
                 raced = self._persisted_selection_snapshot(
                     uow, run_uuid, result.search_response_id

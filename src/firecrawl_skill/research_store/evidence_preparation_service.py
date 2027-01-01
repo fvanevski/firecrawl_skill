@@ -140,7 +140,7 @@ def _evidence_candidate_row(
 class EvidencePreparationService:
     """Build claims, bindings, and a validated packet from exact run assets."""
 
-    PROMPT_VERSION = "claim-extraction-v4"
+    PROMPT_VERSION = "claim-extraction-v5"
 
     # Passages offered to the model for the whole run, and how many of those may be
     # kept from the round before. Bounded to keep claim_extraction and claim_binding
@@ -1018,7 +1018,11 @@ class EvidencePreparationService:
                 "comparison, reasons or trade-offs, use passages from different sources "
                 "where they agree, and leave out a point on which they contradict each "
                 "other. For a single fact, cite one passage, or two from different "
-                "sources. Prefer the owner's own publication when it states the answer directly. "
+                "sources. ALWAYS cite the official primary source (official "
+                "documentation, specification, or issuing organization's site) "
+                "when one of the supplied passages states the answer directly; "
+                "do not cite only third-party blogs or tutorials when an "
+                "official primary passage states the same fact. "
                 "Do not infer consequences or add anything the passages do not "
                 "state. If no supplied passage states an answer, set answered=false, "
                 "source_passage_ids=[] and an empty statement, and say in gap what "
