@@ -18,6 +18,7 @@ from .asset_promotion_models import (
 
 class _AssetPromotionStoreMixin:
     LOCK_STATE: str
+    uow_factory: Any
 
     def _assert_no_unknown_run_assets(self, run_id: UUID) -> None:
         with self.uow_factory() as uow, uow.connection.cursor() as cursor:

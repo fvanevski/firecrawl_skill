@@ -66,7 +66,7 @@ from the same place. If PostgreSQL was down before the run was created, `run_id`
   `blocked` with exit code 1, and `continue` asks again. After two such stops the run goes
   on without it: it searches the web if it was reading stored pages, and otherwise ends as
   `partial` and says why.
-- **Qdrant, the embedding service and Valkey** are not needed for an answer
+- **Qdrant and the embedding service** are not needed for an answer
   (`evidence-lock.md`).
 
 The limits of two are in `run_pauses.py`. A service that cannot be reached at all has no
@@ -170,12 +170,11 @@ scripts/research-db reconcile-qdrant
 scripts/research-db index-activate <index-id>
 ```
 
-Verify PostgreSQL job/manifest completion before activation. Valkey loss must not strand durable work.
+Verify PostgreSQL job/manifest completion before activation.
 
 ## Authority summary
 
 - PostgreSQL: workflow, provenance, specs/plans, decisions, evidence membership, claims/bindings, durable jobs.
 - `BLOB_ROOT`: immutable payload bytes.
 - Qdrant: rebuildable vector projection.
-- Valkey: transient coordination.
 - Currentness: ResearchSpec obligations plus canonical publication/update provenance, never retrieval time or agent judgment.

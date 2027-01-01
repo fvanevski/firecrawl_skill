@@ -7,7 +7,6 @@
 #
 #   - PostgreSQL authoritative state
 #   - Qdrant vector projection
-#   - Valkey transient state
 #   - content-addressed research blob corpus
 #
 # The script preserves Compose files, source secrets, repository files, and
@@ -72,7 +71,7 @@ Options:
   -h, --help             Show this help.
 
 Important:
-  This permanently removes all research PostgreSQL, Qdrant, Valkey, and
+  This permanently removes all research PostgreSQL, Qdrant, and
   blob-corpus data at the configured locations. Compose files and source
   secret files are preserved.
 EOF

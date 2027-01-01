@@ -89,7 +89,7 @@ def run(args, config, deps):
                 packet, max_passages=args.max_passages, max_claims=args.max_claims
             )
         else:
-            output_dict = packet_rec.to_dict()
+            output_dict = dict(packet_rec)
             output_dict["validation"] = validation.to_dict()
         if args.output == "-":
             print(json.dumps(output_dict, indent=2, default=str))
@@ -166,7 +166,7 @@ def run(args, config, deps):
                 max_claims=args.max_claims,
             )
         else:
-            output_dict = packet_rec.to_dict()
+            output_dict = dict(packet_rec)
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(dir=str(output_path.parent), suffix=".tmp")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 from ._catalog import CANONICAL_MODELS
 from .codec import (
@@ -21,7 +22,7 @@ MODEL_BY_VERSION = {model.SCHEMA_VERSION: model for model in CANONICAL_MODELS}
 CURRENT_VERSION_BY_MODEL = {
     model.__name__: model.SCHEMA_VERSION for model in CANONICAL_MODELS
 }
-COMPATIBILITY_POLICY = {
+COMPATIBILITY_POLICY: dict[str, dict[str, Any]] = {
     version: {
         "current": True,
         "readable_versions": (version,),
@@ -59,7 +60,7 @@ def load_model(payload: dict, context: ValidationContext | None = None):
     if not isinstance(payload, dict):
         raise DomainValidationError("domain payload must be an object")
     version = payload.get("schema_version")
-    model_type = MODEL_BY_VERSION.get(version)
+    model_type = MODEL_BY_VERSION.get(version) if isinstance(version, str) else None
     if model_type is None:
         raise DomainValidationError(f"unsupported schema_version: {version!r}")
     model = from_dict(model_type, payload)

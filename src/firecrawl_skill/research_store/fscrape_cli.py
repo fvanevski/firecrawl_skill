@@ -8,7 +8,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from firecrawl_skill.research_store.acquisition.authority import (
     AcquisitionPreflightError,
@@ -32,7 +32,7 @@ from .fscrape_service import FScrapeService
 
 
 class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         raise FScrapeArgumentError(message)
 
 

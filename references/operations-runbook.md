@@ -13,7 +13,7 @@ Operational procedures for the PostgreSQL-authoritative Firecrawl Research Skill
 5. [Configuration variables](#5-configuration-variables)
 6. [Backup and restore](#6-backup-and-restore)
 7. [Qdrant rebuild](#7-qdrant-rebuild)
-8. [Valkey loss handling](#8-valkey-loss-handling)
+8. [On-demand and compatibility tables](#8-on-demand-and-compatibility-tables)
 9. [Endpoint restart](#9-endpoint-restart)
 10. [Interrupted-run recovery](#10-interrupted-run-recovery)
 11. [PostgreSQL workflow recovery](#11-postgresql-workflow-recovery)
@@ -31,7 +31,6 @@ The deployed release implements Target A.
 | Authoritative metadata and workflow | PostgreSQL | Runs, invocations, transitions, provenance, corpus identities, evidence, audits, jobs | Restore first |
 | Immutable payload bytes | `BLOB_ROOT` | Content-addressed provider bytes referenced by PostgreSQL | Restore with the matching PostgreSQL boundary |
 | Dense retrieval | Qdrant | Fingerprinted rebuildable projection behind `research_chunks_active` | Rebuild from PostgreSQL chunks |
-| Coordination | Valkey | Optional wakeups and bounded transient state | Recreate; workers poll PostgreSQL |
 | Process-local storage | Secure ephemeral files | Bounded implementation details only | Delete; never use as authority |
 
 Target A deliberately does not store provider payload bytes in PostgreSQL. Acquisition installs payload bytes in `BLOB_ROOT` before PostgreSQL commits metadata that references their digest. A PostgreSQL rollback may leave an unreferenced orphan blob; committed metadata pointing to absent bytes is corruption.
@@ -59,10 +58,6 @@ Stores immutable payload bytes by digest. PostgreSQL snapshot rows carry the dig
 
 Contains only dense vectors and payload necessary for retrieval projection. The active alias must target the exact configured embedding fingerprint and compatible schema. Qdrant cannot recreate workflow, provenance, or provider bytes.
 
-### Valkey
-
-Provides wakeups and bounded transient coordination. Loss may increase latency but cannot lose durable work.
-
 ### Firecrawl and model endpoints
 
 A supported acquisition validates PostgreSQL, schema, privileges, blob durability, and run eligibility before constructing or invoking Firecrawl. Endpoint failures are explicit. No remote or non-persistent fallback is permitted.
@@ -82,7 +77,6 @@ All normal modes share the same authoritative persistence boundary. Normal resea
 - PostgreSQL 16 or compatible current server;
 - writable durable `BLOB_ROOT`;
 - Qdrant compatible with the pinned client;
-- optional Valkey;
 - Python dependencies from `requirements-research-store.txt`;
 - Firecrawl Node CLI on `PATH`;
 - configured embedding and reranking endpoints.
@@ -215,11 +209,10 @@ Firecrawl callers use the port `8004` compatibility proxy, not the direct TEI
 port. The API alias does not define the embedding space; fingerprint it with
 the immutable underlying model revision and the `1024`-dimension contract.
 
-### 5.3 Coordination and derivations
+### 5.3 Derivations
 
 | Variable | Purpose |
 |---|---|
-| `VALKEY_URL` | Optional Valkey endpoint |
 | `PARSER_VERSION` | Active parser identity |
 | `NORMALIZATION_VERSION` | Active normalizer identity |
 | `CHUNKER_VERSION` | Active chunker identity |
@@ -240,7 +233,7 @@ scripts/research-db index-list > indexes.json
 systemctl --user start firecrawl-research-indexer.service
 ```
 
-PostgreSQL and `BLOB_ROOT` must be restored from the same logical boundary. Qdrant snapshots are optional acceleration. Valkey does not require backup.
+PostgreSQL and `BLOB_ROOT` must be restored from the same logical boundary. Qdrant snapshots are optional acceleration.
 
 ### 6.2 Restore
 
@@ -293,16 +286,26 @@ scripts/research-db index-prune --dry-run
 
 Never prune the active or only verified rollback index.
 
-## 8. Valkey loss handling
+## 8. On-demand and compatibility tables
 
-Job truth remains in PostgreSQL. Recreate or restart Valkey, then restart the worker.
+Twelve PostgreSQL tables remain empty during ordinary autonomous `fresearch` runs because they back on-demand, governance, specialist-CLI, reconciliation, or historical-compatibility paths rather than the hot path:
 
-```bash
-scripts/research-db doctor
-systemctl --user restart firecrawl-research-indexer.service
-```
+| Table | Role |
+|---|---|
+| `operator_actions` | Durable `oa_...` approvals (used by `--curated` runs). |
+| `candidate_budgets` | Candidate budget state for `fsearch` / `candidate-budget` CLI. |
+| `candidate_rankings` | Policy-ranked candidate snapshots for `PolicyFSearchService`. |
+| `research_run_holds` | Cooperative per-run hold locks (`run_hold.py`). |
+| `audit_findings` | Persisted audit findings from `research-db audit`. |
+| `evidence_exports` | Recorded `research-db export` bundles. |
+| `qdrant_reconcile_runs` | `research-db reconcile-qdrant` history. |
+| `qdrant_reconcile_issues` | Per-issue rows from `research-db reconcile-qdrant`. |
+| `source_snapshots` | Explicit multi-snapshot provenance records. |
+| `snapshot_diff_records` | Snapshot diff history across rescrapes. |
+| `asset_promotions` | Explicit cross-run asset promotion records (`asset_promotion_store.py`). |
+| `synthesis_stages` | Retained for historical self-synthesized runs and `completion_provenance` trigger compatibility (`synthesis_stages_terminal_provenance_guard`). |
 
-No corpus, workflow, or job repair is required solely because Valkey was lost. A deterministic validation may stop Valkey and use `drain_index_jobs.py` to prove PostgreSQL polling remains sufficient.
+Do not drop these tables manually; schema changes happen only through Alembic migrations.
 
 ## 9. Endpoint restart
 
@@ -408,7 +411,7 @@ scripts/research-db export-run 'fr_<uuid>' --output run.json
 
 ### `reset-firecrawl-research`
 
-Destroys configured PostgreSQL, Qdrant, Valkey, and blob data. Use only after reviewing exact targets and backups. It expects a clean, current `main`;
+Destroys configured PostgreSQL, Qdrant, and blob data. Use only after reviewing exact targets and backups. It expects a clean, current `main`;
 `--any-branch` accepts another checkout and applies that checkout's migrations.
 
 ### `index-prune --force`
@@ -436,7 +439,6 @@ Review `--dry-run`, identify one exact inactive target, and preserve rollback co
 - Verify schema and hashes.
 - Build Qdrant and drain all durable jobs.
 - Reconcile and activate Qdrant.
-- Recreate Valkey.
 - Start the worker.
 - Retrieve a known bounded passage and resolve provenance.
 

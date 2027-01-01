@@ -622,10 +622,12 @@ class SemanticCallService:
             deterministic_fixture_supplied=deterministic_fixture is not None,
         )
         if authority == SemanticAuthority.HOST_AGENT:
+            assert host_artifact is not None
             return self.ingest_host_artifact(
                 context, host_artifact, schema, actor_identifier=actor_identifier
             )
         if authority == SemanticAuthority.DETERMINISTIC_FIXTURE:
+            assert deterministic_fixture is not None
             return self.ingest_deterministic_fixture(
                 context,
                 deterministic_fixture,

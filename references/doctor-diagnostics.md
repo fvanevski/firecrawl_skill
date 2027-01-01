@@ -8,7 +8,7 @@ This is a CLI/output compatibility change only. It does not change the PostgreSQ
 
 ## Authority boundary
 
-Doctor is observational. PostgreSQL remains authoritative for workflow, corpus identity, durable jobs, and exact membership. `BLOB_ROOT` remains the immutable content-addressed payload store referenced by PostgreSQL. Qdrant is only a rebuildable projection and may never establish lifecycle, provenance, or exact-membership truth. Valkey is transient coordination.
+Doctor is observational. PostgreSQL remains authoritative for workflow, corpus identity, durable jobs, and exact membership. `BLOB_ROOT` remains the immutable content-addressed payload store referenced by PostgreSQL. Qdrant is only a rebuildable projection and may never establish lifecycle, provenance, or exact-membership truth.
 
 Doctor never fabricates historical provenance, repairs lifecycle state, deletes orphan blobs, or treats a provisional/external synthesis result as authoritative completion evidence.
 
@@ -24,7 +24,7 @@ Every diagnostic report contains these seven top-level domains:
 | `index_job_health` | PostgreSQL manifest/job reconciliation health |
 | `qdrant_projection` | Compatibility and coverage of the rebuildable Qdrant projection |
 | `worker_health` | Durable worker heartbeat, lease, dead-job, and stale-lease health |
-| `environment_connectivity` | Valkey, embedding, and reranker endpoint connectivity |
+| `environment_connectivity` | Embedding and reranker endpoint connectivity |
 
 Each domain has one `status` from:
 

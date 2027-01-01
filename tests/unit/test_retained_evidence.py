@@ -386,6 +386,141 @@ def test_retained_pre_gate_skips_doomed_llm_rounds_and_respects_retained_only() 
     assert _retained_pre_gate_reason(sel_full, multi_spec) is None
 
 
+def test_retrieval_event_logging_and_document_block_preview_are_bounded() -> None:
+    from firecrawl_skill.research_store.derivation_admin import (
+        _reconstruct_block_text,
+    )
+    from firecrawl_skill.research_store.postgres_corpus import (
+        _DOCUMENT_BLOCK_PREVIEW_CHARS,
+        _document_block_stored_text,
+    )
+    from firecrawl_skill.research_store.retrieval.service import (
+        MAX_LOGGED_FINAL_STAGE_EVENTS,
+        MAX_LOGGED_STAGE_EVENTS,
+        RetrievalService,
+    )
+
+    long_block = "x" * 2000
+    doc_text = f"prefix\n\n{long_block}\n\nsuffix"
+    start = doc_text.index(long_block)
+    end = start + len(long_block)
+
+    # Lossless preview truncation when [char_start:char_end] matches normalized_text.
+    stored = _document_block_stored_text(
+        long_block,
+        normalized_text=doc_text,
+        char_start=start,
+        char_end=end,
+    )
+    assert len(stored) == _DOCUMENT_BLOCK_PREVIEW_CHARS
+    assert _reconstruct_block_text(stored, doc_text, start, end) == long_block
+
+    # Without matching offsets (e.g., HTML parser), full block text is preserved.
+    assert (
+        _document_block_stored_text(
+            long_block,
+            normalized_text=doc_text,
+            char_start=None,
+            char_end=None,
+        )
+        == long_block
+    )
+    assert (
+        _document_block_stored_text(
+            "short preview",
+            normalized_text="short preview",
+            char_start=0,
+            char_end=13,
+        )
+        == "short preview"
+    )
+
+    lex_rows = [
+        {
+            "candidate_id": str(uuid4()),
+            "snapshot_id": str(uuid4()),
+            "url": f"https://example.com/{i}",
+            "text": f"passage {i}",
+            "lexical_score": 1.0 / (i + 1),
+        }
+        for i in range(100)
+    ]
+    logged_batches: list[list[dict[str, Any]]] = []
+
+    class _Docs:
+        def search_lexical(self, *_args: Any) -> list[dict[str, Any]]:
+            return lex_rows
+
+        def fetch_passages(self, *_args: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "chunk_id": UUID(row["candidate_id"]),
+                    "snapshot_id": UUID(row["snapshot_id"]),
+                    "url": row["url"],
+                    "text": row["text"],
+                }
+                for row in lex_rows
+            ]
+
+        def existing_chunk_ids(self, ids: list[UUID]) -> set[UUID]:
+            return set(ids)
+
+    class _Events:
+        def record_retrieval_execution(self, *_args: Any) -> None:
+            return None
+
+        def log_retrieval_batch(
+            self, _exec_id: Any, _run_id: Any, events: list[dict[str, Any]]
+        ) -> None:
+            logged_batches.append(list(events))
+
+    class _Uow:
+        documents = _Docs()
+        retrieval_events = _Events()
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    cfg = SimpleNamespace(
+        qdrant_alias="active",
+        physical_collection="phys_col",
+        parser_version="canonical-v1",
+        normalization_version="normalization-v1",
+        chunker_version="hierarchical-v1",
+        reranker_candidate_limit=40,
+        embedding_fingerprint="a" * 64,
+    )
+    service = RetrievalService(cfg, lambda: _Uow())
+    execution, _results = service.search_assets(
+        "test query",
+        candidate_limit=12,
+        run_id=uuid4(),
+        requested_mode="lexical",
+    )
+    assert execution.stage_counts["lexical"] == 100
+    assert len(logged_batches) == 1
+    by_stage: dict[str, int] = {}
+    for ev in logged_batches[0]:
+        by_stage[ev["stage"]] = by_stage.get(ev["stage"], 0) + 1
+    assert by_stage["lexical"] == MAX_LOGGED_STAGE_EVENTS
+    assert by_stage["fused"] == MAX_LOGGED_FINAL_STAGE_EVENTS
+
+    # When candidate_limit > MAX_LOGGED_FINAL_STAGE_EVENTS, all selected rows are still logged.
+    logged_batches.clear()
+    service.search_assets(
+        "test query",
+        candidate_limit=60,
+        run_id=uuid4(),
+        requested_mode="lexical",
+    )
+    fused_events = [ev for ev in logged_batches[0] if ev["stage"] == "fused"]
+    assert len(fused_events) == 60
+    assert all(ev["selected"] for ev in fused_events)
+
+
 def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> None:
     from firecrawl_skill.research_store.research_controller_contract import (
         ControllerConfig,

@@ -205,7 +205,7 @@ class _MainContentCollector(HTMLParser):
         elif tag == "meta":
             self._extract_meta(attr_dict)
         elif tag == "link" and attr_dict.get("rel") == "canonical":
-            self._metadata["canonical"] = attr_dict.get("href", "")
+            self._metadata["canonical"] = attr_dict.get("href") or ""
         elif tag == "html":
             lang = attr_dict.get("lang")
             if lang:
@@ -301,7 +301,7 @@ class _MainContentCollector(HTMLParser):
             self._in_tr = True
             self._current_text.append("| ")
         elif tag == "a":
-            href = attr_dict.get("href", "")
+            href = attr_dict.get("href") or ""
             self._current_href = href
             self._current_text.append("[")
         elif tag == "img":
@@ -511,7 +511,7 @@ class _MainContentCollector(HTMLParser):
         """Extract metadata from <meta> tags."""
         name = (attrs.get("name") or "").lower()
         prop = (attrs.get("property") or "").lower()
-        content = attrs.get("content", "")
+        content = attrs.get("content") or ""
 
         if name == "description":
             self._metadata["description"] = content
