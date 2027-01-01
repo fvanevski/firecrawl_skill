@@ -506,6 +506,7 @@ def test_direct_exact_source_is_scheduled_before_any_web_search() -> None:
     restored = restore_selection(run.service, uuid4(), scope)
     assert len(restored.occurrences) == 1
     req = page_request(restored.occurrences[0], CandidatePreflightChecker())
+    assert req["exact_source"] is True
     assert req["requested_url"] == exact_url
     assert req["metadata"]["candidate_id"] == str(cand_id)
 

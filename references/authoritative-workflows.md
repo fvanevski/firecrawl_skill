@@ -61,6 +61,12 @@ from the same place. If PostgreSQL was down before the run was created, `run_id`
   also be the page's own fault. That stops the run, at most twice, only if it happens to
   every page of the round. After that the pages count as unreadable. If something is
   still missing at the end, the result names the pages that could not be read.
+  For discovered pages, one URL per domain probes Firecrawl and, when eligible,
+  PageFallback before the other URLs on that domain start. If the probe leaves a
+  page-level HTTP 403 or 429, subsequent discovered URLs on that domain are
+  recorded as `domain_scrape_blocked` without fetching them. A successful probe
+  lets sibling pages run in parallel. Explicitly required URLs get their own
+  attempt, and Firecrawl service outages still follow the rules above.
 - **The model.** No reply after three tries is an outage. A refused request (HTTP 400, 413
   or 422) or an unusable answer is not. An unusable answer about the evidence returns
   `blocked` with exit code 1, and `continue` asks again. After two such stops the run goes

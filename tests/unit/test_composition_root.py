@@ -126,6 +126,7 @@ class _RecordingCandidateScrapeAdapter:
     def __init__(self) -> None:
         self.urls: list[str] = []
         self.temporal_sidecar_requests: list[bool] = []
+        self.exact_source_requests: list[bool] = []
 
     def scrape_url(
         self,
@@ -133,9 +134,11 @@ class _RecordingCandidateScrapeAdapter:
         *,
         transient_retries: int | None = None,
         include_temporal_sidecar: bool = False,
+        exact_source: bool = False,
     ) -> SearchAdapterResult:
         self.urls.append(url)
         self.temporal_sidecar_requests.append(include_temporal_sidecar)
+        self.exact_source_requests.append(exact_source)
         return SearchAdapterResult(
             raw_payload=b"{}",
             http_status=404,
@@ -173,6 +176,7 @@ def test_runtime_execute_uses_production_candidate_scrape_port(
 
     run_id = uuid4()
     candidate_id = uuid4()
+    coverage_item_id = str(uuid4())
     attempt_id = uuid4()
     batch_id = uuid4()
     requested_url = "https://example.com/review-runtime-port"
@@ -232,12 +236,19 @@ def test_runtime_execute_uses_production_candidate_scrape_port(
                     },
                 }
             ],
-            "candidate_coverage_items": {},
+            "candidate_coverage_items": {str(candidate_id): [coverage_item_id]},
+            "coverage_items": [
+                {
+                    "coverage_item_id": coverage_item_id,
+                    "item_type": "exact_source_requirement",
+                }
+            ],
         },
     )
 
     assert adapter.urls == [requested_url]
     assert adapter.temporal_sidecar_requests == [True]
+    assert adapter.exact_source_requests == [True]
     extraction_service.create_attempt.assert_called_once()
     extraction_service.complete_attempt.assert_called_once()
     batch_call = corpus_service.bounded_ingest_batch.call_args

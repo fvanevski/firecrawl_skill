@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -381,6 +382,86 @@ def test_concurrent_fallback_probe_serializes_per_registrable_domain(
     assert len(service.asked) == 1
 
 
+@pytest.mark.parametrize("status", [403, 429])
+def test_concurrent_siblings_make_only_one_firecrawl_attempt_after_refusal(
+    service: Service, status: int
+) -> None:
+    service.reply = _solved("Forbidden", status=403)
+    urls = [f"https://{host}.blocked.example/page" for host in ("www", "kids", "docs")]
+    start = threading.Barrier(len(urls))
+    sibling_called = threading.Event()
+    calls: list[str] = []
+    reply = json.dumps({"markdown": "No", "metadata": {"statusCode": status}}).encode()
+
+    def run_command(cmd: list[str], *, timeout: float) -> tuple[int, bytes, str]:
+        calls.append(cmd[2])
+        if len(calls) > 1:
+            sibling_called.set()
+        sibling_called.wait(0.5)
+        return 0, reply, ""
+
+    adapter = BoundedFirecrawlSearchAdapter(runner=run_command)
+
+    def scrape(url: str) -> None:
+        start.wait(5)
+        adapter.scrape_url(url)
+
+    with ThreadPoolExecutor(max_workers=len(urls)) as pool:
+        list(pool.map(scrape, urls))
+
+    assert len(calls) == 1
+    assert len(service.asked) == (1 if status == 403 else 0)
+
+    skipped = adapter.scrape_url("https://www.blocked.example/later")
+    assert (
+        skipped.transport_metadata["preflight"]["reason_code"]
+        == "domain_scrape_blocked"
+    )
+    assert skipped.http_status is None
+    assert len(calls) == 1
+
+
+def test_required_exact_source_is_read_after_a_sibling_refusal(
+    service: Service, firecrawl: Any
+) -> None:
+    service.reply = _solved("Forbidden", status=403)
+    firecrawl(
+        "status = 200 if sys.argv[2].endswith('/exact') else 403\n"
+        "    print(json.dumps({'markdown': 'Evidence ' * 200, 'metadata': {'statusCode': status}}))"
+    )
+    adapter = BoundedFirecrawlSearchAdapter()
+    adapter.scrape_url("https://www.example.test/discovered")
+
+    result = adapter.scrape_url("https://docs.example.test/exact", exact_source=True)
+
+    assert result.http_status == 200
+    assert result.transport_metadata["preflight"]["classification"] == "suitable"
+
+
+def test_healthy_domain_runs_sibling_scrapes_in_parallel() -> None:
+    siblings = threading.Barrier(2)
+    reply = json.dumps(
+        {"markdown": "Evidence " * 200, "metadata": {"statusCode": 200}}
+    ).encode()
+
+    def run_command(cmd: list[str], *, timeout: float) -> tuple[int, bytes, str]:
+        if not cmd[2].endswith("/probe"):
+            siblings.wait(5)
+        return 0, reply, ""
+
+    adapter = BoundedFirecrawlSearchAdapter(runner=run_command)
+    assert adapter.scrape_url("https://www.example.test/probe").http_status == 200
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                adapter.scrape_url,
+                ["https://www.example.test/one", "https://docs.example.test/two"],
+            )
+        )
+
+    assert [result.http_status for result in results] == [200, 200]
+
+
 def test_fallback_skipped_when_firecrawl_already_burned_budget(
     service: Service, firecrawl: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -444,34 +525,38 @@ def test_fallback_timeout_is_clamped_by_remaining_combined_budget(
 def test_transport_breaker_excludes_outage_no_reply_and_refused_firecrawl(
     service: Service, firecrawl: Any
 ) -> None:
-    from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
-        _DomainScrapeBreaker,
-    )
-
-    # 1. Working domain probe stays "ok" even if a later parallel URL fails.
-    breaker = _DomainScrapeBreaker()
-    allowed, lock1 = breaker.acquire_fallback_probe("working.example")
-    assert allowed and lock1 is not None
-    breaker.finish_fallback_probe("working.example", lock1, succeeded=True)
-    allowed2, lock2 = breaker.acquire_fallback_probe("working.example")
-    assert allowed2 and lock2 is None
-    breaker.finish_fallback_probe("working.example", lock2, succeeded=False)
-    allowed3, _ = breaker.acquire_fallback_probe("working.example")
-    assert allowed3 is True
-
-    # 2. "scraping engines failed" (refused_firecrawl) does NOT trip transport breaker.
-    service.reply = _solved(f"<p>Recovered</p>{LONG}")
+    # A subsequent failure after a working fallback must not suppress the next page.
     firecrawl(
         "import sys; sys.stderr.write('All scraping engines failed'); sys.exit(1)"
     )
     adapter = BoundedFirecrawlSearchAdapter()
-    adapter.scrape_url("https://engines.example/p1")
-    assert not adapter._breaker.is_transport_broken("engines.example")
+    for index, status in enumerate([200, 403, 200]):
+        url = f"https://engines.example/p{index}"
+        service.reply = _solved(f"<p>Recovered</p>{LONG}", status=status, url=url)
+        result = adapter.scrape_url(url)
+        assert (result.transport_metadata.get("read_by") == "page_fallback") == (
+            status == 200
+        )
+    assert len(service.asked) == 3
 
-    # 3. 502/503/504 (firecrawl_gave_no_reply) does NOT trip transport breaker.
-    firecrawl(
-        "import sys; sys.stderr.write('Request failed with status code 503'); sys.exit(1)"
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_service_error_does_not_block_a_later_scrape(status: int) -> None:
+    from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
+        firecrawl_gave_no_reply,
+        firecrawl_is_unreachable,
     )
-    adapter2 = BoundedFirecrawlSearchAdapter()
-    adapter2.scrape_url("https://gateway.example/p1")
-    assert not adapter2._breaker.is_transport_broken("gateway.example")
+
+    def run_command(cmd: list[str], *, timeout: float) -> tuple[int, bytes, str]:
+        return 1, b"", f"Request failed with status code {status}"
+
+    adapter = BoundedFirecrawlSearchAdapter(runner=run_command)
+    detect_error = (
+        firecrawl_is_unreachable if status == 429 else firecrawl_gave_no_reply
+    )
+    assert detect_error(
+        adapter.scrape_url("https://gateway.example/p1").transport_error
+    )
+    assert detect_error(
+        adapter.scrape_url("https://gateway.example/p2").transport_error
+    )

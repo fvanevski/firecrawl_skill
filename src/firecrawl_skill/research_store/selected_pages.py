@@ -120,6 +120,7 @@ def page_request(
             "requested_url": str(url or "unknown:"),
             "title": page.title,
             "metadata": metadata,
+            "exact_source": True,
         }
         if preflight is not None and preflight.terminal:
             item["error"] = _audit_message(preflight)

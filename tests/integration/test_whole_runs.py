@@ -1862,7 +1862,11 @@ def test_a_page_that_refuses_firecrawl_is_read_another_way(lab: Any) -> None:
 
 @pytest.mark.parametrize("problem", ["off", "down", "challenge", "excluded"])
 def test_a_page_nobody_can_read_stays_unread(lab: Any, problem: str) -> None:
-    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    pages = {
+        "https://docs1.example.org/manual/settings": ANSWER,
+        "https://docs2.example.net/manual/settings": OTHER,
+    }
+    world = World({QUESTION: ANSWER}, [pages])
     url = _refused(world)
     run = lab(world)
     env = {} if problem == "off" else dict(run.other_browser)
@@ -1884,6 +1888,28 @@ def test_a_page_nobody_can_read_stays_unread(lab: Any, problem: str) -> None:
         "SELECT s.canonical_url FROM asset_snapshots a JOIN sources s "
         "ON s.id = a.source_id"
     )
+    assert world.events["scrape https://docs2.example.net/manual/settings"] == 1
+
+
+def test_hard_refusal_skips_siblings_without_recording_a_second_http_response(
+    lab: Any,
+) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.refusing = set(world.pages)
+    run = lab(world)
+
+    result = run.run("run", QUESTION)
+
+    assert result["lifecycle_state"] == "partial", result
+    assert _open_questions(result) == {QUESTION: "no page was checked for this"}
+    assert world.events["scrape"] == 1
+    assert run.sql(
+        "SELECT http_status, backend_status FROM extraction_attempts "
+        "ORDER BY http_status NULLS LAST"
+    ) == [
+        (403, "preflight:response_status:http_error"),
+        (None, "preflight:provider_operation:domain_scrape_blocked"),
+    ]
 
 
 @pytest.mark.parametrize(

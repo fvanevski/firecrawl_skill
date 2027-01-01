@@ -10,8 +10,10 @@ import json
 import re
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import replace
+from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -61,6 +63,10 @@ def _registrable_domain(url_or_host: str) -> str:
     host = (
         ((urlsplit(raw).hostname or "") if "://" in raw else raw).casefold().rstrip(".")
     )
+    try:
+        return ip_address(host).compressed
+    except ValueError:
+        pass
     parts = [p for p in host.split(".") if p]
     if len(parts) <= 2:
         return host
@@ -70,68 +76,73 @@ def _registrable_domain(url_or_host: str) -> str:
 
 
 class _DomainScrapeBreaker:
-    """Per-run registrable-domain fallback probe gate & transport-error breaker."""
+    """Coordinate both scrape routes within one domain for this run."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._fallback_state: dict[str, str] = {}
-        self._probe_locks: dict[str, threading.Lock] = {}
+        self._condition = threading.Condition()
+        self._scrape_probing = False
+        self._scrape_worked = False
+        self._blocked_status: int | None = None
+        self._fallback_probing = False
+        self._fallback_worked: bool | None = None
         self._transport_failed_hosts: set[str] = set()
 
-    def is_transport_broken(self, host: str) -> bool:
-        if not host:
-            return False
-        with self._lock:
-            return host in self._transport_failed_hosts
+    def acquire_scrape(self, host: str) -> tuple[bool, int | None, bool]:
+        """Return whether this caller probes, the block status, and host failure."""
+        with self._condition:
+            self._condition.wait_for(lambda: not self._scrape_probing)
+            host_failed = host in self._transport_failed_hosts
+            if self._blocked_status is not None or host_failed or self._scrape_worked:
+                return False, self._blocked_status, host_failed
+            self._scrape_probing = True
+            return True, None, False
 
-    def mark_transport_failed(self, host: str) -> None:
-        if not host:
-            return
-        with self._lock:
-            self._transport_failed_hosts.add(host)
-
-    def acquire_fallback_probe(self, domain: str) -> tuple[bool, threading.Lock | None]:
-        """Serialize only the first fallback probe per registrable domain.
-
-        Returns ``(allowed, held_probe_lock)``. If the first probe succeeds,
-        subsequent URLs on that domain run in parallel; if it fails, all waiting
-        and future URLs on that domain skip fallback immediately.
-        """
-        if not domain:
-            return True, None
-        with self._lock:
-            state = self._fallback_state.get(domain)
-            if state == "failed":
-                return False, None
-            if state == "ok":
-                return True, None
-            probe_lock = self._probe_locks.setdefault(domain, threading.Lock())
-        probe_lock.acquire()
-        with self._lock:
-            state = self._fallback_state.get(domain)
-            if state == "failed":
-                probe_lock.release()
-                return False, None
-            if state == "ok":
-                probe_lock.release()
-                return True, None
-        return True, probe_lock
-
-    def finish_fallback_probe(
+    def finish_scrape(
         self,
-        domain: str,
-        probe_lock: threading.Lock | None,
+        host: str,
         *,
-        succeeded: bool,
+        probing: bool,
+        result: SearchAdapterResult | None,
     ) -> None:
-        if probe_lock is None:
-            return
-        try:
-            if domain:
-                with self._lock:
-                    self._fallback_state[domain] = "ok" if succeeded else "failed"
-        finally:
-            probe_lock.release()
+        with self._condition:
+            try:
+                if result is None:
+                    return
+                outcome = CandidatePreflightResult.from_metadata(
+                    result.transport_metadata["preflight"]
+                )
+                if (
+                    outcome.reason_code == "provider_transport_error"
+                    and not refused_firecrawl(outcome)
+                    and not firecrawl_is_unreachable(result.transport_error)
+                    and not firecrawl_gave_no_reply(result.transport_error)
+                ):
+                    self._transport_failed_hosts.add(host)
+                if probing:
+                    self._scrape_worked = outcome.classification == "suitable"
+                    if result.http_status in (403, 429):
+                        self._blocked_status = result.http_status
+            finally:
+                if probing:
+                    self._scrape_probing = False
+                    self._condition.notify_all()
+
+    def acquire_fallback(self) -> tuple[bool, bool]:
+        """Return whether fallback is allowed and whether this caller probes it."""
+        with self._condition:
+            self._condition.wait_for(lambda: not self._fallback_probing)
+            if self._fallback_worked is False:
+                return False, False
+            if self._fallback_worked is True:
+                return True, False
+            self._fallback_probing = True
+            return True, True
+
+    def finish_fallback(self, *, succeeded: bool | None) -> None:
+        with self._condition:
+            self._fallback_worked = succeeded
+            self._fallback_probing = False
+            self._condition.notify_all()
 
 
 # What the Firecrawl command prints when it gets no usable reply from Firecrawl.
@@ -178,7 +189,8 @@ class BoundedFirecrawlSearchAdapter:
         self.deadline_policy = deadline_policy or ExtractionDeadlinePolicy.from_env()
         self.preflight_checker = preflight_checker or CandidatePreflightChecker()
         self.page_fallback = page_fallback or PageFallback.from_env()
-        self._breaker = _DomainScrapeBreaker()
+        self._breaker_lock = threading.Lock()
+        self._domain_breakers = defaultdict(_DomainScrapeBreaker)
 
     def search(
         self,
@@ -194,7 +206,9 @@ class BoundedFirecrawlSearchAdapter:
         if not query_text.strip():
             raise ValueError("query_text must be non-empty")
         if backend == "firecrawl_scrape":
-            return self.scrape_url(query_text, transient_retries=retries)
+            return self.scrape_url(
+                query_text, transient_retries=retries, exact_source=True
+            )
 
         cmd = [
             "firecrawl",
@@ -274,35 +288,84 @@ class BoundedFirecrawlSearchAdapter:
         *,
         transient_retries: int | None = None,
         include_temporal_sidecar: bool = False,
+        exact_source: bool = False,
     ) -> SearchAdapterResult:
-        """Read a page. If the site refuses Firecrawl, try the other service once."""
-        host = (urlsplit(url).hostname or "").casefold().rstrip(".")
-        if host and self._breaker.is_transport_broken(host):
-            now = utcnow()
-            outcome = CandidatePreflightResult(
-                classification="provider_error",
-                reason_code="provider_transport_error",
-                reason=f"skipped {host} after prior provider transport failure in this run",
-                failure_stage="provider_transport",
-                elapsed_seconds=0.0,
-                provider_operation_seconds=0.0,
-                cancelled=False,
-                terminal=True,
+        """Probe a discovered domain before scraping its siblings in parallel."""
+        try:
+            host = (urlsplit(url).hostname or "").casefold().rstrip(".")
+        except ValueError:
+            host = ""
+        domain = _registrable_domain(host)
+        if exact_source or not domain:
+            return self._scrape_with_fallback(
+                url,
+                transient_retries=transient_retries,
+                include_temporal_sidecar=include_temporal_sidecar,
             )
-            return SearchAdapterResult(
-                raw_payload=b"{}",
-                http_status=None,
-                provider_request_id=None,
-                transport_error=outcome.reason,
-                transport_metadata={
-                    "operation": "candidate_scrape",
-                    "elapsed_seconds": 0.0,
-                    "preflight": outcome.to_metadata(),
-                },
-                requested_at=now,
-                responded_at=now,
+        with self._breaker_lock:
+            breaker = self._domain_breakers[domain]
+        probing, blocked_status, host_failed = breaker.acquire_scrape(host)
+        if blocked_status is not None:
+            return self._skipped_scrape(
+                f"skipped {host} after {domain} refused the first scrape (HTTP {blocked_status})",
+                domain_blocked=True,
             )
+        if host_failed:
+            return self._skipped_scrape(
+                f"skipped {host} after prior provider transport failure in this run",
+                domain_blocked=False,
+            )
+        result = None
+        try:
+            result = self._scrape_with_fallback(
+                url,
+                transient_retries=transient_retries,
+                include_temporal_sidecar=include_temporal_sidecar,
+                breaker=breaker,
+            )
+            return result
+        finally:
+            breaker.finish_scrape(host, probing=probing, result=result)
 
+    @staticmethod
+    def _skipped_scrape(reason: str, *, domain_blocked: bool) -> SearchAdapterResult:
+        now = utcnow()
+        outcome = CandidatePreflightResult(
+            classification="provider_error",
+            reason_code="domain_scrape_blocked"
+            if domain_blocked
+            else "provider_transport_error",
+            reason=reason,
+            failure_stage="provider_operation"
+            if domain_blocked
+            else "provider_transport",
+            elapsed_seconds=0.0,
+            provider_operation_seconds=0.0,
+            cancelled=domain_blocked,
+            terminal=True,
+        )
+        return SearchAdapterResult(
+            raw_payload=b"{}",
+            http_status=None,
+            provider_request_id=None,
+            transport_error=None if domain_blocked else reason,
+            transport_metadata={
+                "operation": "candidate_scrape",
+                "elapsed_seconds": 0.0,
+                "preflight": outcome.to_metadata(),
+            },
+            requested_at=now,
+            responded_at=now,
+        )
+
+    def _scrape_with_fallback(
+        self,
+        url: str,
+        *,
+        transient_retries: int | None,
+        include_temporal_sidecar: bool,
+        breaker: _DomainScrapeBreaker | None = None,
+    ) -> SearchAdapterResult:
         result = self._firecrawl_page(
             url,
             transient_retries=transient_retries,
@@ -311,15 +374,6 @@ class BoundedFirecrawlSearchAdapter:
         outcome = CandidatePreflightResult.from_metadata(
             result.transport_metadata["preflight"]
         )
-        if (
-            host
-            and outcome.reason_code == "provider_transport_error"
-            and not refused_firecrawl(outcome)
-            and not firecrawl_is_unreachable(result.transport_error)
-            and not firecrawl_gave_no_reply(result.transport_error)
-        ):
-            self._breaker.mark_transport_failed(host)
-
         fallback = self.page_fallback
         if fallback is None or not refused_firecrawl(outcome):
             return result
@@ -332,11 +386,12 @@ class BoundedFirecrawlSearchAdapter:
         if firecrawl_elapsed >= MAX_FIRECRAWL_ELAPSED_FOR_FALLBACK_SECONDS:
             return result
 
-        domain = _registrable_domain(host)
-        allowed, probe_lock = self._breaker.acquire_fallback_probe(domain)
-        if not allowed:
-            return result
-        succeeded = False
+        probing_fallback = False
+        if breaker is not None:
+            allowed, probing_fallback = breaker.acquire_fallback()
+            if not allowed:
+                return result
+        succeeded = None
         try:
             remaining_budget = min(
                 fallback.timeout_seconds,
@@ -349,6 +404,7 @@ class BoundedFirecrawlSearchAdapter:
             return fallback_result
         except Exception as exc:  # noqa: BLE001
             # What a page or the service sends must never stop the run.
+            succeeded = False
             why = exc if isinstance(exc, NoPage) else type(exc).__name__
             noted = replace(
                 outcome, reason=f"{outcome.reason}; the other service failed too: {why}"
@@ -362,7 +418,8 @@ class BoundedFirecrawlSearchAdapter:
                 },
             )
         finally:
-            self._breaker.finish_fallback_probe(domain, probe_lock, succeeded=succeeded)
+            if breaker is not None and probing_fallback:
+                breaker.finish_fallback(succeeded=succeeded)
 
     def _other_page(
         self,
@@ -584,8 +641,10 @@ class BoundedFirecrawlSearchAdapter:
                 )
 
             if outcome.retryable:
-                if transient_failures < max_transient_retries and self._time_left(
-                    started
+                if (
+                    outcome.http_status != 429
+                    and transient_failures < max_transient_retries
+                    and self._time_left(started)
                 ):
                     transient_failures += 1
                     continue
