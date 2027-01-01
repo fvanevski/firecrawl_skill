@@ -444,12 +444,26 @@ def semantic_candidate_labels(
     }
 
 
+_MAX_PREFERRED_OFFICIAL_SLOTS = 3
+_PREFERRED_OFFICIAL_SCORE_BOOST = 25
+
+
+def _matches_preferred_host(url: str, preferred_hosts: frozenset[str]) -> bool:
+    if not preferred_hosts:
+        return False
+    host = _domain(url).removeprefix("www.")
+    if not host:
+        return False
+    return any(host == pref or host.endswith("." + pref) for pref in preferred_hosts)
+
+
 def _score(
     item: CandidateOccurrenceRecord,
     label: Mapping[str, Any],
     *,
     provider_rank: int,
     coverage_gap_question_ids: frozenset[str],
+    preferred_official_hosts: frozenset[str] = frozenset(),
 ) -> int:
     relevance = {
         "high": 40,
@@ -486,6 +500,11 @@ def _score(
         * 2
     )
     recurrence = min(len(set(item.branches)), 3) * 2
+    official_boost = (
+        _PREFERRED_OFFICIAL_SCORE_BOOST
+        if _matches_preferred_host(_candidate_url(item), preferred_official_hosts)
+        else 0
+    )
     return (
         relevance
         + suitability
@@ -494,6 +513,7 @@ def _score(
         + rank_component
         + target_component
         + recurrence
+        + official_boost
     )
 
 
@@ -556,6 +576,7 @@ def select_candidates(
     *,
     max_selected: int,
     coverage_gap_question_ids: Sequence[str] = (),
+    preferred_official_hosts: Sequence[str] = (),
 ) -> CandidateSelection:
     """Select and order candidates from persisted facts plus semantic labels.
 
@@ -578,6 +599,11 @@ def select_candidates(
             f"candidate labels reference unknown IDs: {sorted(unknown_labels)}"
         )
     gaps = frozenset(str(value) for value in coverage_gap_question_ids)
+    preferred_hosts = frozenset(
+        str(host).strip().lower().removeprefix("www.")
+        for host in preferred_official_hosts
+        if str(host).strip()
+    )
 
     scored: list[
         tuple[CandidateOccurrenceRecord, dict[str, Any], int, int, str, str | None]
@@ -595,6 +621,7 @@ def select_candidates(
             label,
             provider_rank=rank,
             coverage_gap_question_ids=gaps,
+            preferred_official_hosts=preferred_hosts,
         )
         scored.append((item, label, score, rank, url, reason))
 
@@ -633,6 +660,27 @@ def select_candidates(
     selected_ids: list[str] = []
     selected_rows: list[CandidateOccurrenceRecord] = []
     seen_domains: set[str] = set()
+
+    # Reserve up to _MAX_PREFERRED_OFFICIAL_SLOTS for top-ranked official-host
+    # candidates so multiple official docs are not blocked by per-domain diversity.
+    if preferred_hosts and max_selected > 0:
+        official_cap = min(_MAX_PREFERRED_OFFICIAL_SLOTS, max_selected)
+        for item, _label, _score_value, _rank, url, reason in scored:
+            if len(selected_rows) >= official_cap:
+                break
+            candidate_id = _candidate_id(item)
+            if (
+                candidate_id in selected_ids
+                or candidate_id in duplicate_of
+                or reason is not None
+                or not _matches_preferred_host(url, preferred_hosts)
+            ):
+                continue
+            selected_ids.append(candidate_id)
+            selected_rows.append(item)
+            domain = _domain(url)
+            if domain:
+                seen_domains.add(domain)
 
     # Diversity is deterministic and subordinate to hard exclusions/resource cap.
     for require_new_domain in (True, False):
@@ -700,6 +748,7 @@ def selection_fingerprint(
     *,
     max_selected: int,
     coverage_gap_question_ids: Sequence[str] = (),
+    preferred_official_hosts: Sequence[str] = (),
 ) -> str:
     canonical = _canonicalize_candidates(candidates)
     candidate_input = [
@@ -725,6 +774,15 @@ def selection_fingerprint(
         ),
         "decision": selection.to_dict(),
     }
+    preferred = sorted(
+        {
+            str(host).strip().lower().removeprefix("www.")
+            for host in preferred_official_hosts
+            if str(host).strip()
+        }
+    )
+    if preferred:
+        payload["preferred_official_hosts"] = preferred
     raw = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), default=str
     ).encode()
