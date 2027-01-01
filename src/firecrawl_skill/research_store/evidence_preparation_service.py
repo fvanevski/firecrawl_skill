@@ -1181,6 +1181,7 @@ class EvidencePreparationService:
         initial_revision = self.evidence.persist_packet(packet)
 
         primary_sources: dict[str, set[str]] = {}
+        unowned_claims: set[str] = set()
         bound_revision = initial_revision
         if claims:
             from .assessment.binding import ClaimBindingService
@@ -1193,6 +1194,7 @@ class EvidencePreparationService:
                 if check_sources
                 else "claim-binding-v3-content-date",
                 primary_sources=primary_sources if check_sources else None,
+                unowned_claims=unowned_claims if check_sources else None,
                 model_name=self.config.generative_model,
                 provider="local",
                 questions={
@@ -1318,6 +1320,7 @@ class EvidencePreparationService:
             claim_to_item=claim_to_item,
             output_claims=by_item,
             primary_sources=primary_sources,
+            unowned_claims=unowned_claims if check_sources else None,
             coverage_items=coverage_items,
             source_requirements=spec.get("required_source_classes", []),
             exact_source_requirements=exact_requirements,
@@ -1441,6 +1444,7 @@ class EvidencePreparationService:
         coverage_items: list[dict[str, Any]],
         source_requirements: list[dict[str, Any]],
         primary_sources: dict[str, set[str]] | None = None,
+        unowned_claims: set[str] | None = None,
         exact_source_requirements: list[dict[str, Any]],
         exact_candidate_groups: dict[str, frozenset[UUID]],
         spec: dict[str, Any],
@@ -1477,6 +1481,7 @@ class EvidencePreparationService:
         supported_passage_ids: set[UUID] = set()
         sources_by_class: dict[str, set[UUID]] = {}
         missing_primary_questions: set[UUID] = set()
+        unowned_questions: set[UUID] = set()
 
         disputed: set[UUID] = set()
         for claim in final_packet.claims:
@@ -1528,7 +1533,10 @@ class EvidencePreparationService:
                 classes.add(PRIMARY_SOURCE_CLASS)
                 sources_by_class.setdefault(PRIMARY_SOURCE_CLASS, set()).update(primary)
             elif primary_sources is not None:
-                missing_primary_questions.add(item_id)
+                if unowned_claims is not None and str(claim.claim_id) in unowned_claims:
+                    unowned_questions.add(item_id)
+                else:
+                    missing_primary_questions.add(item_id)
             self.coverage.apply_evidence_retrieved(
                 run_id,
                 item_id,
@@ -1588,6 +1596,16 @@ class EvidencePreparationService:
                     else f"not every answer cites a {required_class}",
                 )
                 continue
+            if source_count < minimum_count:
+                if (
+                    required_class == PRIMARY_SOURCE_CLASS
+                    and unowned_questions
+                    and not missing_primary_questions
+                ):
+                    supported = [passages[pid] for pid in sorted(supported_passage_ids)]
+                    if len({p.source_url for p in supported}) >= minimum_count:
+                        matching = supported
+                        source_count = len({p.source_url for p in matching})
             if source_count < minimum_count:
                 unmet(
                     item_id,

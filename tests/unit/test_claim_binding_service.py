@@ -475,6 +475,64 @@ def test_undated_secondary_page_does_not_dispute_dated_changing_primary_answer(
     assert primary[claim] == {nasa}
 
 
+@pytest.mark.parametrize(
+    ("owner", "publications", "expected_unowned"),
+    [
+        ("", [], True),
+        ("No single owner; general algorithmic trade-off", [], True),
+        ("Zeddb", ["https://zeddb.example"], False),
+        ("Zeddb", [], False),
+    ],
+)
+def test_unowned_claims_tracks_claims_with_no_single_owner(
+    service,
+    mock_packet,
+    ids,
+    monkeypatch,
+    owner: str,
+    publications: list[str],
+    expected_unowned: bool,
+):
+    claim, one, two = ids
+
+    def answer(*_args, **_kwargs):
+        evaluation = _evaluation(
+            {one: _judged()},
+            statements={
+                one: _says("same") | {"issued": False},
+                two: _says("nothing") | {"issued": False},
+            },
+        ) | {
+            "owner": owner,
+            "publications": publications,
+        }
+        return HostArtifactResult(
+            value={"evaluations": {claim: evaluation}},
+            provenance={},
+            attempts=(),
+            error="",
+        )
+
+    monkeypatch.setattr(
+        "firecrawl_skill.research_store.assessment.binding.call_structured", answer
+    )
+    primary: dict[str, set[str]] = {}
+    unowned: set[str] = set()
+    service.evaluate_claims(
+        UUID(mock_packet["run_id"]),
+        1,
+        "claim-binding-v4",
+        "test",
+        questions={claim: "What are the trade-offs between HNSW and IVF?"},
+        today="2026-12-31",
+        primary_sources=primary,
+        unowned_claims=unowned,
+        required_passage_ids_by_claim={claim: [one]},
+    )
+    assert (claim in unowned) is expected_unowned
+    assert primary[claim] == set()
+
+
 def test_two_cited_passages_that_disagree_dispute_the_answer(service, check, ids):
     claim, one, two = ids
     statements = {one: _says("same"), two: _says("different", says="the opposite")}

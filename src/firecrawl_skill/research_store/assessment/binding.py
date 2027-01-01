@@ -96,6 +96,18 @@ _NON_OWNER_DOMAINS = (
     "britannica.com",
     "worldhistory.org",
 )
+_NO_OWNER_RE = re.compile(
+    r"^(?:none|n/?a|no\s+(?:single\s+)?owner|unowned|not\s+applicable)\b",
+    re.IGNORECASE,
+)
+
+
+def _claim_has_no_owner(evaluation: Mapping[str, Any]) -> bool:
+    """Return whether claim_binding judged this fact to have no single owner."""
+    owner = str(evaluation.get("owner") or "").strip()
+    if not owner:
+        return True
+    return not evaluation.get("publications") and bool(_NO_OWNER_RE.match(owner))
 
 
 def _is_non_owner_host(address: str) -> bool:
@@ -270,6 +282,7 @@ class ClaimBindingService:
         page_dates: Mapping[str, str | None] | None = None,
         compare_with_others: bool = True,
         primary_sources: dict[str, set[str]] | None = None,
+        unowned_claims: set[str] | None = None,
         idempotency_key: str | None = None,
     ) -> int:
         """Check each claim against its passages, and take out what they lack.
@@ -357,6 +370,12 @@ class ClaimBindingService:
                     for cid, evaluation in evaluations.items()
                 }
             )
+            if unowned_claims is not None:
+                unowned_claims.update(
+                    cid
+                    for cid, evaluation in evaluations.items()
+                    if _claim_has_no_owner(evaluation)
+                )
         return self._store_evaluations(
             packet_dict=packet_dict,
             evaluations=evaluations,
