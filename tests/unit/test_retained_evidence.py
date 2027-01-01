@@ -196,3 +196,151 @@ def test_hybrid_search_recalls_semantic_hit_drops_ghosts_and_degrades_cleanly() 
     assert degraded_exec.executed_mode == "lexical"
     assert degraded_exec.mechanical_status is MechanicalStatus.DEGRADED
     assert degraded_results == []
+
+
+def test_retained_filter_drops_low_reranker_scores_and_unreranked_tail() -> None:
+    from firecrawl_skill.research_store.retained_review_service import (
+        MIN_RETAINED_RERANKER_SCORE,
+        _filter_retained_candidates,
+    )
+
+    good = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://redis.io/docs/latest/develop/reference/eviction",
+        "reranker_score": MIN_RETAINED_RERANKER_SCORE + 0.15,
+    }
+    weak = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://blog.example/unrelated",
+        "reranker_score": MIN_RETAINED_RERANKER_SCORE - 0.10,
+    }
+    tail = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://planet.postgresql.org/",
+        "reranker_score": None,
+    }
+
+    assert _filter_retained_candidates([good, weak, tail]) == [good]
+    # When reranking did not run (e.g. lexical fallback), keep non-mirror items.
+    lex = {
+        "candidate_id": str(uuid4()),
+        "snapshot_id": str(uuid4()),
+        "url": "https://redis.io/docs/latest/develop/reference/eviction",
+    }
+    assert _filter_retained_candidates([lex]) == [lex]
+
+
+def test_retained_filter_drops_low_authority_mirrors_and_archives_but_keeps_official() -> (
+    None
+):
+    from firecrawl_skill.research_store.retained_review_service import (
+        _is_low_authority_retained_url,
+    )
+
+    assert _is_low_authority_retained_url(
+        "https://github.com/nexcess/whitepaper-v1-configs/blob/master/redis/redis.conf"
+    )
+    assert _is_low_authority_retained_url(
+        "https://github.com/lijuqiang/redis-for-windows-64/blob/2.4/redis.conf"
+    )
+    assert _is_low_authority_retained_url(
+        "https://master--redis-doc.netlify.app/docs/reference/eviction"
+    )
+    assert _is_low_authority_retained_url(
+        "https://www.postgresql.org/message-id/20040101.abc@example.org"
+    )
+    assert _is_low_authority_retained_url(
+        "https://lists.postgresql.org/pgsql-general/2004-01/msg00001.html"
+    )
+
+    assert not _is_low_authority_retained_url(
+        "https://redis.io/docs/latest/develop/reference/eviction"
+    )
+    assert not _is_low_authority_retained_url(
+        "https://github.com/redis/redis/blob/unstable/redis.conf"
+    )
+    assert not _is_low_authority_retained_url(
+        "https://github.com/redis/redis-doc/blob/master/docs/reference/eviction/index.md"
+    )
+    assert not _is_low_authority_retained_url("https://github.com/BurntSushi/ripgrep")
+    assert not _is_low_authority_retained_url(
+        "https://redis.io/docs/latest/develop/data-types/lists/"
+    )
+    assert not _is_low_authority_retained_url("https://valkey.io/topics/lists/")
+    assert not _is_low_authority_retained_url(
+        "https://github.com/python/cpython/blob/main/pyproject.toml"
+    )
+    assert not _is_low_authority_retained_url(
+        "https://github.com/BurntSushi/ripgrep/blob/master/Cargo.toml"
+    )
+
+
+def test_superseded_doc_url_respects_date_paths_and_repo_prefixes() -> None:
+    from firecrawl_skill.research_store.exact_source_authority import (
+        is_superseded_doc_url,
+    )
+
+    # Date paths must not be misread as doc versions.
+    assert not is_superseded_doc_url(
+        "https://example.com/blog/2024/03/post",
+        ["https://example.com/blog/2023/11/post"],
+    )
+    # Unrelated repos on the same code host must not supersede each other.
+    assert not is_superseded_doc_url(
+        "https://github.com/orgB/repoB/blob/1.0/doc.md",
+        ["https://github.com/orgA/repoA/blob/main/doc.md"],
+    )
+    # Same repo older version IS superseded by main.
+    assert is_superseded_doc_url(
+        "https://github.com/orgA/repoA/blob/1.0/doc.md",
+        ["https://github.com/orgA/repoA/blob/main/doc.md"],
+    )
+    # Official Redis /lists/ doc must not be silenced by a blog.
+    assert not is_superseded_doc_url(
+        "https://redis.io/docs/latest/develop/data-types/lists/",
+        ["https://random-blog.example/redis"],
+    )
+
+
+def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> None:
+    from firecrawl_skill.research_store.research_controller_contract import (
+        ControllerConfig,
+    )
+    from firecrawl_skill.research_store.retained_review_service import (
+        MAX_CARRIED_RETAINED_ASSETS,
+    )
+
+    assert ControllerConfig().max_retained_candidates == 12
+
+    fetched = _acquired("https://redis.io/docs/latest/develop/reference/eviction")
+    mirror = _retained(
+        "https://github.com/nexcess/whitepaper-v1-configs/blob/master/redis/redis.conf"
+    )
+    q0 = [
+        {
+            **_retained(f"https://q0-{i}.example/page"),
+            "query_index": "0",
+            "rank": str(i),
+        }
+        for i in range(1, 7)
+    ]
+    q1 = [
+        {
+            **_retained(f"https://q1-{i}.example/page"),
+            "query_index": "1",
+            "rank": str(i),
+        }
+        for i in range(1, 7)
+    ]
+
+    assets = with_retained_assets(_Store([mirror, *q0, *q1], set()), uuid4(), [fetched])
+
+    urls = [asset.requested_url for asset in assets]
+    assert mirror["url"] not in urls
+    assert len(assets) == 1 + MAX_CARRIED_RETAINED_ASSETS
+    # Both queries share the carried-over cap fairly via (rank, query_index) order.
+    assert "https://q0-1.example/page" in urls
+    assert "https://q1-1.example/page" in urls

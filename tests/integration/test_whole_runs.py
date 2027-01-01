@@ -2389,7 +2389,9 @@ def test_many_saved_pages_that_do_not_answer_leave_room_for_new_ones(lab: Any) -
         "SELECT max(candidate_count) FROM corpus_budget_checks "
         "WHERE phase='completion_admission'"
     )
-    assert kept > 40
+    # Retained selection is bounded to 12 candidates and carries at most 8
+    # alongside freshly acquired pages, leaving full room for new pages.
+    assert 12 < kept <= 25
 
 
 def test_a_page_read_too_long_ago_does_not_answer_without_a_search(lab: Any) -> None:

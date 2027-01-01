@@ -18,7 +18,7 @@ from firecrawl_skill.research_domain.registry import load_model
 from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
 from ..authorized_semantic import call_authorized_structured as call_structured
-from ..exact_source_authority import ANSWERING_STATUSES
+from ..exact_source_authority import ANSWERING_STATUSES, is_superseded_doc_url
 from ..semantic_service import (
     SemanticCallService,
     UnusableModelAnswer,
@@ -64,7 +64,9 @@ _COMPARE = (
     "other_thing: it is about something else than the question: another version, "
     "product, service, place or stage, such as a preview, a successor who has not "
     "started yet, or a hosted service built on the product; or a past state while the "
-    "question is about another time. "
+    "question is about another time. An enterprise or cluster edition (such as Redis "
+    "Enterprise vs Redis OSS) or a deprecated older release is other_thing when the "
+    "question asks about the standard current product. "
     "nothing: it does not answer the question. "
 )
 
@@ -200,6 +202,7 @@ def _disagreement(
     evaluation: Mapping[str, Any],
     cited: Collection[str],
     today: str,
+    addresses: Mapping[str, str] | None = None,
 ) -> tuple[bool, list[str]]:
     """Return the passages that give another answer, and whether they are newer.
 
@@ -207,6 +210,11 @@ def _disagreement(
     itself, it often described a disagreement and then denied it.
     """
     statements = evaluation["statements"]
+    cited_urls = [
+        addresses[passage_id]
+        for passage_id in cited
+        if addresses and passage_id in addresses
+    ]
     dates = [
         days
         for passage_id in cited
@@ -226,6 +234,12 @@ def _disagreement(
             # The claim passed the check against its only passage.
             if len(cited) > 1:
                 disputing.append(passage_id)
+            continue
+        if (
+            addresses
+            and passage_id in addresses
+            and is_superseded_doc_url(addresses[passage_id], cited_urls)
+        ):
             continue
         days = answer_date_range(statement["as_of"])
         if not evaluation["changes"]:
@@ -749,7 +763,9 @@ class ClaimBindingService:
                 said = said or ["the passages do not state the answer"]
             primary = (preferred or {}).get(claim_id_value, set())
             sources = cited[claim_id_value]
-            newer, others = _disagreement(evaluation, sources, today)
+            newer, others = _disagreement(
+                evaluation, sources, today, addresses=addresses
+            )
             if answers and others:
                 semantic_status = (
                     SemanticStatus.UNSUPPORTED if newer else SemanticStatus.CONTRADICTED

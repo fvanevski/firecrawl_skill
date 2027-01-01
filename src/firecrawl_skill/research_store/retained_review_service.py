@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,7 +21,10 @@ from .evidence_preparation_service import (
     EvidencePreparationError,
     EvidencePreparationService,
 )
-from .exact_source_authority import ExactSourceCoverageUnsatisfied
+from .exact_source_authority import (
+    ExactSourceCoverageUnsatisfied,
+    is_low_authority_mirror_or_archive,
+)
 from .read_models import ExtractedAssetRecord
 from .research_controller_contract import (
     ControllerBlockedError,
@@ -39,6 +43,37 @@ _RETAINED_EVALUATION_EVENT = "controller.retained_evaluation_recorded"
 _MAX_EVENT_READ = 2
 # A saved page read longer ago may be out of date, so the run reads it again.
 SAVED_PAGE_MAX_AGE = timedelta(days=7)
+# Minimum cross-encoder reranker score for a hybrid retained candidate to enter
+# retained review; drops off-topic dense neighbors and un-reranked tail items.
+MIN_RETAINED_RERANKER_SCORE = 0.25
+# Maximum retained passages carried alongside freshly acquired pages when
+# retained review was insufficient and the run proceeded to web acquisition.
+MAX_CARRIED_RETAINED_ASSETS = 8
+
+_is_low_authority_retained_url = is_low_authority_mirror_or_archive
+
+
+def _filter_retained_candidates(
+    candidates: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Drop low-authority mirrors/archives and low-scoring hybrid/un-reranked tail items."""
+    has_reranker = any(item.get("reranker_score") is not None for item in candidates)
+    kept: list[Mapping[str, Any]] = []
+    for item in candidates:
+        if _is_low_authority_retained_url(str(item.get("url") or "")):
+            continue
+        if has_reranker:
+            raw_score = item.get("reranker_score")
+            if raw_score is None:
+                continue
+            try:
+                score = float(raw_score)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(score) or score < MIN_RETAINED_RERANKER_SCORE:
+                continue
+        kept.append(item)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -278,7 +313,8 @@ class RetainedReviewService:
             executed_modes.append(
                 str(getattr(execution, "executed_mode", "postgres_fts"))
             )
-            found = {str(item["candidate_id"]): item for item in candidates}
+            filtered = _filter_retained_candidates(candidates)
+            found = {str(item["candidate_id"]): item for item in filtered}
             shared = share_between_pages(
                 [(key, str(item["snapshot_id"])) for key, item in found.items()]
             )
@@ -482,7 +518,16 @@ def with_retained_assets(
         for item in selection
         if item["snapshot_id"] not in fetched_snapshots | rejected
         and canonicalize_url(item["url"]) not in fetched_pages
+        and not _is_low_authority_retained_url(item["url"])
     ]
+    if acquired:
+        kept.sort(
+            key=lambda item: (
+                int(item.get("rank") or 0),
+                int(item.get("query_index") or 0),
+            )
+        )
+        kept = kept[:MAX_CARRIED_RETAINED_ASSETS]
     first = max((asset.ordinal for asset in acquired), default=-1) + 1
     return [*acquired, *_retained_assets(kept, first_ordinal=first)]
 

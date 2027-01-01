@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from .read_models import (
@@ -37,6 +38,125 @@ _NEGATED_URL_RE = re.compile(
     r"skip|skipping|exclude|excluding|except|instead\s+of|rather\s+than)\b",
     re.IGNORECASE,
 )
+_MAILING_LIST_HOSTS = frozenset({"mail-archive.com", "marc.info", "groups.google.com"})
+_PREVIEW_HOST_SUFFIXES = (".netlify.app", ".vercel.app", ".pages.dev")
+_CODE_HOSTS = frozenset({"github.com", "raw.githubusercontent.com", "gitlab.com"})
+_CONFIG_FILE_SUFFIXES = (".conf", ".ini", ".cfg")
+_DOC_VERSION_RE = re.compile(
+    r"^(?P<prefix>.*?/(?:docs|doc|refman|manual|en)/)(?P<ver>\d+(?:\.\d+)+|\d{1,2})/",
+    re.IGNORECASE,
+)
+_DOC_CURRENT_RE = re.compile(
+    r"^(?P<prefix>.*?/(?:docs|doc|refman|manual|en)/)(?:current|latest|stable)/",
+    re.IGNORECASE,
+)
+_REPO_VERSION_RE = re.compile(
+    r"^(?P<prefix>/[^/]+/[^/]+/(?:(?:blob|raw)/)?)(?P<ver>v?\d+(?:\.\d+)+)/",
+    re.IGNORECASE,
+)
+_REPO_CURRENT_RE = re.compile(
+    r"^(?P<prefix>/[^/]+/[^/]+/(?:(?:blob|raw)/)?)(?:main|master|unstable)/",
+    re.IGNORECASE,
+)
+
+
+def is_low_authority_mirror_or_archive(url: str) -> bool:
+    """Return whether a URL is a mailing-list archive, deploy preview, or 3rd-party config mirror."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").casefold().removeprefix("www.")
+    path = (parsed.path or "").casefold()
+    if not host:
+        return False
+    if (
+        host.startswith("lists.")
+        or host in _MAILING_LIST_HOSTS
+        or "/message-id/" in path
+        or "/pipermail/" in path
+        or "/archives/list/" in path
+        or "/mailing-lists/" in path
+    ):
+        return True
+    if any(host.endswith(suffix) for suffix in _PREVIEW_HOST_SUFFIXES):
+        subdomain = host.split(".", 1)[0]
+        if "--" in subdomain:
+            return True
+    if host in _CODE_HOSTS and path.endswith(_CONFIG_FILE_SUFFIXES):
+        parts = [part for part in path.split("/") if part]
+        if len(parts) >= 2:
+            owner, repo = parts[0], parts[1]
+            if (
+                owner != repo
+                and not repo.startswith(f"{owner}-")
+                and not owner.startswith(f"{repo}-")
+            ):
+                return True
+    return False
+
+
+def _doc_version_scope(
+    host: str, path: str
+) -> tuple[str, tuple[int, ...] | str] | None:
+    """Return ``(prefix, version_tuple | 'current')`` for an explicit versioned doc or repo path."""
+    if host in _CODE_HOSTS:
+        if match := _REPO_CURRENT_RE.match(path):
+            return match.group("prefix").casefold(), "current"
+        if match := _REPO_VERSION_RE.match(path):
+            raw = match.group("ver").lstrip("vV")
+            return match.group("prefix").casefold(), tuple(
+                int(p) for p in raw.split(".")
+            )
+        return None
+    if match := _DOC_CURRENT_RE.match(path):
+        return match.group("prefix").casefold(), "current"
+    if match := _DOC_VERSION_RE.match(path):
+        return match.group("prefix").casefold(), tuple(
+            int(p) for p in match.group("ver").split(".")
+        )
+    return None
+
+
+def is_superseded_doc_url(other_url: str, cited_urls: Collection[str]) -> bool:
+    """Return whether ``other_url`` is deterministically superseded by ``cited_urls``.
+
+    True when ``other_url`` is a low-authority archive/mirror and at least one
+    cited URL is not, or when ``other_url`` is an older versioned doc under the
+    same host and path prefix as a cited ``current``/``latest`` or newer-versioned doc.
+    """
+    if not cited_urls:
+        return False
+    if is_low_authority_mirror_or_archive(other_url):
+        return any(not is_low_authority_mirror_or_archive(u) for u in cited_urls)
+    try:
+        other_parsed = urlsplit(other_url)
+    except ValueError:
+        return False
+    other_host = (other_parsed.hostname or "").casefold().removeprefix("www.")
+    other_scope = _doc_version_scope(other_host, other_parsed.path or "")
+    if not other_host or other_scope is None:
+        return False
+    other_prefix, other_ver = other_scope
+    if not isinstance(other_ver, tuple):
+        return False
+    for cited_url in cited_urls:
+        try:
+            cited_parsed = urlsplit(cited_url)
+        except ValueError:
+            continue
+        cited_host = (cited_parsed.hostname or "").casefold().removeprefix("www.")
+        if cited_host != other_host:
+            continue
+        cited_scope = _doc_version_scope(cited_host, cited_parsed.path or "")
+        if cited_scope is None or cited_scope[0] != other_prefix:
+            continue
+        cited_ver = cited_scope[1]
+        if cited_ver == "current" or (
+            isinstance(cited_ver, tuple) and cited_ver > other_ver
+        ):
+            return True
+    return False
 
 
 def _strip_url_delimiters(raw: str) -> str:
@@ -256,6 +376,8 @@ __all__ = [
     "canonical_source_identity",
     "exact_source_binding_is_authoritative",
     "extract_directive_urls",
+    "is_low_authority_mirror_or_archive",
+    "is_superseded_doc_url",
     "requirement_candidate_groups",
     "source_identity_aliases",
 ]
