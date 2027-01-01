@@ -38,9 +38,7 @@ _NEGATED_URL_RE = re.compile(
     r"skip|skipping|exclude|excluding|except|instead\s+of|rather\s+than)\b",
     re.IGNORECASE,
 )
-_MAILING_LIST_HOSTS = frozenset(
-    {"mail-archive.com", "www.mail-archive.com", "marc.info", "groups.google.com"}
-)
+_MAILING_LIST_HOSTS = frozenset({"mail-archive.com", "marc.info", "groups.google.com"})
 _PREVIEW_HOST_SUFFIXES = (".netlify.app", ".vercel.app", ".pages.dev")
 _CODE_HOSTS = frozenset({"github.com", "raw.githubusercontent.com", "gitlab.com"})
 _CONFIG_FILE_SUFFIXES = (".conf", ".ini", ".cfg")

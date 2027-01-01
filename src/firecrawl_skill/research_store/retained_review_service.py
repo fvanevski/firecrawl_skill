@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -66,9 +67,10 @@ def _filter_retained_candidates(
             if raw_score is None:
                 continue
             try:
-                if float(raw_score) < MIN_RETAINED_RERANKER_SCORE:
-                    continue
+                score = float(raw_score)
             except (TypeError, ValueError):
+                continue
+            if not math.isfinite(score) or score < MIN_RETAINED_RERANKER_SCORE:
                 continue
         kept.append(item)
     return kept

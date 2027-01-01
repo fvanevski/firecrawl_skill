@@ -319,10 +319,28 @@ def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> 
     mirror = _retained(
         "https://github.com/nexcess/whitepaper-v1-configs/blob/master/redis/redis.conf"
     )
-    extras = [_retained(f"https://docs{i}.example/page") for i in range(15)]
+    q0 = [
+        {
+            **_retained(f"https://q0-{i}.example/page"),
+            "query_index": "0",
+            "rank": str(i),
+        }
+        for i in range(1, 7)
+    ]
+    q1 = [
+        {
+            **_retained(f"https://q1-{i}.example/page"),
+            "query_index": "1",
+            "rank": str(i),
+        }
+        for i in range(1, 7)
+    ]
 
-    assets = with_retained_assets(_Store([mirror, *extras], set()), uuid4(), [fetched])
+    assets = with_retained_assets(_Store([mirror, *q0, *q1], set()), uuid4(), [fetched])
 
     urls = [asset.requested_url for asset in assets]
     assert mirror["url"] not in urls
     assert len(assets) == 1 + MAX_CARRIED_RETAINED_ASSETS
+    # Both queries share the carried-over cap fairly via (rank, query_index) order.
+    assert "https://q0-1.example/page" in urls
+    assert "https://q1-1.example/page" in urls
