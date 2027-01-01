@@ -139,7 +139,7 @@ def _evidence_candidate_row(
 class EvidencePreparationService:
     """Build claims, bindings, and a validated packet from exact run assets."""
 
-    PROMPT_VERSION = "claim-extraction-v3"
+    PROMPT_VERSION = "claim-extraction-v4"
 
     # Passages offered to the model for the whole run, and how many of those may be
     # kept from the round before. About 16 fit the token limit.
@@ -1022,7 +1022,11 @@ class EvidencePreparationService:
                 "source_passage_ids=[] and an empty statement, and say in gap what "
                 "information is missing. Never write a statement saying that the answer "
                 "is unavailable: that is answered=false. A passage that is merely on the "
-                "same topic is not an answer. The statement must be about exactly what "
+                "same topic is not an answer. If the item asks for a specific number, "
+                "limit, size, date, version, or exact value, a vague summary or pointer "
+                "to another page without stating that value does not answer it: set "
+                "answered=false and name the missing value or referenced page in gap. "
+                "The statement must be about exactly what "
                 "the item names. Passages about another version, product, person, place "
                 "or year than the one named do not answer it, however similar: then set "
                 "answered=false. Classify source authority and freshness. "
@@ -1181,6 +1185,7 @@ class EvidencePreparationService:
         initial_revision = self.evidence.persist_packet(packet)
 
         primary_sources: dict[str, set[str]] = {}
+        unowned_claims: set[str] = set()
         bound_revision = initial_revision
         if claims:
             from .assessment.binding import ClaimBindingService
@@ -1189,10 +1194,11 @@ class EvidencePreparationService:
             bound_revision = binding_service.evaluate_claims(
                 run_id=run_id,
                 packet_revision=initial_revision,
-                prompt_version="claim-binding-v4-content-date"
+                prompt_version="claim-binding-v4-specificity"
                 if check_sources
-                else "claim-binding-v3-content-date",
+                else "claim-binding-v3-specificity",
                 primary_sources=primary_sources if check_sources else None,
+                unowned_claims=unowned_claims if check_sources else None,
                 model_name=self.config.generative_model,
                 provider="local",
                 questions={
@@ -1318,6 +1324,7 @@ class EvidencePreparationService:
             claim_to_item=claim_to_item,
             output_claims=by_item,
             primary_sources=primary_sources,
+            unowned_claims=unowned_claims if check_sources else None,
             coverage_items=coverage_items,
             source_requirements=spec.get("required_source_classes", []),
             exact_source_requirements=exact_requirements,
@@ -1441,6 +1448,7 @@ class EvidencePreparationService:
         coverage_items: list[dict[str, Any]],
         source_requirements: list[dict[str, Any]],
         primary_sources: dict[str, set[str]] | None = None,
+        unowned_claims: set[str] | None = None,
         exact_source_requirements: list[dict[str, Any]],
         exact_candidate_groups: dict[str, frozenset[UUID]],
         spec: dict[str, Any],
@@ -1477,6 +1485,7 @@ class EvidencePreparationService:
         supported_passage_ids: set[UUID] = set()
         sources_by_class: dict[str, set[UUID]] = {}
         missing_primary_questions: set[UUID] = set()
+        unowned_questions: set[UUID] = set()
 
         disputed: set[UUID] = set()
         for claim in final_packet.claims:
@@ -1528,7 +1537,10 @@ class EvidencePreparationService:
                 classes.add(PRIMARY_SOURCE_CLASS)
                 sources_by_class.setdefault(PRIMARY_SOURCE_CLASS, set()).update(primary)
             elif primary_sources is not None:
-                missing_primary_questions.add(item_id)
+                if unowned_claims is not None and str(claim.claim_id) in unowned_claims:
+                    unowned_questions.add(item_id)
+                else:
+                    missing_primary_questions.add(item_id)
             self.coverage.apply_evidence_retrieved(
                 run_id,
                 item_id,
@@ -1588,6 +1600,16 @@ class EvidencePreparationService:
                     else f"not every answer cites a {required_class}",
                 )
                 continue
+            if source_count < minimum_count:
+                if (
+                    required_class == PRIMARY_SOURCE_CLASS
+                    and unowned_questions
+                    and not missing_primary_questions
+                ):
+                    supported = [passages[pid] for pid in sorted(supported_passage_ids)]
+                    if len({p.source_url for p in supported}) >= minimum_count:
+                        matching = supported
+                        source_count = len({p.source_url for p in matching})
             if source_count < minimum_count:
                 unmet(
                     item_id,

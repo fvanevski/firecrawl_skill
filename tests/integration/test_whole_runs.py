@@ -75,6 +75,7 @@ class World:
         self.prompts: list[tuple[str, str]] = []
         self.bad_plans = 0
         self.secondary_pages: set[str] = set()
+        self.unowned_questions: set[str] = set()
         self.official_rounds = 99
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
@@ -368,21 +369,29 @@ class World:
                 claim["claim_id"]: {
                     **(
                         {
-                            "owner": "Zeddb",
-                            "publications": list(
-                                dict.fromkeys(
-                                    p["address"]
-                                    for p in sorted(
-                                        payload["passages"],
-                                        key=lambda p: (
-                                            p["passage_id"]
-                                            not in claim["required_passage_ids"]
-                                        ),
+                            "owner": (
+                                ""
+                                if claim["question"] in self.unowned_questions
+                                else "Zeddb"
+                            ),
+                            "publications": (
+                                []
+                                if claim["question"] in self.unowned_questions
+                                else list(
+                                    dict.fromkeys(
+                                        p["address"]
+                                        for p in sorted(
+                                            payload["passages"],
+                                            key=lambda p: (
+                                                p["passage_id"]
+                                                not in claim["required_passage_ids"]
+                                            ),
+                                        )
                                     )
-                                )
-                            )[:6]
-                            if self.events["planned round"] <= self.official_rounds
-                            else ["https://zeddb.example"],
+                                )[:6]
+                                if self.events["planned round"] <= self.official_rounds
+                                else ["https://zeddb.example"]
+                            ),
                         }
                         if self.check_sources
                         else {}
@@ -2553,6 +2562,92 @@ def test_a_missing_exact_url_short_circuits_with_http_status_and_no_search(
     assert missing in limitations, limitations
     assert run.world.events["search"] == 0, run.world.events
     assert run.world.reads[missing] == 1, run.world.reads
+
+
+def test_multi_url_mixed_prompt_fetches_both_and_reports_404_even_if_model_drops_urls(
+    lab: Any,
+) -> None:
+    present = "https://docs2.example.org/manual/present.html"
+    missing = "https://docs2.example.org/manual/does-not-exist-999.html"
+    pages = {present: ANSWER}
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    # Leave run.world.named_pages empty so the model stub emits exact_source_requirements=[].
+    run.world.named_pages = []
+    run.world.http_statuses[missing] = 404
+
+    result = run.run(
+        "run",
+        f"Using {present} and {missing}, {QUESTION}",
+    )
+
+    _assert_ended_without(result, "the exact page the question names")
+    limitations = json.dumps(result["handoff"]["limitations"])
+    assert "404" in limitations, limitations
+    assert missing in limitations, limitations
+    assert run.world.events["search"] == 0, run.world.events
+    assert run.world.reads[present] == 1, run.world.reads
+    assert run.world.reads[missing] == 1, run.world.reads
+
+
+def test_unowned_conceptual_question_completes_without_primary_owner(lab: Any) -> None:
+    question = "What are the main trade-offs between HNSW and IVF vector indexes?"
+    answer = "HNSW offers higher recall and lower query latency at higher memory cost, while IVF uses less memory."
+    pages = {
+        "https://techblog.example/hnsw-vs-ivf": f"{answer} {FILLER}",
+        "https://guide.example/vector-indexes": f"{answer} {FILLER}",
+    }
+    run = lab(World({question: answer}, [pages]))
+    run.world.unowned_questions = {question}
+
+    result = run.run("run", question)
+
+    assert result["outcome"] == "completed", result
+    assert "no primary or controlling source" not in json.dumps(result["handoff"])
+
+
+def test_mixed_unowned_and_owned_questions_complete_when_owned_cites_primary(
+    lab: Any,
+) -> None:
+    q_unowned = "What is the official capital of Exampleland?"
+    a_unowned = "The official capital of Exampleland is Rivercity."
+    q_owned = "What is the default port of ZedDB?"
+    a_owned = "ZedDB listens on port 54321 by default."
+    pages = {
+        "https://geography.example/exampleland": f"{a_unowned} {FILLER}",
+        "https://zeddb.example/docs/ports": f"{a_owned} {FILLER}",
+    }
+    run = lab(World({q_unowned: a_unowned, q_owned: a_owned}, [pages]))
+    run.world.unowned_questions = {q_unowned}
+    run.world.official_rounds = 0  # Force owned question to require zeddb.example
+
+    result = run.run("run", f"{q_unowned} And {q_owned}")
+
+    assert result["outcome"] == "completed", result
+    assert result["handoff"]["unresolved_items"] == []
+    assert "no primary or controlling source" not in json.dumps(result["handoff"])
+
+
+def test_mixed_unowned_and_owned_questions_stay_partial_when_owned_lacks_primary(
+    lab: Any,
+) -> None:
+    q_unowned = "What is the official capital of Exampleland?"
+    a_unowned = "The official capital of Exampleland is Rivercity."
+    q_owned = "What is the default port of ZedDB?"
+    a_owned = "ZedDB listens on port 54321 by default."
+    pages = {
+        "https://geography.example/exampleland": f"{a_unowned} {FILLER}",
+        "https://hosting.example/zeddb-ports": f"{a_owned} {FILLER}",
+    }
+    run = lab(World({q_unowned: a_unowned, q_owned: a_owned}, [pages]))
+    run.world.unowned_questions = {q_unowned}
+    run.world.official_rounds = 0  # Owned question requires zeddb.example (missing)
+
+    result = run.run("run", f"{q_unowned} And {q_owned}")
+
+    assert result["outcome"] == "partial", result
+    assert "no primary or controlling source" in json.dumps(
+        result["handoff"]["unresolved_items"]
+    )
 
 
 def test_multi_question_round_batches_candidate_labeling_into_one_call(

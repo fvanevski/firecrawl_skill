@@ -1225,3 +1225,150 @@ def test_exact_source_gap_replays_from_durable_events_without_reinterpretation()
         }
     )
     assert reader.exact_source_coverage_gap(run_id) is None
+
+
+def test_multi_url_prompt_populates_exact_source_requirements_when_model_drops_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objective = (
+        "Using https://www.rfc-editor.org/rfc/rfc9110.html and "
+        "https://www.rfc-editor.org/rfc/does-not-exist-999.html, "
+        "compare their HTTP status semantics."
+    )
+
+    def fake_call_authorized_structured(**kwargs: Any):
+        model_output = _intent(exact_url=None)
+        model_output["objective"] = "__BOUND_BY_CONTROLLER__"
+        kwargs["post_validate"](model_output)
+        return SimpleNamespace(
+            value=model_output,
+            error=None,
+            provenance={},
+            semantic_call_id=None,
+            artifact_ids=(),
+            attempts=(),
+        )
+
+    monkeypatch.setattr(
+        "firecrawl_skill.research_store.smart_objective_intent.call_authorized_structured",
+        fake_call_authorized_structured,
+    )
+    result = interpret_smart_objective(
+        semantic_service=SimpleNamespace(host_artifact_supplier=None),
+        status=SimpleNamespace(
+            id=uuid4(), lifecycle_revision=0, execution_mode="autonomous_local"
+        ),
+        objective=objective,
+        invocation_id="slice-1-1-multi-url",
+        evaluated_at=datetime(2026, 12, 31, tzinfo=timezone.utc),
+    )
+
+    assert result.error is None
+    assert result.value["exact_source_requirements"] == [
+        {"canonical_url": "https://www.rfc-editor.org/rfc/rfc9110.html"},
+        {"canonical_url": "https://www.rfc-editor.org/rfc/does-not-exist-999.html"},
+    ]
+
+
+def test_directive_url_merger_deduplicates_with_model_output_and_skips_negated_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    objective = (
+        "Compare https://example.com/a/ (do not use https://example.com/old) "
+        "and https://en.wikipedia.org/wiki/Python_(programming_language). "
+        "Use https://example.com/new instead of https://example.com/deprecated; "
+        "also check go.dev."
+    )
+
+    def fake_call_authorized_structured(**kwargs: Any):
+        model_output = _intent(exact_url="https://example.com/a")
+        model_output["objective"] = "__BOUND_BY_CONTROLLER__"
+        kwargs["post_validate"](model_output)
+        return SimpleNamespace(
+            value=model_output,
+            error=None,
+            provenance={},
+            semantic_call_id=None,
+            artifact_ids=(),
+            attempts=(),
+        )
+
+    monkeypatch.setattr(
+        "firecrawl_skill.research_store.smart_objective_intent.call_authorized_structured",
+        fake_call_authorized_structured,
+    )
+    result = interpret_smart_objective(
+        semantic_service=SimpleNamespace(host_artifact_supplier=None),
+        status=SimpleNamespace(
+            id=uuid4(), lifecycle_revision=0, execution_mode="autonomous_local"
+        ),
+        objective=objective,
+        invocation_id="slice-1-1-negation",
+        evaluated_at=datetime(2026, 12, 31, tzinfo=timezone.utc),
+    )
+
+    assert result.error is None
+    assert result.value["exact_source_requirements"] == [
+        {"canonical_url": "https://example.com/a"},
+        {
+            "canonical_url": (
+                "https://en.wikipedia.org/wiki/Python_(programming_language)"
+            )
+        },
+        {"canonical_url": "https://example.com/new"},
+    ]
+
+
+def test_directive_url_negated_or_list_and_degraded_fixture() -> None:
+    from firecrawl_skill.research_store.exact_source_authority import (
+        extract_directive_urls,
+    )
+    from firecrawl_skill.research_store.smart_objective_intent import (
+        degraded_intent_fixture,
+    )
+
+    assert extract_directive_urls(
+        "Do not use https://example.com/a or https://example.com/b; "
+        "use https://example.com/c."
+    ) == ("https://example.com/c",)
+    assert extract_directive_urls("What is the latest Go version on go.dev?") == ()
+    assert (
+        len(
+            extract_directive_urls(
+                " ".join(f"https://example.com/p/{i}" for i in range(25))
+            )
+        )
+        == 25
+    )
+
+    degraded = degraded_intent_fixture(
+        "Using https://example.com/one and https://example.com/two, summarize.",
+        execution_mode="deterministic_debug",
+        evaluated_at=datetime(2026, 12, 31, tzinfo=timezone.utc),
+    )
+    assert degraded["exact_source_requirements"] == [
+        {"canonical_url": "https://example.com/one"},
+        {"canonical_url": "https://example.com/two"},
+    ]
+
+
+def test_directive_url_extraction_strips_markdown_and_handles_incidental_not() -> None:
+    from firecrawl_skill.research_store.exact_source_authority import (
+        extract_directive_urls,
+    )
+
+    assert extract_directive_urls(
+        "Using `https://www.rfc-editor.org/rfc/rfc9110.html`, **https://example.com/a**, "
+        "and *https://example.com/b*."
+    ) == (
+        "https://www.rfc-editor.org/rfc/rfc9110.html",
+        "https://example.com/a",
+        "https://example.com/b",
+    )
+    assert extract_directive_urls(
+        "What is not covered in https://example.com/spec? "
+        "Do not use blogs: check https://example.com/official, not https://example.com/unofficial."
+    ) == (
+        "https://example.com/spec",
+        "https://example.com/official",
+    )
