@@ -239,11 +239,67 @@ def _overstated(
     )
 
 
+_MONTH_NUMBERS = {
+    "january": 1,
+    "jan": 1,
+    "february": 2,
+    "feb": 2,
+    "march": 3,
+    "mar": 3,
+    "april": 4,
+    "apr": 4,
+    "may": 5,
+    "june": 6,
+    "jun": 6,
+    "july": 7,
+    "jul": 7,
+    "august": 8,
+    "aug": 8,
+    "september": 9,
+    "sep": 9,
+    "sept": 9,
+    "october": 10,
+    "oct": 10,
+    "november": 11,
+    "nov": 11,
+    "december": 12,
+    "dec": 12,
+}
+_HISTORICAL_ISO_RE = re.compile(
+    r"\b(?:as\s+of|in|on|during)\s+(\d{4}(?:-\d{2}(?:-\d{2})?)?)\b",
+    re.IGNORECASE,
+)
+_HISTORICAL_MONTH_YEAR_RE = re.compile(
+    r"\b(?:as\s+of|in|during)\s+(" + "|".join(_MONTH_NUMBERS) + r")\.?\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+
+
+def _historical_target_end(question: str, today: date) -> date | None:
+    """Return the end date of an explicit past point-in-time question, if strictly before today."""
+    if not question:
+        return None
+    ends: list[date] = []
+    for match in _HISTORICAL_MONTH_YEAR_RE.finditer(question):
+        month_num = _MONTH_NUMBERS.get(match.group(1).casefold())
+        year_num = int(match.group(2))
+        if month_num and 1900 <= year_num <= 2100:
+            days = answer_date_range(f"{year_num:04d}-{month_num:02d}")
+            if days and days[1] < today:
+                ends.append(days[1])
+    for match in _HISTORICAL_ISO_RE.finditer(question):
+        days = answer_date_range(match.group(1))
+        if days and days[1] < today:
+            ends.append(days[1])
+    return max(ends) if ends else None
+
+
 def _disagreement(
     evaluation: Mapping[str, Any],
     cited: Collection[str],
     today: str,
     addresses: Mapping[str, str] | None = None,
+    question: str = "",
 ) -> tuple[bool, list[str]]:
     """Return the passages that give another answer, and whether they are newer.
 
@@ -264,6 +320,9 @@ def _disagreement(
     # A cited page without a date may well be a live one, so only a recent page
     # can be taken as newer than it.
     now = date.fromisoformat(today)
+    hist_end = (
+        _historical_target_end(question, now) if not evaluation["changes"] else None
+    )
     recently = answer_recency_cutoff(now)
     first = max((days[0] for days in dates), default=recently)
     last = max((days[1] for days in dates), default=recently)
@@ -284,6 +343,8 @@ def _disagreement(
             continue
         days = answer_date_range(statement["as_of"])
         if not evaluation["changes"]:
+            if hist_end is not None and days and days[0] > hist_end:
+                continue
             disputing.append(passage_id)
         elif days and last < days[0] <= now:
             newer.append(passage_id)
@@ -441,6 +502,7 @@ class ClaimBindingService:
             packet_dict=packet_dict,
             evaluations=evaluations,
             cited=required,
+            questions=questions,
             today=today,
             notes=notes,
             preferred=primary_sources if compare_with_others else None,
@@ -775,6 +837,7 @@ class ClaimBindingService:
         cited: Mapping[str, list[str]],
         today: str,
         notes: Mapping[str, str],
+        questions: Mapping[str, str] | None = None,
         preferred: Mapping[str, set[str]] | None = None,
         schema_version: int = BINDING_SCHEMA_VERSION,
         check_current: bool = False,
@@ -811,7 +874,11 @@ class ClaimBindingService:
             primary = (preferred or {}).get(claim_id_value, set())
             sources = cited[claim_id_value]
             newer, others = _disagreement(
-                evaluation, sources, today, addresses=addresses
+                evaluation,
+                sources,
+                today,
+                addresses=addresses,
+                question=(questions or {}).get(claim_id_value, ""),
             )
             if answers and others:
                 semantic_status = (

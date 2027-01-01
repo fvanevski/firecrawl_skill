@@ -710,6 +710,40 @@ def select_candidates(
             if domain:
                 seen_domains.add(domain)
 
+    # For multi-question runs (>2 open gaps), guarantee one top-ranked candidate
+    # per open question before global fill so one sub-question cannot starve others.
+    if len(gaps) > 2 and len(selected_rows) < max_selected:
+        covered_gaps: set[str] = set()
+        for item in selected_rows:
+            sel_label = by_label.get(_candidate_id(item))
+            if sel_label:
+                covered_gaps.update(
+                    str(v) for v in sel_label.get("target_question_ids", [])
+                )
+        for gap_qid in sorted(gaps):
+            if len(selected_rows) >= max_selected:
+                break
+            if gap_qid in covered_gaps:
+                continue
+            for item, label, _score_value, _rank, url, reason in scored:
+                candidate_id = _candidate_id(item)
+                if (
+                    candidate_id in selected_ids
+                    or candidate_id in duplicate_of
+                    or reason is not None
+                ):
+                    continue
+                targets = {str(v) for v in label.get("target_question_ids", [])}
+                if gap_qid not in targets:
+                    continue
+                selected_ids.append(candidate_id)
+                selected_rows.append(item)
+                covered_gaps.update(targets)
+                domain = _domain(url)
+                if domain:
+                    seen_domains.add(domain)
+                break
+
     # Diversity is deterministic and subordinate to hard exclusions/resource cap.
     for require_new_domain in (True, False):
         for item, _label, _score_value, _rank, url, reason in scored:

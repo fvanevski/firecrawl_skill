@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -41,7 +42,73 @@ _SCHEMA_PATH = (
     / "smart-objective-intent-v3.json"
 )
 SMART_OBJECTIVE_INTENT_SCHEMA = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
-SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v14"
+SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v15"
+_DISJUNCTIVE_OR_RE = re.compile(r"\bor\b", re.IGNORECASE)
+_CONJUNCTIVE_AND_RE = re.compile(r"\band\b", re.IGNORECASE)
+_LIST_MARKER_RE = re.compile(r"(?:^|\s)(?:\(\d+\)|\d+\.|;)")
+_COMPARE_PREFIX_RE = re.compile(r"^\s*(?:compare|which\b)", re.IGNORECASE)
+_WORD_RE = re.compile(r"[A-Za-z0-9]{3,}")
+_INTENT_STOPWORDS = frozenset(
+    {
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "how",
+        "the",
+        "for",
+        "from",
+        "with",
+        "was",
+        "were",
+        "are",
+        "that",
+        "this",
+        "last",
+        "past",
+        "days",
+    }
+)
+
+
+def _preserve_disjunctive_single_question(
+    payload: dict[str, Any], objective: str
+) -> None:
+    """Keep a single disjunctive 'X or Y' question from being split into two AND items."""
+    questions = payload.get("research_questions")
+    if not isinstance(questions, list) or len(questions) != 2:
+        return
+    clean_obj = " ".join(objective.split())
+    if (
+        clean_obj.count("?") > 1
+        or not _DISJUNCTIVE_OR_RE.search(clean_obj)
+        or _CONJUNCTIVE_AND_RE.search(clean_obj)
+        or _LIST_MARKER_RE.search(clean_obj)
+        or _COMPARE_PREFIX_RE.match(clean_obj)
+    ):
+        return
+    obj_terms = {
+        w.casefold()
+        for w in _WORD_RE.findall(clean_obj)
+        if w.casefold() not in _INTENT_STOPWORDS
+    }
+    if len(obj_terms) < 2:
+        return
+    for q in questions:
+        if not isinstance(q, str):
+            return
+        q_terms = {
+            w.casefold()
+            for w in _WORD_RE.findall(q)
+            if w.casefold() not in _INTENT_STOPWORDS
+        }
+        if len(q_terms & obj_terms) < 2:
+            return
+    payload["research_questions"] = [clean_obj]
+
+
 _MAX_EXACT_SOURCE_REQUIREMENTS = 16
 _KINDS = frozenset({"none", "published", "published_or_updated", "event", "as_of"})
 _SCHEMA_VERSION = "smart-objective-intent-v3"
@@ -451,6 +518,7 @@ def interpret_smart_objective(
     def post_validate(payload: dict[str, Any]) -> None:
         payload["objective"] = objective
         _merge_exact_source_requirements(payload, objective)
+        _preserve_disjunctive_single_question(payload, objective)
         validate_smart_objective_intent(payload, objective=objective, today=today)
 
     return call_authorized_structured(
@@ -499,7 +567,10 @@ def interpret_smart_objective(
             "a stated date in end, otherwise null. Never add a date or period that the objective does not "
             "state. If wording has more than one meaning, choose the most likely one and state your choice "
             "in assumptions. In research_questions, list only what the objective itself asks, "
-            "one question per separate thing asked, each understandable without the others. Copy names, "
+            "one question per separate thing asked, each understandable without the others. "
+            "Do not split a single disjunctive 'X or Y' question (such as 'What release or "
+            "security fix...' or 'What maximum string or BLOB size...') into separate "
+            "mandatory sub-questions; keep it as one question. Copy names, "
             "versions, numbers and dates into them exactly as the objective writes them, even if they "
             "look wrong or do not exist. Do not add "
             "questions about sources, dates, methods or verification that the objective does not ask for. "
