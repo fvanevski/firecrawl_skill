@@ -1436,3 +1436,45 @@ def test_coverage_decision_stops_web_search_when_acquired_exact_source_exhausted
         STRATEGY_DECISION_SEARCH,
         "coverage_insufficient",
     )
+
+
+def test_packet_passages_pins_late_exact_source_chunks_under_token_cap() -> None:
+    """Blocking #1 regression: late exact chunks are pinned before build_evidence_packet."""
+    service = EvidencePreparationService.__new__(EvidencePreparationService)
+    service.evidence = SimpleNamespace(
+        tokenizer=SimpleNamespace(encode=lambda text: text.split())
+    )
+    filler = [
+        {"chunk_id": f"00000000-0000-0000-0000-{i:012d}", "text": "filler " * 300}
+        for i in range(10)
+    ]
+    late_exact = {
+        "chunk_id": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+        "text": "port 6379 default directive",
+    }
+    kept = service._packet_passages(
+        [*filler, late_exact],
+        cited_ids={late_exact["chunk_id"]},
+        max_tokens=650,
+    )
+    kept_ids = {p["chunk_id"] for p in kept}
+    assert late_exact["chunk_id"] in kept_ids
+    assert sum(len(p["text"].split()) for p in kept) <= 650
+
+
+def test_exact_passages_for_item_respects_per_requirement_budget_caps() -> None:
+    """Non-blocking #1: multi-requirement batches divide token/passage budget."""
+    service = EvidencePreparationService.__new__(EvidencePreparationService)
+    chunks = [
+        {
+            "chunk_id": str(uuid4()),
+            "text": f"Redis config section {i} " * 40,
+            "token_count": 1000,
+        }
+        for i in range(10)
+    ]
+    scoped = service._exact_passages_for_item(
+        "Redis config section", chunks, max_tokens=2500, max_passages=4
+    )
+    assert len(scoped) == 2
+    assert sum(int(p["token_count"]) for p in scoped) <= 2500
