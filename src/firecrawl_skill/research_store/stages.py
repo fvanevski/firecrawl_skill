@@ -214,6 +214,7 @@ def _coverage_decision(
     overall_status: str,
     budget_exhausted: bool = False,
     only_disputes_open: bool = False,
+    exact_source_exhausted: bool = False,
 ) -> tuple[str, str]:
     """Determine the next action based on coverage status.
 
@@ -241,6 +242,9 @@ def _coverage_decision(
 
     if only_disputes_open:
         return (STRATEGY_DECISION_PARTIAL, "answers_disputed")
+
+    if exact_source_exhausted:
+        return (STRATEGY_DECISION_PARTIAL, "exact_source_not_evidentially_usable")
 
     # partial or insufficient — continue acquiring
     if overall_status in ("partial", "insufficient", "unassessed"):

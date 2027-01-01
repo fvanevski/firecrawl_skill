@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -171,6 +171,37 @@ class EvidencePreparationService:
         )
         self.schema = json.loads(schema_path.read_text(encoding="utf-8"))
 
+    def _exact_passages_for_item(
+        self,
+        item_text: str,
+        req_passages: Sequence[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Rank all chunks of an acquired exact source specifically for one item."""
+        if len(req_passages) <= 1:
+            return list(req_passages)
+        order = rank_passages(
+            [item_text],
+            [str(passage.get("text", "")) for passage in req_passages],
+        )
+        selected: list[dict[str, Any]] = []
+        used_tokens = 0
+        for idx in order:
+            passage = req_passages[idx]
+            raw_tokens = passage.get("token_count")
+            tokens = (
+                int(raw_tokens)
+                if isinstance(raw_tokens, int) and raw_tokens > 0
+                else max(1, len(str(passage.get("text", ""))) // 4)
+            )
+            if selected and (
+                len(selected) >= self.MAX_POOL_PASSAGES
+                or used_tokens + tokens > self.MAX_POOL_TOKENS
+            ):
+                break
+            selected.append(passage)
+            used_tokens += tokens
+        return selected
+
     def _select_exact_source_passages(
         self,
         *,
@@ -236,10 +267,17 @@ class EvidencePreparationService:
         ]
         requirement_ids = [str(value["requirement_id"]) for value in exact_requirements]
         item_ids = [str(value["coverage_item_id"]) for value in semantic_items]
+        item_text = str(semantic_items[0].get("text", ""))
+        scoped_exact_passages = {
+            requirement_id: self._exact_passages_for_item(
+                item_text, exact_passages[requirement_id]
+            )
+            for requirement_id in requirement_ids
+        }
         all_passage_ids = sorted(
             {
                 str(passage["chunk_id"])
-                for passages in exact_passages.values()
+                for passages in scoped_exact_passages.values()
                 for passage in passages
             }
         )
@@ -295,7 +333,7 @@ class EvidencePreparationService:
                             or passage.get("source_url"),
                             "text": passage["text"],
                         }
-                        for passage in exact_passages[requirement_id]
+                        for passage in scoped_exact_passages[requirement_id]
                     ],
                 }
             )
@@ -394,7 +432,7 @@ class EvidencePreparationService:
         passage_by_requirement = {
             requirement_id: {
                 str(passage["chunk_id"]): passage
-                for passage in exact_passages[requirement_id]
+                for passage in scoped_exact_passages[requirement_id]
             }
             for requirement_id in requirement_ids
         }
@@ -751,6 +789,30 @@ class EvidencePreparationService:
         selected_exact_by_item: dict[str, list[dict[str, Any]]] = {}
         required_exact_passages: list[dict[str, Any]] = []
         if exact_requirements:
+            # Load ALL chunks belonging to acquired exact-source assets so large
+            # documents (e.g. RFCs, config files) are never truncated before
+            # per-question exact-source passage selection.
+            exact_chunk_owner: dict[UUID, UUID] = {}
+            for asset in ordered_assets:
+                if asset.candidate_id in exact_candidate_ids:
+                    for cid in asset.chunk_ids:
+                        exact_chunk_owner.setdefault(cid, asset.candidate_id)
+            loaded_exact_passages = (
+                self.corpus.load_run_passages(run_id, list(exact_chunk_owner))
+                if exact_chunk_owner
+                else []
+            )
+            if loaded_exact_passages:
+                qualifying_exact, _ = partition_temporal_passages(
+                    loaded_exact_passages,
+                    spec,
+                    now=temporal_reference,
+                )
+                full_exact_semantic = (
+                    qualifying_exact if temporal_required else loaded_exact_passages
+                )
+            else:
+                full_exact_semantic = semantic_passages
             identities = candidate_identity_map(
                 extracted_assets,
                 passages=passages,
@@ -805,10 +867,18 @@ class EvidencePreparationService:
                 )
                 matches = [
                     passage
-                    for passage in semantic_passages
-                    if chunk_to_candidate.get(UUID(str(passage["chunk_id"])))
+                    for passage in full_exact_semantic
+                    if exact_chunk_owner.get(
+                        UUID(str(passage["chunk_id"])),
+                        chunk_to_candidate.get(UUID(str(passage["chunk_id"]))),
+                    )
                     in candidate_ids
                 ]
+                for passage in matches:
+                    pid_uuid = UUID(str(passage["chunk_id"]))
+                    owner_cid = exact_chunk_owner.get(pid_uuid)
+                    if owner_cid is not None:
+                        chunk_to_candidate.setdefault(pid_uuid, owner_cid)
                 exact_passages[requirement_id] = matches
                 if not matches:
                     missing_states.append(
