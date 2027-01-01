@@ -2555,6 +2555,31 @@ def test_a_missing_exact_url_short_circuits_with_http_status_and_no_search(
     assert run.world.reads[missing] == 1, run.world.reads
 
 
+def test_multi_url_mixed_prompt_fetches_both_and_reports_404_even_if_model_drops_urls(
+    lab: Any,
+) -> None:
+    present = "https://docs2.example.org/manual/present.html"
+    missing = "https://docs2.example.org/manual/does-not-exist-999.html"
+    pages = {present: ANSWER}
+    run = lab(World({QUESTION: ANSWER}, [pages]))
+    # Leave run.world.named_pages empty so the model stub emits exact_source_requirements=[].
+    run.world.named_pages = []
+    run.world.http_statuses[missing] = 404
+
+    result = run.run(
+        "run",
+        f"Using {present} and {missing}, {QUESTION}",
+    )
+
+    _assert_ended_without(result, "the exact page the question names")
+    limitations = json.dumps(result["handoff"]["limitations"])
+    assert "404" in limitations, limitations
+    assert missing in limitations, limitations
+    assert run.world.events["search"] == 0, run.world.events
+    assert run.world.reads[present] == 1, run.world.reads
+    assert run.world.reads[missing] == 1, run.world.reads
+
+
 def test_multi_question_round_batches_candidate_labeling_into_one_call(
     lab: Any,
 ) -> None:

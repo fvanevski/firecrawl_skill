@@ -10,6 +10,7 @@ judgment.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Mapping, Sequence
 from uuid import UUID
 
@@ -28,6 +29,66 @@ _IDENTITY_KEYS = (
     "url",
     "original_url",
 )
+_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+_CLAUSE_SPLIT_RE = re.compile(r"[\n;!?(),]|(?:\.\s+)")
+_NEGATED_URL_RE = re.compile(
+    r"\b(?:do\s+not|don't|dont|never|not|without|avoid|avoiding|ignore|ignoring|"
+    r"skip|skipping|exclude|excluding|except|instead\s+of|rather\s+than)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_url_delimiters(raw: str) -> str:
+    """Trim trailing sentence punctuation and unmatched closing brackets."""
+
+    text = raw.strip()
+    while text:
+        last = text[-1]
+        if last in ".,;:!?'\"":
+            text = text[:-1]
+            continue
+        if last == ")" and text.count(")") > text.count("("):
+            text = text[:-1]
+            continue
+        if last == "]" and text.count("]") > text.count("["):
+            text = text[:-1]
+            continue
+        if last == "}" and text.count("}") > text.count("{"):
+            text = text[:-1]
+            continue
+        break
+    return text
+
+
+def _is_negated_url_context(prefix: str) -> bool:
+    """Return whether the local clause immediately before a URL excludes it."""
+
+    clause = _CLAUSE_SPLIT_RE.split(prefix)[-1]
+    return bool(_NEGATED_URL_RE.search(clause))
+
+
+def extract_directive_urls(text: str) -> tuple[str, ...]:
+    """Deterministically extract canonical HTTP(S) URLs named in an objective.
+
+    Skips bare hostnames without an explicit scheme and URLs governed by an
+    immediate exclusion/negation clause (e.g. 'do not use <url>' or 'instead of <url>').
+    """
+
+    if not isinstance(text, str) or not text:
+        return ()
+    urls: list[str] = []
+    seen: set[str] = set()
+    for match in _URL_TOKEN_RE.finditer(text):
+        cleaned = _strip_url_delimiters(match.group(0))
+        identity = canonical_source_identity(cleaned)
+        if identity is None:
+            continue
+        if _is_negated_url_context(text[: match.start()]):
+            continue
+        if identity not in seen:
+            seen.add(identity)
+            urls.append(identity)
+    return tuple(urls)
 
 
 def canonical_source_identity(value: Any) -> str | None:
@@ -193,6 +254,7 @@ __all__ = [
     "candidate_identity_map",
     "canonical_source_identity",
     "exact_source_binding_is_authoritative",
+    "extract_directive_urls",
     "requirement_candidate_groups",
     "source_identity_aliases",
 ]

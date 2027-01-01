@@ -30,7 +30,7 @@ from firecrawl_skill.research_domain.models import (
 
 from .authorized_semantic import call_authorized_structured
 from .budget_policy import conservative_research_spec
-from .exact_source_authority import canonical_source_identity
+from .exact_source_authority import canonical_source_identity, extract_directive_urls
 from .fallback_temporal_spec import materialize_smart_fallback_spec
 from .temporal_policy import parse_bound
 
@@ -41,7 +41,7 @@ _SCHEMA_PATH = (
     / "smart-objective-intent-v3.json"
 )
 SMART_OBJECTIVE_INTENT_SCHEMA = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
-SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v13"
+SMART_OBJECTIVE_INTENT_PROMPT_VERSION = "smart-objective-intent-v14"
 _MAX_EXACT_SOURCE_REQUIREMENTS = 16
 _KINDS = frozenset({"none", "published", "published_or_updated", "event", "as_of"})
 _SCHEMA_VERSION = "smart-objective-intent-v3"
@@ -208,6 +208,20 @@ def _exact_source_urls(payload: Mapping[str, Any]) -> tuple[str, ...]:
         seen.add(identity)
         normalized.append(identity)
     return tuple(normalized)
+
+
+def _merge_exact_source_requirements(payload: dict[str, Any], objective: str) -> None:
+    """Deterministically merge explicit directive URLs into exact_source_requirements."""
+
+    existing = list(_exact_source_urls(payload))
+    seen = set(existing)
+    for url in extract_directive_urls(objective):
+        if len(existing) >= _MAX_EXACT_SOURCE_REQUIREMENTS:
+            break
+        if url not in seen:
+            seen.add(url)
+            existing.append(url)
+    payload["exact_source_requirements"] = [{"canonical_url": url} for url in existing]
 
 
 def validate_smart_objective_intent(
@@ -382,7 +396,12 @@ def degraded_intent_fixture(
         "entities": [],
         "jurisdictions": [],
         "user_constraints": [],
-        "exact_source_requirements": [],
+        "exact_source_requirements": [
+            {"canonical_url": url}
+            for url in extract_directive_urls(objective)[
+                :_MAX_EXACT_SOURCE_REQUIREMENTS
+            ]
+        ],
         "temporal": temporal,
         "assumptions": [
             "semantic interpreter unavailable; deterministic degraded fallback used"
@@ -416,7 +435,12 @@ def interpret_smart_objective(
             "entities": [],
             "jurisdictions": [],
             "user_constraints": [],
-            "exact_source_requirements": [],
+            "exact_source_requirements": [
+                {"canonical_url": url}
+                for url in extract_directive_urls(objective)[
+                    :_MAX_EXACT_SOURCE_REQUIREMENTS
+                ]
+            ],
             "temporal": dict(_NO_DATES),
             "assumptions": [],
             "ambiguities": [],
@@ -426,6 +450,7 @@ def interpret_smart_objective(
 
     def post_validate(payload: dict[str, Any]) -> None:
         payload["objective"] = objective
+        _merge_exact_source_requirements(payload, objective)
         validate_smart_objective_intent(payload, objective=objective, today=today)
 
     return call_authorized_structured(
@@ -455,11 +480,12 @@ def interpret_smart_objective(
             "normalize the raw objective in that field. Decompose the objective into explicit research_questions, "
             "named entities, jurisdictions, and user_constraints without inventing information. "
             "These semantic fields become deterministic ResearchSpec inputs and downstream search "
-            "planning context; do not emit IDs or provider parameters. When and only when the objective "
-            "explicitly requires one exact URL/resource as mandatory evidentiary authority (for example, "
-            "'use exactly https://example.com/canonical; do not substitute'), emit that absolute URL in "
-            "exact_source_requirements. Do not infer exact-source requirements from ordinary URL mentions, "
-            "same-domain preferences, source-class requests, or links, and do not decide URL equivalence. "
+            "planning context; do not emit IDs or provider parameters. Whenever the objective "
+            "explicitly names one or more exact HTTP(S) URLs to read, check, or compare (for example, "
+            "'using https://example.com/a and https://example.com/b' or 'use exactly https://example.com/canonical'), "
+            "emit each non-excluded absolute URL in exact_source_requirements. Do not infer exact-source "
+            "requirements from bare domain names, same-domain preferences, source-class requests, or negated URLs, "
+            "and do not decide URL equivalence. "
             "Classify the dates in the objective in temporal. The input gives today's date. Use kind=none "
             "unless the objective itself states a date or period, or says 'current', 'latest', 'now' or "
             "'today'. published: sources must be published in a period. published_or_updated: sources must "
