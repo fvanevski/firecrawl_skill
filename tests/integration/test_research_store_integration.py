@@ -1320,6 +1320,82 @@ def test_lexical_search_needs_half_of_the_question_and_ranks_the_best_first(serv
     assert nothing == []
 
 
+def test_lexical_search_tolerates_unseen_words_multipart_queries_and_avoids_n_plus_1(
+    service,
+):
+    """Unseen query words must not zero out hits, and lexical search runs in one SQL query."""
+    token_a, token_b, unseen_1, unseen_2, unseen_3 = (
+        f"lx{name}{uuid4().hex[:10]}" for name in "abcde"
+    )
+
+    def page(text: str) -> UUID:
+        url = f"https://integration.example/lex-s42/{uuid4()}"
+        (chunk,) = service.ingest(IngestRequest(url, text.encode())).chunk_ids
+        return chunk
+
+    part_one = page(
+        f"By default {token_a} listens on port 6379 for {token_b} connections."
+    )
+    part_two = page(
+        f"Configure {token_a} maxmemory-policy noeviction and SETTINGS_MAX_FRAME_SIZE policy."
+    )
+
+    with service.uow_factory() as uow:
+        # 1. Unseen words (3 unseen + 1 present) must NOT zero out hits.
+        unseen_hits = uow.documents.search_lexical(
+            f"{token_a} {unseen_1} {unseen_2} {unseen_3}", 10, {}
+        )
+        assert {row["candidate_id"] for row in unseen_hits} >= {part_one, part_two}
+
+        # 2. Multi-part question spanning two chunks must hit both relevant chunks.
+        multipart_hits = uow.documents.search_lexical(
+            f"What is the default port, {unseen_1}, and maxmemory-policy in {token_a}?",
+            10,
+            {},
+        )
+        assert {row["candidate_id"] for row in multipart_hits} >= {part_one, part_two}
+
+        # 3. Exact code identifiers and -ies/-y plurals match.
+        ident_hits = uow.documents.search_lexical(
+            f"{token_a} SETTINGS_MAX_FRAME_SIZE policies", 10, {}
+        )
+        assert part_two in {row["candidate_id"] for row in ident_hits}
+
+        # 4. Single SQL query, zero N+1 SELECT count(*) DF subqueries.
+        executed: list[str] = []
+        raw_conn = uow.connection
+        orig_cursor = raw_conn.cursor
+
+        class _CountingCursor:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._inner.__exit__(*exc)
+
+            def execute(self, sql, params=None):
+                executed.append(str(sql))
+                return self._inner.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        raw_conn.cursor = lambda *a, **kw: _CountingCursor(orig_cursor(*a, **kw))
+        try:
+            uow.documents.search_lexical(
+                f"{token_a} {token_b} {unseen_1} {unseen_2}", 10, {}
+            )
+        finally:
+            raw_conn.cursor = orig_cursor
+
+        assert len(executed) == 1, f"expected 1 SQL query, got {len(executed)}"
+        assert "SELECT count(*) FROM chunks" not in executed[0]
+
+
 def test_batch_records_acquisition_failure_without_losing_success(service):
     invocation_id = f"fc_integration_{uuid4().hex}"
     good_url = f"https://integration.example/batch/{uuid4()}"

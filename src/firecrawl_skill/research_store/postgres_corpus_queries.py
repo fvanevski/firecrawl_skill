@@ -9,8 +9,8 @@ left on the legacy UoW after issues #255-#258.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Sequence
-from itertools import accumulate
 from typing import Any
 
 from .passage_ranking import distinct_words, score_passages, word_weight
@@ -19,32 +19,97 @@ from .passage_ranking import distinct_words, score_passages, word_weight
 MAX_QUESTION_WORDS = 64
 # PostgreSQL hands over this many passages to be ranked in full.
 RANKED_PASSAGES = 200
+# Minimum length for prefix matching (`'word':*`) on the 'simple' GIN index.
+_MIN_PREFIX_WORD_LEN = 5
+
+_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "did",
+        "do",
+        "does",
+        "for",
+        "from",
+        "has",
+        "have",
+        "how",
+        "in",
+        "is",
+        "it",
+        "its",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "their",
+        "there",
+        "these",
+        "they",
+        "this",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "why",
+        "will",
+        "with",
+    }
+)
 
 
 _JOINED = re.compile(r"\w+(?:[./]\w+)+")
 
 
 def _word_queries(question: str, words: Sequence[str]) -> dict[str, str]:
-    """Match each word, its simple plural, and the longer word it is part of.
+    """Match each word, simple plural/singular forms, prefix, and dotted tokens.
 
     PostgreSQL keeps ``node.js`` and ``3.15.3`` as one word each. A question's
-    ``3.15`` also has to find ``3.15.3``.
+    ``3.15`` also has to find ``3.15.3``, and ``policies`` (folded to
+    ``policie``) also has to find ``policy``.
     """
     joined = _JOINED.findall(question.lower())
-    return {
-        word: " | ".join(
-            [
-                f"'{word}'",
-                *([f"'{word}s'"] if len(word) > 2 else []),
-                *(
-                    f"'{whole}':*"
-                    for whole in dict.fromkeys(joined)
-                    if word in distinct_words(whole)
-                ),
-            ]
-        )
-        for word in words
-    }
+    result: dict[str, str] = {}
+    for word in words:
+        forms = [f"'{word}'"]
+        if len(word) > 2:
+            forms.append(f"'{word}s'")
+        if word.endswith("ie") and len(word) > 3:
+            forms.append(f"'{word[:-2]}y'")
+        if len(word) >= _MIN_PREFIX_WORD_LEN:
+            forms.append(f"'{word}':*")
+        for whole in dict.fromkeys(joined):
+            if word in distinct_words(whole):
+                forms.append(f"'{whole}':*")
+        result[word] = " | ".join(dict.fromkeys(forms))
+    return result
+
+
+def _matched_doc_terms(query_word: str, doc_terms: set[str]) -> set[str]:
+    """Return the passage terms matching ``query_word`` (exact, -ies/-y, or prefix)."""
+    hits: set[str] = set()
+    if query_word in doc_terms:
+        hits.add(query_word)
+    if query_word.endswith("ie") and len(query_word) > 3:
+        singular = f"{query_word[:-2]}y"
+        if singular in doc_terms:
+            hits.add(singular)
+    if len(query_word) >= _MIN_PREFIX_WORD_LEN:
+        for term in doc_terms:
+            if term.startswith(query_word):
+                hits.add(term)
+    return hits
 
 
 class PostgresCorpusQueryRepository:
@@ -108,14 +173,16 @@ class PostgresCorpusQueryRepository:
     def search_lexical(self, query: str, limit: int, filters: dict):
         """Return the passages that best match a question, best first.
 
-        PostgreSQL picks the passages holding at least half of what the question
-        asks about, where a rare word counts for more than a common one. They are
-        then ranked like the passages of new pages.
+        Runs a single GIN-indexed PostgreSQL query over the question's content
+        words (no N+1 per-word DF subqueries) and ranks the top candidates with
+        present-term BM25 so unseen query words cannot suppress real matches.
         """
         words = distinct_words(query)[:MAX_QUESTION_WORDS]
         if not words:
             return []
-        matching = _word_queries(query, words)
+        content_words = [word for word in words if word not in _STOP_WORDS] or words
+        matching = _word_queries(query, content_words)
+        or_query = " | ".join(f"({term_query})" for term_query in matching.values())
         domain = filters.get("domain")
         source_type = filters.get("source_type")
         date_from = filters.get("date_from")
@@ -123,42 +190,16 @@ class PostgresCorpusQueryRepository:
         retrieved_since = filters.get("retrieved_since")
         with self.__connection.cursor() as cur:
             cur.execute(
-                "SELECT (SELECT count(*) FROM chunks),"
-                + ",".join(
-                    "(SELECT count(*) FROM chunks "
-                    "WHERE search_vector @@ to_tsquery('simple',%s))"
-                    for _ in words
-                ),
-                [matching[word] for word in words],
-            )
-            total, *counts = cur.fetchone()
-            weights = {
-                word: word_weight(total, count) for word, count in zip(words, counts)
-            }
-            half = sum(weights.values()) / 2
-            found = sorted(
-                (word for word, count in zip(words, counts) if count),
-                key=lambda word: weights[word],
-            )
-            # The commonest words that together weigh less than half cannot make a
-            # passage qualify, so only the other words have to be searched for.
-            running = accumulate(weights[word] for word in found)
-            telling = [word for word, weight in zip(found, running) if weight >= half]
-            if not telling:
-                return []
-            matched = "+".join(
-                "(c.search_vector @@ to_tsquery('simple',%s))::int*%s::float8"
-                for _ in found
-            )
-            cur.execute(
-                f"""SELECT * FROM (
+                """WITH q AS (SELECT to_tsquery('simple',%s) AS tsq)
                 SELECT c.id,d.title,s.registered_domain,d.published_at,
-                c.metadata->'heading_path',c.text,{matched} AS matched,
+                c.metadata->'heading_path',c.text,
+                ts_rank_cd(c.search_vector,q.tsq) AS fts_rank,
                 a.id,s.id,s.canonical_url,a.retrieved_at
-                FROM chunks c JOIN documents d ON d.id=c.document_id
+                FROM chunks c CROSS JOIN q
+                JOIN documents d ON d.id=c.document_id
                 JOIN asset_snapshots a ON a.id=d.snapshot_id
                 JOIN sources s ON s.id=a.source_id
-                WHERE c.search_vector @@ to_tsquery('simple',%s)
+                WHERE c.search_vector @@ q.tsq
                 AND d.parser_version=%s AND d.normalization_version=%s
                 AND c.chunker_version=%s
                 AND (%s::text IS NULL OR s.registered_domain=%s::text)
@@ -171,16 +212,9 @@ class PostgresCorpusQueryRepository:
                         WHERE again.snapshot_id=a.id AND again.role='acquired'
                         AND NULLIF(again.metadata->'temporal_provenance'
                             ->>'retrieved_at','')::timestamptz >= %s::timestamptz))
-                ) AS found(candidate_id,title,domain,date,heading_path,text,matched,
-                snapshot_id,source_id,url,retrieved_at)
-                WHERE matched >= %s ORDER BY matched DESC,candidate_id LIMIT %s""",
+                ORDER BY fts_rank DESC,c.id LIMIT %s""",
                 (
-                    *(
-                        value
-                        for word in found
-                        for value in (matching[word], weights[word])
-                    ),
-                    "|".join(f"({matching[word]})" for word in telling),
+                    or_query,
                     self.__parser_version,
                     self.__normalization_version,
                     self.__chunker_version,
@@ -195,7 +229,6 @@ class PostgresCorpusQueryRepository:
                     retrieved_since,
                     retrieved_since,
                     retrieved_since,
-                    half,
                     max(limit, RANKED_PASSAGES),
                 ),
             )
@@ -213,11 +246,50 @@ class PostgresCorpusQueryRepository:
                 "retrieved_at",
             )
             rows = [dict(zip(keys, row)) for row in cur.fetchall()]
-        scores = score_passages(weights, [row["excerpt"] for row in rows])
-        for row, score in zip(rows, scores):
-            row["lexical_score"] = score
+        if not rows:
+            return []
+
+        doc_term_sets = [set(distinct_words(row["excerpt"])) for row in rows]
+        matched_counts: list[int] = []
+        matched_terms_per_row: list[set[str]] = []
+        for doc_terms in doc_term_sets:
+            row_hits: set[str] = set()
+            word_hits = 0
+            for word in content_words:
+                hits = _matched_doc_terms(word, doc_terms)
+                if hits:
+                    word_hits += 1
+                    row_hits.update(hits)
+            matched_counts.append(word_hits)
+            matched_terms_per_row.append(row_hits)
+
+        max_matched = max(matched_counts, default=0)
+        if max_matched >= 2:
+            kept_indices = [
+                idx for idx, count in enumerate(matched_counts) if count >= 2
+            ]
+        else:
+            kept_indices = list(range(len(rows)))
+
+        kept_rows = [rows[idx] for idx in kept_indices]
+        doc_freq = Counter(term for idx in kept_indices for term in doc_term_sets[idx])
+        present_terms = {
+            term for idx in kept_indices for term in matched_terms_per_row[idx]
+        }
+        n_docs = max(len(kept_rows) + 1, 2)
+        weights = {
+            term: word_weight(n_docs, doc_freq[term])
+            for term in present_terms
+            if doc_freq[term] > 0
+        }
+        scores = score_passages(weights, [row["excerpt"] for row in kept_rows])
+        for row, score in zip(kept_rows, scores):
+            fts_rank = float(row["lexical_score"] or 0.0)
+            row["lexical_score"] = score if score > 0 else fts_rank
             row["excerpt"] = row["excerpt"][:400]
-        return sorted(rows, key=lambda row: -row["lexical_score"])[:limit]
+        return sorted(
+            kept_rows, key=lambda row: (-row["lexical_score"], str(row["candidate_id"]))
+        )[:limit]
 
     def inspect_asset(self, candidate_id):
         with self.__connection.cursor() as cur:
