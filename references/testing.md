@@ -10,13 +10,17 @@ the required `Merge gate` check passes only when both do:
 
 ```bash
 pip install -r requirements-ci.txt && pip install --no-deps -e .
-scripts/run-tests                          # everything
+scripts/run-tests                          # default suite (unit, contract, integration, acceptance, core whole-run smoke)
+scripts/run-tests --all                    # full suite including extended whole_run_fault subprocess matrix
 scripts/run-tests tests/unit -k budget     # any pytest arguments
 scripts/run-tests --shard 1/4              # one CI shard
 ```
 
 `tests/integration/test_whole_runs.py` runs the real `fresearch` command against
 scripted outside services, and kills it, starts it twice or takes services away.
+Its core smoke cases run by default; the extended fault-injection matrix is marked
+`whole_run_fault` and runs on demand via `scripts/run-tests --all` or
+`scripts/run-tests tests/integration/test_whole_runs.py`.
 
 `scripts/scorecard` asks a fixed list of questions with the real web, models and
 live databases, and prints a table. Run it before and after changes that could affect

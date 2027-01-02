@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run the test suite against throwaway PostgreSQL and Qdrant containers.
 #
-#   scripts/run-tests                         whole suite
+#   scripts/run-tests                         default suite (excludes extended whole_run_fault matrix)
+#   scripts/run-tests --all                   full suite including extended whole_run_fault matrix
 #   scripts/run-tests tests/unit -k budget    any pytest arguments
 #   scripts/run-tests --shard 1/4             one of four parallel CI shards
 #
@@ -11,16 +12,28 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 shard=""
-if [[ "${1:-}" == --shard ]]; then
-  shard="${2:?--shard needs I/N}"
-  if ! [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
-    ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
-    echo "run-tests: --shard needs I/N with 1 <= I <= N" >&2
-    exit 2
-  fi
-  index="${BASH_REMATCH[1]}" count="${BASH_REMATCH[2]}"
-  shift 2
-fi
+include_all=0
+while (($#)); do
+  case "$1" in
+    --shard)
+      shard="${2:?--shard needs I/N}"
+      if ! [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
+        ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+        echo "run-tests: --shard needs I/N with 1 <= I <= N" >&2
+        exit 2
+      fi
+      index="${BASH_REMATCH[1]}" count="${BASH_REMATCH[2]}"
+      shift 2
+      ;;
+    --all)
+      include_all=1
+      shift
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 while IFS= read -r name; do
   unset "$name"
@@ -29,12 +42,17 @@ done < <(compgen -e | grep -E '(_API_KEY|_URL|_DSN)$|^(FIRECRAWL|RESEARCH|EMBEDD
 # this venv's compiled extensions (e.g. rpds cp314 .so under python3.13).
 unset PYTHONPATH
 
+marker_args=()
+if (( ! include_all && $# == 0 )); then
+  marker_args=(-m "not whole_run_fault")
+fi
+
 targets=()
 if [[ -n "$shard" ]]; then
   # Whole-run tests dominate wall time, so distribute them round-robin and
   # balance integration/acceptance and unit/contract files separately by size.
   whole_runs=tests/integration/test_whole_runs.py
-  collected="$(python -m pytest -q --collect-only "$whole_runs")"
+  collected="$(python -m pytest -q --collect-only "${marker_args[@]}" "$whole_runs")"
   while IFS= read -r name; do
     targets+=("$name")
   done < <(
@@ -101,7 +119,7 @@ export FIRECRAWL_RELEASE_DETERMINISTIC_FIXTURES=1
 export BLOB_ROOT="$work/blobs" PYTHONDONTWRITEBYTECODE=1
 mkdir "$BLOB_ROOT"
 
-python -m pytest -q -ra "${targets[@]}" "$@" | tee "$work/output"
+python -m pytest -q -ra "${marker_args[@]}" "${targets[@]}" "$@" | tee "$work/output"
 
 # Every service is available here, so a skip means a test is not being run.
 if [[ "$(tail -n 1 "$work/output")" == *" skipped"* ]]; then

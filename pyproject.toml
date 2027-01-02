@@ -41,6 +41,9 @@ firecrawl_skill = "src/firecrawl_skill"
 addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
 pythonpath = ["tests", "tests/support"]
 testpaths = ["tests"]
+markers = [
+  "whole_run_fault: extended subprocess fault-injection matrix in test_whole_runs.py (run via scripts/run-tests --all)",
+]
 
 [tool.ruff]
 target-version = "py313"
