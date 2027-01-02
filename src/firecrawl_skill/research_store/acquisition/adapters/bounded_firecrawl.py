@@ -192,6 +192,7 @@ class BoundedFirecrawlSearchAdapter:
         backend: str = "firecrawl",
         limit: int = 20,
         sources: str = "web",
+        categories: str | None = None,
         tbs: str | None = None,
         retries: int = 2,
         **_kwargs: Any,
@@ -214,6 +215,8 @@ class BoundedFirecrawlSearchAdapter:
             "--ignore-invalid-urls",
             "--json",
         ]
+        if categories:
+            cmd.extend(["--categories", categories])
         if tbs:
             cmd.extend(["--tbs", tbs])
 

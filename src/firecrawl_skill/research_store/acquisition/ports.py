@@ -17,6 +17,7 @@ class SearchAdapter(Protocol):
         backend: str = "firecrawl",
         limit: int = 20,
         sources: str = "web",
+        categories: str | None = None,
         tbs: str | None = None,
         **kwargs: Any,
     ) -> SearchAdapterResult: ...
@@ -37,6 +38,7 @@ class AcquisitionExecutor(Protocol):
         idempotency_key: str | None = None,
         limit: int = 20,
         sources: str = "web",
+        categories: str | None = None,
         tbs: str | None = None,
         metadata: dict[str, Any] | None = None,
         authority_context: Any | None = None,

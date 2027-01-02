@@ -101,14 +101,17 @@ class TemporalAcquisitionService:
         limit: int,
         sources: str,
         tbs: str | None,
+        categories: str | None = None,
     ) -> str:
-        payload = {
+        payload: dict[str, Any] = {
             "query_text": query_text,
             "plan_query_id": str(plan_query_id) if plan_query_id else None,
             "limit": int(limit),
             "sources": sources,
             "tbs": tbs,
         }
+        if categories:
+            payload["categories"] = categories
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -126,6 +129,7 @@ class TemporalAcquisitionService:
         idempotency_key: str | None = None,
         limit: int = 20,
         sources: str = "web",
+        categories: str | None = None,
         tbs: str | None = None,
         metadata: dict[str, Any] | None = None,
         authority_context: Any | None = None,
@@ -152,22 +156,28 @@ class TemporalAcquisitionService:
             limit=limit,
             sources=sources,
             tbs=tbs,
+            categories=categories,
         )
         self._assert_exact_replay_semantics(run_uuid, key, window)
+        delegate_kwargs: dict[str, Any] = {
+            "backend": backend,
+            "plan_id": plan_id,
+            "plan_query_id": plan_query_id,
+            "parent_invocation_id": parent_invocation_id,
+            "idempotency_key": key,
+            "limit": limit,
+            "sources": sources,
+            "tbs": provider_tbs,
+            "metadata": persisted_metadata,
+            "authority_context": authority_context,
+            "replay_existing": replay_existing,
+        }
+        if categories:
+            delegate_kwargs["categories"] = categories
         result = self.delegate.execute_search(
             run_uuid,
             query_text,
-            backend=backend,
-            plan_id=plan_id,
-            plan_query_id=plan_query_id,
-            parent_invocation_id=parent_invocation_id,
-            idempotency_key=key,
-            limit=limit,
-            sources=sources,
-            tbs=provider_tbs,
-            metadata=persisted_metadata,
-            authority_context=authority_context,
-            replay_existing=replay_existing,
+            **delegate_kwargs,
         )
         candidates, admission = self._temporally_admitted_occurrences(
             run_uuid,

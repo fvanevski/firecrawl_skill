@@ -88,6 +88,13 @@ authority**. The invariants that bound acquisition are:
   A self-hosted Firecrawl that searches with SearXNG drops this window unless it
   is patched to pass it on as `time_range`, and some search engines ignore it
   even then. So never read "searched with `tbs`" as "the results are recent".
+- **Search source/category routing and metadata passthrough.** Acquisition
+  adapters support optional `sources` (e.g., `web`, `news`, `web,news`) and
+  `categories` (e.g., `research`) forwarded to Firecrawl `--sources` and
+  `--categories`, included in the request envelope and idempotency key when set.
+  Search-result `publishedDate`, `engines`, and `score` fields from SearXNG are
+  preserved in raw candidate items and `backend_metadata`, with `publishedDate`
+  normalized as an explicit provider publication signal before scraping.
 - **Candidate admission is response-scoped and immutable.** First execution
   evaluates temporal authority against the exact persisted
   `search_response.responded_at` and persists one
