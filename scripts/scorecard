@@ -43,12 +43,35 @@ def judge(question: dict, result: dict, answer: str) -> str:
 
 def main() -> int:
     questions = json.loads((REPO / "tests/scorecard.json").read_text())
-    wanted = set(sys.argv[1:])
-    fresh = "--fresh" in wanted
-    wanted.discard("--fresh")
+    args = list(sys.argv[1:])
+    fresh = False
+    lanes_count = LANES
+    pace_seconds: str | None = os.environ.get("FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS")
+    wanted: set[str] = set()
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--fresh":
+            fresh = True
+        elif arg == "--lanes" and i + 1 < len(args):
+            lanes_count = max(1, int(args[i + 1]))
+            i += 1
+        elif arg == "--pace" and i + 1 < len(args):
+            pace_seconds = args[i + 1]
+            i += 1
+        else:
+            wanted.add(arg)
+        i += 1
     if unknown := wanted - {q["id"] for q in questions}:
         sys.exit(f"unknown questions: {', '.join(sorted(unknown))}")
     questions = [q for q in questions if not wanted or q["id"] in wanted]
+    run_env = dict(os.environ)
+    if pace_seconds is None:
+        # Gentle default pacing during multi-question sweeps avoids tripping
+        # upstream SearXNG burst throttles (override with --pace 0).
+        run_env["FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS"] = "1.5"
+    else:
+        run_env["FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS"] = str(pace_seconds)
 
     if fresh:
         reset = [str(REPO / "scripts/reset-firecrawl-research"), "--yes"]
@@ -65,6 +88,7 @@ def main() -> int:
         try:
             done = subprocess.run(
                 [str(REPO / "scripts/fresearch"), "run", question["ask"]],
+                env=run_env,
                 capture_output=True,
                 text=True,
                 timeout=QUESTION_SECONDS,
@@ -83,7 +107,7 @@ def main() -> int:
         text = answer or "; ".join(result.get("diagnostics") or ["no answer"])
         return verdict, text, round(time.monotonic() - begun)
 
-    with ThreadPoolExecutor(LANES) as lanes:
+    with ThreadPoolExecutor(lanes_count) as lanes:
         rows = list(lanes.map(ask, questions))
 
     for question, (verdict, text, seconds) in zip(questions, rows, strict=True):
