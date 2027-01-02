@@ -103,7 +103,19 @@ def prepared_database():
         cursor.execute("SELECT version_num FROM alembic_version")
         row0 = cursor.fetchone()
         assert row0 is not None
-        assert row0[0] == "0050_drop_normalized_markdown"
+        assert row0[0] == "0051_trim_blocks_and_indexes"
+        cursor.execute(
+            """SELECT to_regclass('blocks_document_idx'),
+            to_regclass('chunks_document_idx'),
+            to_regclass('document_blocks_document_id_ordinal_key'),
+            to_regclass('chunks_derivation_key')"""
+        )
+        idx_row = cursor.fetchone()
+        assert idx_row is not None
+        assert idx_row[0] is None
+        assert idx_row[1] is None
+        assert idx_row[2] is not None
+        assert idx_row[3] is not None
 
 
 def test_exact_source_coverage_item_persists_after_migration(service):
@@ -1306,6 +1318,93 @@ def test_lexical_search_needs_half_of_the_question_and_ranks_the_best_first(serv
         nothing = uow.documents.search_lexical("' | ! ( ???", 10, {})
     assert [row["candidate_id"] for row in hits] == [most, half]
     assert nothing == []
+
+
+def test_lexical_search_tolerates_unseen_words_multipart_queries_and_avoids_n_plus_1(
+    service,
+):
+    """Unseen query words must not zero out hits, and lexical search runs in one SQL query."""
+    token_a, token_b, unseen_1, unseen_2, unseen_3 = (
+        f"lx{name}{uuid4().hex[:10]}" for name in "abcde"
+    )
+
+    def page(text: str) -> UUID:
+        url = f"https://integration.example/lex-s42/{uuid4()}"
+        (chunk,) = service.ingest(IngestRequest(url, text.encode())).chunk_ids
+        return chunk
+
+    part_one = page(
+        f"By default {token_a} listens on port 6379 for {token_b} connections."
+    )
+    part_two = page(
+        f"Configure {token_a} maxmemory-policy noeviction and SETTINGS_MAX_FRAME_SIZE policy."
+    )
+
+    with service.uow_factory() as uow:
+        # 1. Unseen words (3 unseen + 1 present) must NOT zero out hits.
+        unseen_hits = uow.documents.search_lexical(
+            f"{token_a} {unseen_1} {unseen_2} {unseen_3}", 10, {}
+        )
+        assert {row["candidate_id"] for row in unseen_hits} >= {part_one, part_two}
+
+        # 2. Multi-part question spanning two chunks must hit both relevant chunks.
+        multipart_hits = uow.documents.search_lexical(
+            f"What is the default port, {unseen_1}, and maxmemory-policy in {token_a}?",
+            10,
+            {},
+        )
+        assert {row["candidate_id"] for row in multipart_hits} >= {part_one, part_two}
+
+        # 3. Exact code identifiers, symmetric -ies/-y plurals, and folded stop-word filtering.
+        ident_hits = uow.documents.search_lexical(
+            f"{token_a} SETTINGS_MAX_FRAME_SIZE policies", 10, {}
+        )
+        assert part_two in {row["candidate_id"] for row in ident_hits}
+
+        plural_page = page(f"Strict {token_b} eviction policies govern memory.")
+        singular_hits = uow.documents.search_lexical(
+            f"How does this {token_b} policy work?", 10, {}
+        )
+        assert plural_page in {row["candidate_id"] for row in singular_hits}
+        # Folded stop-words ("does" -> "doe", "this" -> "thi") must not pollute the tsquery.
+        from firecrawl_skill.research_store.postgres_corpus_queries import _STOP_WORDS
+
+        assert "doe" in _STOP_WORDS
+        assert "thi" in _STOP_WORDS
+
+        # 4. Single SQL query, zero N+1 SELECT count(*) DF subqueries.
+        executed: list[str] = []
+        raw_conn = uow.connection
+        orig_cursor = raw_conn.cursor
+
+        class _CountingCursor:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __enter__(self):
+                self._inner.__enter__()
+                return self
+
+            def __exit__(self, *exc):
+                return self._inner.__exit__(*exc)
+
+            def execute(self, sql, params=None):
+                executed.append(str(sql))
+                return self._inner.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        raw_conn.cursor = lambda *a, **kw: _CountingCursor(orig_cursor(*a, **kw))
+        try:
+            uow.documents.search_lexical(
+                f"{token_a} {token_b} {unseen_1} {unseen_2}", 10, {}
+            )
+        finally:
+            raw_conn.cursor = orig_cursor
+
+        assert len(executed) == 1, f"expected 1 SQL query, got {len(executed)}"
+        assert "SELECT count(*) FROM chunks" not in executed[0]
 
 
 def test_batch_records_acquisition_failure_without_losing_success(service):
@@ -5346,3 +5445,51 @@ class TestIndexRebuildRecovery:
             assert str(journal[1]) == definition_a_id
             assert journal[2] == "rollback"
             assert journal[3] == "complete"
+
+
+def test_document_blocks_trailing_newline_truncation_and_reconstruct_integration(
+    service,
+):
+    """Ingested Markdown blocks >240 chars truncate losslessly despite trailing newlines."""
+    from firecrawl_skill.research_store.derivation_admin import _reconstruct_block_text
+    from firecrawl_skill.research_store.postgres_corpus import (
+        _DOCUMENT_BLOCK_PREVIEW_CHARS,
+    )
+
+    long_para = "alpha " * 100 + "omega."
+    long_list_body = "beta " * 100 + "delta."
+    markdown = f"# Section\n\n{long_para}\n\n- {long_list_body}\n"
+    result = service.ingest(
+        IngestRequest(
+            f"https://example.com/blocks-trim-{uuid4().hex}",
+            markdown.encode("utf-8"),
+            title="Blocks Trim Integration",
+        )
+    )
+
+    with connect(TEST_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT db.block_type, db.text, db.char_start, db.char_end, d.normalized_text
+               FROM document_blocks db
+               JOIN documents d ON d.id = db.document_id
+               WHERE db.document_id = %s
+               ORDER BY db.ordinal""",
+            (result.document_id,),
+        )
+        rows = cur.fetchall()
+
+    by_type = {row[0]: row for row in rows}
+    para_row = by_type["paragraph"]
+    list_row = by_type["list_item"]
+
+    assert len(para_row[1]) == _DOCUMENT_BLOCK_PREVIEW_CHARS
+    assert (
+        _reconstruct_block_text(para_row[1], para_row[4], para_row[2], para_row[3])
+        == long_para
+    )
+    # List item raw slice starts with "- ", so it is not truncated and stays exact.
+    assert list_row[1] == long_list_body
+    assert (
+        _reconstruct_block_text(list_row[1], list_row[4], list_row[2], list_row[3])
+        == long_list_body
+    )

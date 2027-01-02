@@ -170,13 +170,13 @@ def _reconstruct_block_text(
     preview = stored_text or ""
     doc_text = normalized_text or ""
     if (
-        char_start is not None
+        preview
+        and char_start is not None
         and char_end is not None
         and 0 <= char_start <= char_end <= len(doc_text)
-        and (char_end - char_start) > len(preview)
     ):
-        candidate = doc_text[char_start:char_end]
-        if candidate.startswith(preview):
+        candidate = doc_text[char_start:char_end].rstrip("\r\n")
+        if len(candidate) > len(preview) and candidate.startswith(preview):
             return candidate
     return preview
 

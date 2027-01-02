@@ -104,6 +104,7 @@ def test_wheel_contains_only_canonical_runtime_modules(tmp_path: Path) -> None:
         "firecrawl_skill/research_store/alembic/versions/0048_semantic_resolution_action.py",
         "firecrawl_skill/research_store/alembic/versions/0049_drop_unused_tables.py",
         "firecrawl_skill/research_store/alembic/versions/0050_drop_normalized_markdown.py",
+        "firecrawl_skill/research_store/alembic/versions/0051_trim_blocks_and_indexes.py",
         "firecrawl_skill/research_store/migrations/001_initial.sql",
     }
     assert required <= names
@@ -173,7 +174,7 @@ def test_alembic_path_and_current_head_remain_authoritative() -> None:
         Path(script.dir).resolve()
         == (SRC / "firecrawl_skill" / "research_store" / "alembic").resolve()
     )
-    assert script.get_heads() == ["0050_drop_normalized_markdown"]
+    assert script.get_heads() == ["0051_trim_blocks_and_indexes"]
 
 
 _REQUIRED_RETRIEVAL_FILES = {

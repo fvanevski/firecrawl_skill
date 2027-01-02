@@ -237,7 +237,7 @@ def test_retained_only_insufficient_is_partial_with_zero_provider_calls(
     provider_calls.clear()
 
     result = workflow.run(
-        f"absent retained evidence {uuid4().hex}",
+        f"absent bathymetry catalog {uuid4().hex}",
         retained_only=True,
         execution_mode="deterministic_debug",
     )
