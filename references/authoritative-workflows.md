@@ -30,6 +30,11 @@ is identified on a shared code host, the follow-up uses the owner's name and
 question terms. Questions sharing a scope take turns contributing search terms
 when the remaining search budget requires a combined query.
 
+Comparisons with three or more questions and a primary-source requirement can
+keep two searches for follow-up when the run has room for three acquisition
+rounds. This leaves room to resolve a missing answer and then search for its
+official source if claim checking still finds a gap.
+
 ## One process at a time
 
 `fresearch` holds a run while it works on it (`run_hold.py`). A second `continue`

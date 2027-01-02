@@ -78,6 +78,7 @@ class World:
         self.unowned_questions: set[str] = set()
         self.official_rounds = 99
         self.official_publications: list[str] | None = None
+        self.entities: list[str] = []
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
         self.nonsense: set[str] = set()
@@ -242,7 +243,7 @@ class World:
             "schema_version": "smart-objective-intent-v3",
             "objective": "__BOUND_BY_CONTROLLER__",
             "research_questions": list(self.answers),
-            "entities": [],
+            "entities": self.entities,
             "jurisdictions": [],
             "user_constraints": [],
             "exact_source_requirements": [
@@ -1113,6 +1114,50 @@ def test_repository_followup_reaches_firecrawl_and_binds_the_official_page(
     queries = [query for (query,) in run.sql("SELECT query_text FROM search_responses")]
     assert any(query.startswith(f"site:{repository} ") for query in queries)
     assert all("site:github.com " not in query for query in queries)
+
+
+@pytest.mark.parametrize("late_official_source", [True, False], ids=["late", "early"])
+def test_comparison_uses_follow_up_branches_only_for_remaining_gaps(
+    lab: Any, late_official_source: bool
+) -> None:
+    third_question = "What is the default database name for Zeddb?"
+    third_answer = "The default database name for Zeddb is sample."
+    root = "https://zeddb.example"
+    official = f"{root}/databases"
+    world = World(
+        {
+            QUESTION: ANSWER,
+            SECOND_QUESTION: SECOND_ANSWER,
+            third_question: third_answer,
+        },
+        [
+            {
+                f"{root}/ports": ANSWER,
+                f"{root}/users": SECOND_ANSWER,
+                official: third_answer,
+            },
+            {"https://guide.example/default-db": third_answer},
+        ],
+    )
+    world.entities = ["Zeddb", "Otherdb"]
+    world.official_publications = [root]
+    if late_official_source:
+        world.only_for[official] = "site:zeddb.example "
+    run = lab(world)
+
+    result = run.run("run", "Compare database defaults for Zeddb and Otherdb")
+
+    _assert_completed(result, world, ANSWER, SECOND_ANSWER, third_answer)
+    searches = run.sql(
+        "SELECT query_text, plan_query_id IS NOT NULL FROM search_responses ORDER BY created_at"
+    )
+    if late_official_source:
+        assert [planned for _, planned in searches] == [True, True, True, False, False]
+        assert searches[3][0].endswith("round 2")
+        assert searches[4][0].startswith("site:zeddb.example ")
+    else:
+        assert [planned for _, planned in searches] == [True, True, True]
+    assert world.events[f"scrape {official}"] == 1
 
 
 def test_a_source_requirement_is_judged_on_the_final_evidence(lab: Any) -> None:

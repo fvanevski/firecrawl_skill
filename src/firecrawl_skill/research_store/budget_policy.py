@@ -36,6 +36,18 @@ PRIMARY_SOURCE_CLASS = "primary or controlling source"
 TIER_ORDER = ("focused", "standard", "intensive")
 
 
+def needs_comparative_source_follow_up(spec: ResearchSpec) -> bool:
+    return (
+        len(spec.questions) >= 3
+        and len(spec.entities) >= 2
+        and any(
+            requirement.source_class == PRIMARY_SOURCE_CLASS
+            and requirement.minimum_count > 0
+            for requirement in spec.required_source_classes
+        )
+    )
+
+
 @dataclass(frozen=True)
 class ResourceCaps:
     max_search_branches: int
@@ -243,12 +255,18 @@ class BudgetPolicy:
                 tier_index = max(tier_index, TIER_ORDER.index(minimum_tier))
         selected_tier = TIER_ORDER[tier_index]
         policy_caps = self.profiles[selected_tier]
-        # One search finds little for several unrelated questions. Each gets its
-        # own, and one more stays for a follow-up.
+        # Allow one search per question. A comparison may need to recover an
+        # answer before claim checking can identify the missing primary source.
+        follow_ups = (
+            2
+            if policy_caps.max_adaptive_cycles >= 3
+            and needs_comparative_source_follow_up(spec)
+            else 1
+        )
         policy_caps = replace(
             policy_caps,
             max_search_branches=max(
-                policy_caps.max_search_branches, len(spec.questions) + 1
+                policy_caps.max_search_branches, len(spec.questions) + follow_ups
             ),
         )
         supplied = dict(user_limits or {})

@@ -38,6 +38,7 @@ from firecrawl_skill.research_store.acquisition.ports import AcquisitionExecutor
 
 from .assessment.coverage import CoverageService
 from .asset_promotion_service import AssetPromotionError, AssetPromotionService
+from .budget_policy import needs_comparative_source_follow_up
 from .candidate_budget_outcomes import CandidateBudgetHardRejected
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
@@ -861,6 +862,26 @@ class CoverageReviewStage:
             exact_source_exhausted=exact_source_exhausted,
             future_event_unanswerable=future_event_unanswerable,
         )
+        executed_queries: set[str] = set()
+        max_search_branches = None
+        if decision_type == STRATEGY_DECISION_SEARCH:
+            max_search_branches = (
+                (context.get("authoritative_budget") or {})
+                .get("effective_caps", {})
+                .get("max_search_branches")
+            )
+            executed_queries = {
+                text
+                for row in self.run_service.list_search_responses(run_id)
+                if (text := str(row.get("query_text") or "").strip())
+            }
+            if (
+                max_search_branches is not None
+                and len(executed_queries) >= max_search_branches
+            ):
+                decision_type, reason = _coverage_decision(
+                    overall_status, budget_exhausted=True
+                )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):
             if state_name == "failed":
@@ -894,7 +915,14 @@ class CoverageReviewStage:
                 },
             )
         proposal_id = self._propose_next_action(
-            run_id, run_revision, new_coverage_revision, decision_type, reason, context
+            run_id,
+            run_revision,
+            new_coverage_revision,
+            decision_type,
+            reason,
+            context,
+            executed_queries=executed_queries,
+            max_search_branches=max_search_branches,
         )
         if proposal_id is None:
             return StageResult.failed(
@@ -942,6 +970,9 @@ class CoverageReviewStage:
         decision_type: str,
         reason: str,
         context: dict[str, Any],
+        *,
+        executed_queries: Collection[str],
+        max_search_branches: int | None,
     ) -> UUID | None:
         ledger = context.get(ContextKeys.COVERAGE_LEDGER)
         unresolved = [
@@ -967,14 +998,12 @@ class CoverageReviewStage:
                     coverage_revision=coverage_revision,
                     spec=context.get("spec"),
                     unresolved_items=unresolved[:10],
-                    executed_queries={
-                        text
-                        for row in self.run_service.list_search_responses(run_id)
-                        if (text := str(row.get("query_text") or "").strip())
-                    },
-                    max_search_branches=(context.get("authoritative_budget") or {})
-                    .get("effective_caps", {})
-                    .get("max_search_branches"),
+                    executed_queries=executed_queries,
+                    max_search_branches=max_search_branches,
+                    later_wave_available=(
+                        int(context.get(ContextKeys.WAVE_COUNT) or 0) + 1
+                        < int(context.get("_max_adaptive_cycles") or 0)
+                    ),
                     missing_primary_hints=context.get("missing_primary_hints") or (),
                 )
             except (TypeError, ValueError) as exc:
@@ -1064,6 +1093,7 @@ class CoverageReviewStage:
         unresolved_items: list[Any],
         executed_queries: Collection[str] = (),
         max_search_branches: int | None = None,
+        later_wave_available: bool = False,
         missing_primary_hints: Sequence[Mapping[str, Any]] = (),
     ) -> list[dict[str, Any]]:
         if not unresolved_items:
@@ -1089,21 +1119,31 @@ class CoverageReviewStage:
 
         already_run = {_query_key(text) for text in executed_queries}
         remaining_branches = (
-            max(1, max_search_branches - len(executed_queries))
+            min(5, max_search_branches - len(executed_queries))
             if max_search_branches is not None
             else 5
         )
+        if remaining_branches <= 0:
+            return []
         official_queries = _official_domain_follow_up_queries(
             spec_model=spec_model,
             missing_primary_hints=missing_primary_hints,
             already_run=already_run,
-            max_queries=min(5, remaining_branches),
+            max_queries=remaining_branches,
         )
         # When only source_requirement is open and claim_binding already named
         # the official primary sites, synthesize concise site:<domain> + owner
         # follow-up queries deterministically without an extra LLM call.
         if not unresolved_semantic_ids and official_queries:
             return official_queries
+
+        if (
+            later_wave_available
+            and remaining_branches > 1
+            and not official_queries
+            and needs_comparative_source_follow_up(spec_model)
+        ):
+            remaining_branches -= 1
 
         # The planner sees only the unanswered questions and claims. Given the
         # whole ResearchSpec it searches for everything again.
@@ -1145,13 +1185,9 @@ class CoverageReviewStage:
                 "\nThese searches were already run. Do not repeat them:\n- "
                 + "\n- ".join(sorted(executed_queries))
             )
-        max_queries = min(5, len(unresolved_items))
-        if max_search_branches is not None:
-            # Extra proposals would be dropped unsearched.
-            max_queries = min(max_queries, max_search_branches - len(executed_queries))
         queries, provenance = semantic_query_proposals(
             topic=topic,
-            max_queries=max(1, max_queries),
+            max_queries=min(remaining_branches, len(unresolved_items)),
             semantic_service=self.semantic_service,
             semantic_context={
                 "run_id": str(run_id),
@@ -1194,7 +1230,6 @@ class CoverageReviewStage:
                     fresh.insert(0, oq)
                     existing_keys.add(_query_key(oq["query"]))
                     break
-            fresh = fresh[: max(1, min(5, remaining_branches))]
         if not fresh:
             # Every proposal repeats an earlier search, so ask the open questions
             # as they are written.
@@ -1203,7 +1238,7 @@ class CoverageReviewStage:
                 for query in questions_as_written(spec_model, len(spec_model.questions))
                 if _query_key(query["query"]) not in already_run
             ]
-        return fresh or queries
+        return (fresh or queries)[:remaining_branches]
 
 
 class TerminalStage:

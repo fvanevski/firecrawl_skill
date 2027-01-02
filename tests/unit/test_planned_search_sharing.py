@@ -317,6 +317,7 @@ def test_the_plan_leaves_one_search_for_a_follow_up(allowed: int, planned: int) 
 
 
 PORT, DATABASES = str(uuid4()), str(uuid4())
+LICENSE = str(uuid4())
 
 
 def _follow_up(
@@ -324,6 +325,8 @@ def _follow_up(
     proposals: list[dict[str, Any]],
     executed: set[str],
     missing: tuple[str, ...] = (DATABASES,),
+    *,
+    later_wave_available: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec = serialize_model(conservative_research_spec("Redis defaults", "general"))
     spec["questions"] = [
@@ -334,6 +337,11 @@ def _follow_up(
             "text": "How many databases?",
         },
     ]
+    if later_wave_available:
+        spec["entities"] = ["Redis", "Valkey"]
+        spec["questions"].append(
+            {**spec["questions"][0], "question_id": LICENSE, "text": "Which license?"}
+        )
     seen: dict[str, Any] = {}
 
     def propose(**kwargs: Any) -> Any:
@@ -355,6 +363,7 @@ def _follow_up(
         ],
         executed_queries=executed,
         max_search_branches=3,
+        later_wave_available=later_wave_available,
     )
     return queries, seen
 
@@ -409,6 +418,42 @@ def test_follow_ups_are_limited_to_the_searches_left(
     )
 
     assert seen["max_queries"] == asked
+
+
+def test_exhausted_search_budget_does_not_call_the_adaptive_planner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, seen = _follow_up(
+        monkeypatch, [_proposal("redis", DATABASES)], {"a", "b", "c"}
+    )
+    assert queries == []
+    assert seen == {}
+
+
+def test_question_fallback_stays_within_the_last_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, _ = _follow_up(
+        monkeypatch,
+        [_proposal("a", PORT, DATABASES)],
+        {"a", "b"},
+        missing=(PORT, DATABASES),
+    )
+    assert [query["query"] for query in queries] == ["Which port?"]
+
+
+def test_a_generic_comparison_follow_up_leaves_one_search_for_the_next_wave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, seen = _follow_up(
+        monkeypatch,
+        [_proposal("redis port", PORT)],
+        {"redis defaults"},
+        missing=(PORT, DATABASES),
+        later_wave_available=True,
+    )
+    assert seen["max_queries"] == 1
+    assert len(queries) == 1
 
 
 def test_direct_exact_source_is_scheduled_before_any_web_search() -> None:
