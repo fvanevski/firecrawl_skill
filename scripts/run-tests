@@ -25,6 +25,9 @@ fi
 while IFS= read -r name; do
   unset "$name"
 done < <(compgen -e | grep -E '(_API_KEY|_URL|_DSN)$|^(FIRECRAWL|RESEARCH|EMBEDDING|RERANKER|GENERATIVE|QDRANT|VALKEY)_' || true)
+# A host PYTHONPATH pointing at another interpreter's site-packages shadows
+# this venv's compiled extensions (e.g. rpds cp314 .so under python3.13).
+unset PYTHONPATH
 
 targets=()
 if [[ -n "$shard" ]]; then

@@ -20,7 +20,7 @@ from firecrawl_skill.research_domain.models import (
 )
 
 from .authorized_semantic import call_local_structured
-from .publication_scope import publication_scope
+from .publication_scope import CODE_HOSTS, publication_scope
 from .semantic_service import SemanticCallService, allow_only_ids
 
 logger = logging.getLogger(__name__)
@@ -726,6 +726,30 @@ def _proposal_fixture(spec: ResearchSpec) -> dict[str, Any]:
     }
 
 
+def _drop_code_host_sweep_queries(
+    queries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Drop planner queries that sweep a bare code host such as site:github.com.
+
+    A bare code-host sweep returns topic pages and unrelated user repositories
+    instead of the official document. Repository-scoped official queries reach
+    Round 2 through the binding hint path instead. Mirrors the adaptive-planner
+    filter in the orchestrator.
+    """
+    kept: list[dict[str, Any]] = []
+    for item in queries:
+        query = item.get("query")
+        if isinstance(query, str):
+            parsed = parse_query_structure(query)
+            hosts = {
+                site.removeprefix("www.") for site in parsed["domain_restrictions"]
+            }
+            if CODE_HOSTS & hosts:
+                continue
+        kept.append(item)
+    return kept
+
+
 def semantic_query_proposals(
     *,
     topic: str,
@@ -803,7 +827,19 @@ def semantic_query_proposals(
             }
         return [], {"status": "failed", **provenance}
     post_validate(result.value)
-    return list(result.value["queries"]), {"status": "succeeded", **provenance}
+    queries = _drop_code_host_sweep_queries(list(result.value["queries"]))
+    if not queries:
+        # Every proposed query swept a bare code host; search the questions
+        # as written instead of scraping topic pages and unrelated repos.
+        logger.warning(
+            "initial plan contained only bare code-host sweeps: %s",
+            [item.get("query") for item in result.value["queries"]],
+        )
+        return questions_as_written(spec, max_queries), {
+            "status": QUESTIONS_AS_WRITTEN,
+            **provenance,
+        }
+    return queries, {"status": "succeeded", **provenance}
 
 
 __all__ = [
