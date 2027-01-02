@@ -261,6 +261,20 @@ def test_followup_terms_preserve_symbolic_language_names() -> None:
     )
 
 
+def test_merged_query_reserves_the_minimum_group_for_each_question() -> None:
+    questions = (
+        "What did North American Power Company report?",
+        "Who was United States President?",
+        "Who was European Union Commissioner?",
+    )
+    terms = _concise_query_terms(*questions)
+    assert all(
+        part in terms
+        for part in ("report", "United States President", "European Union Commissioner")
+    )
+    assert len(terms.split()) <= 8
+
+
 def test_official_domain_follow_up_queries_dedupes_and_adds_owner_fallback() -> None:
     spec = _spec_with_questions("What is the default max_connections in PostgreSQL?")
     qid = str(spec.questions[0].question_id)

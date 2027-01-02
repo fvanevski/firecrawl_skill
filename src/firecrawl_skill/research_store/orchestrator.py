@@ -612,31 +612,41 @@ def _ranked_followup_terms(text: str) -> list[list[str]]:
     )
 
 
-def _concise_query_terms(*texts: str, max_terms: int = 8) -> str:
-    """Give each hint a turn, preserving proper names within the word limit."""
-    pools = [groups for text in texts if (groups := _ranked_followup_terms(text))]
+def _allocate_followup_terms(
+    texts: Sequence[str], max_terms: int
+) -> tuple[str, set[int]]:
+    """Preserve word groups and return the indexes represented in the query."""
+    pools = [_ranked_followup_terms(text) for text in texts]
+    minimums = [min((len(group) for group in pool), default=0) for pool in pools]
     tokens: list[str] = []
     seen: set[str] = set()
-    while pools and len(tokens) < max_terms:
+
+    def take_group(pool: list[list[str]], allowance: int) -> None:
+        for group in pool:
+            key = " ".join(group).casefold()
+            if len(group) <= allowance and key not in seen:
+                tokens.extend(group)
+                seen.add(key)
+                break
+
+    for index, pool in enumerate(pools):
+        take_group(pool, max_terms - len(tokens) - sum(minimums[index + 1 :]))
+    while len(tokens) < max_terms:
         before = len(tokens)
-        for index, pool in enumerate(pools):
-            remaining = max_terms - len(tokens)
-            reserve = min(len(pools) - index - 1, remaining - 1)
-            for group_index, group in enumerate(pool):
-                key = " ".join(group).casefold()
-                if (
-                    key not in seen
-                    and len(group) <= remaining - reserve
-                    and remaining > 0
-                ):
-                    tokens.extend(group)
-                    seen.add(key)
-                    pool.pop(group_index)
-                    break
+        for pool in pools:
+            take_group(pool, max_terms - len(tokens))
         if len(tokens) == before:
             break
-        pools = [pool for pool in pools if pool]
-    return " ".join(tokens)
+    represented = {
+        index
+        for index, pool in enumerate(pools)
+        if any(" ".join(group).casefold() in seen for group in pool)
+    }
+    return " ".join(tokens), represented
+
+
+def _concise_query_terms(*texts: str, max_terms: int = 8) -> str:
+    return _allocate_followup_terms(texts, max_terms)[0]
 
 
 def _followup_sites(hint: Mapping[str, Any]) -> tuple[str, ...]:
@@ -716,12 +726,17 @@ def _official_domain_follow_up_queries(
     for (site, _), group in groups.items():
         if len(proposals) >= max_queries:
             break
-        terms = _concise_query_terms(
-            *(question for _, question, _ in group)
-        ) or _concise_query_terms(spec_model.objective)
+        terms, represented = _allocate_followup_terms(
+            [question for _, question, _ in group], 8
+        )
+        if not terms:
+            terms = _concise_query_terms(spec_model.objective)
         if terms:
             owner = next((name for _, _, name in group if name), "")
-            _add(f"site:{site} {terms}", [qid for qid, _, _ in group], owner, site)
+            qids = [
+                qid for index, (qid, _, _) in enumerate(group) if index in represented
+            ]
+            _add(f"site:{site} {terms}", qids or [group[0][0]], owner, site)
 
     # Pass 2: secondary official site or natural owner fallback if budget remains.
     for qid, question, owner, sites in hints:

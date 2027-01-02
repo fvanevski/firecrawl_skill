@@ -727,7 +727,8 @@ class DeterministicPlannedAcquisitionStage:
                 report_outage(failed_service, reason)
 
         held_back = 0
-        if len(executed_queries) < caps.max_search_branches:
+        searches_left = caps.max_search_branches - len(executed_queries)
+        if searches_left > 0:
             if not follow_up_pending:
                 held_back = min(
                     authority.effective_max_extraction_attempts
@@ -735,15 +736,18 @@ class DeterministicPlannedAcquisitionStage:
                     // 100,
                     max(0, page_room - source_target),
                 )
-            elif page_room > 1 and (
-                int(context.get(ContextKeys.WAVE_COUNT) or 0) + 1
-                < int(context.get("_max_adaptive_cycles") or 0)
-            ):
+            later_waves = (
+                int(context.get("_max_adaptive_cycles") or 0)
+                - int(context.get(ContextKeys.WAVE_COUNT) or 0)
+                - 1
+            )
+            comparison_reserve = min(searches_left, later_waves, page_room - 1, 2)
+            if comparison_reserve > held_back:
                 spec = load_model(dict(context["spec"]))
                 if isinstance(
                     spec, ResearchSpec
                 ) and needs_comparative_source_follow_up(spec):
-                    held_back = 1
+                    held_back = comparison_reserve
         chosen = _share_pages(
             searches,
             already_scheduled=scheduled_candidates,

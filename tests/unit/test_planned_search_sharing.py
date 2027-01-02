@@ -297,7 +297,10 @@ def test_follow_ups_never_read_past_the_successful_page_limit() -> None:
     assert len(read) + len(more) <= 6
 
 
-def test_comparative_discovery_keeps_an_extraction_slot_for_the_official_wave() -> None:
+@pytest.mark.parametrize("page_cap", [4, 12])
+def test_comparative_discovery_keeps_an_extraction_slot_for_the_official_wave(
+    page_cap: int,
+) -> None:
     run = _Run(
         {
             name: _pages(name)
@@ -305,6 +308,8 @@ def test_comparative_discovery_keeps_an_extraction_slot_for_the_official_wave() 
         },
         ["port", "databases", "policy"],
         max_search_branches=5,
+        max_extraction_attempts=page_cap,
+        max_successful_extractions=page_cap,
     )
     spec = serialize_model(conservative_research_spec("compare defaults", "general"))
     spec["entities"] = ["Redis", "Valkey"]
