@@ -117,6 +117,7 @@ class AcquisitionService:
         idempotency_key: str | None = None,
         limit: int = 20,
         sources: str = "web",
+        categories: str | None = None,
         tbs: str | None = None,
         metadata: dict[str, Any] | None = None,
         authority_context: AuthoritativeAcquisitionContext | None = None,
@@ -148,7 +149,8 @@ class AcquisitionService:
             )
 
         key = idempotency_key or f"search:{run_id}:{plan_query_id or query_text}"
-        request_envelope = {
+        normalized_categories = (categories or "").strip() or None
+        request_envelope: dict[str, Any] = {
             "schema_version": "authoritative-search-request-v1",
             "query_text": query_text,
             "backend": backend,
@@ -157,6 +159,8 @@ class AcquisitionService:
             "tbs": tbs,
             "parser_version": "firecrawl-search-v1",
         }
+        if normalized_categories:
+            request_envelope["categories"] = normalized_categories
         store = self.blob_store
         if store is None:
             store = ContentAddressedBlobStore(
@@ -193,12 +197,17 @@ class AcquisitionService:
             )
 
             try:
+                adapter_kwargs: dict[str, Any] = {
+                    "backend": backend,
+                    "limit": limit,
+                    "sources": sources,
+                    "tbs": tbs,
+                }
+                if normalized_categories:
+                    adapter_kwargs["categories"] = normalized_categories
                 adapter_result = adapter.search(
                     query_text,
-                    backend=backend,
-                    limit=limit,
-                    sources=sources,
-                    tbs=tbs,
+                    **adapter_kwargs,
                 )
             except BaseException as exc:
                 self._terminalize_without_response(

@@ -36,6 +36,7 @@ class MetadataOnlyFirecrawlSearchAdapter:
         backend: str = "firecrawl",
         limit: int = 20,
         sources: str = "web",
+        categories: str | None = None,
         tbs: str | None = None,
         retries: int = 2,
         **_: Any,
@@ -58,6 +59,9 @@ class MetadataOnlyFirecrawlSearchAdapter:
             "--ignore-invalid-urls",
             "--json",
         ]
+        normalized_categories = (categories or "").strip() or None
+        if normalized_categories:
+            command.extend(["--categories", normalized_categories])
         if tbs:
             command.extend(["--tbs", tbs])
 
