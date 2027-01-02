@@ -16,6 +16,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,8 @@ from uuid import uuid4
 
 import pytest
 
+from firecrawl_skill.research_store.config import StoreConfig
+from firecrawl_skill.research_store.index_admin import index_build
 from firecrawl_skill.research_store.postgres import connect, migrate
 from firecrawl_skill.research_store.store_admin import blob_health
 
@@ -540,6 +543,7 @@ class Lab:
         url = f"http://127.0.0.1:{self.server.server_port}"
         self.other_browser = {"PAGE_FALLBACK_URL": f"{url}/browser"}
         name = f"whole_{uuid4().hex[:12]}"
+        self.db_name = name
         base = TEST_DSN.rsplit("/", 1)[0]
         with connect(TEST_DSN) as connection:
             connection.autocommit = True
@@ -569,21 +573,21 @@ class Lab:
             "GENERATIVE_URL": f"{url}/v1",
             "GENERATIVE_MODEL": "scripted",
         }
-        built = subprocess.run(
-            [
-                str(REPO / "scripts/research-db"),
-                "index-build",
-                "--current-config",
-                "--all",
-            ],
-            env=self.env,
-            cwd=REPO,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=RUN_SECONDS,
+        index_config = replace(
+            StoreConfig.from_env(),
+            database_url=self.dsn,
+            blob_root=blobs,
+            qdrant_url=self.env["QDRANT_URL"],
+            qdrant_api_key=self.env["QDRANT_API_KEY"],
+            qdrant_alias=self.env["QDRANT_ALIAS"],
+            embedding_model=name,
+            embedding_url=self.env["EMBEDDING_URL"],
+            embedding_revision="test",
+            embedding_dimension=4,
+            generative_url=self.env["GENERATIVE_URL"],
+            generative_model="scripted",
         )
-        assert built.returncode == 0, built.stdout + built.stderr
+        index_build(index_config)
 
     def start(
         self, *args: str, script: str = "fresearch", **env: str
@@ -697,6 +701,9 @@ def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
         ), "a finished run still has a model call open"
         unreferenced = _stored_files(item)["unreferenced_inventory"]
         assert unreferenced == [], "a stored file belongs to nothing"
+        with connect(TEST_DSN) as connection:
+            connection.autocommit = True
+            connection.execute(f'DROP DATABASE IF EXISTS "{item.db_name}" WITH (FORCE)')
 
 
 QUESTION = "What is the default port of Zeddb?"

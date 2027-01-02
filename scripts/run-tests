@@ -31,16 +31,36 @@ unset PYTHONPATH
 
 targets=()
 if [[ -n "$shard" ]]; then
-  # The whole-run tests take most of the time, so they are divided one by one.
+  # Whole-run tests dominate wall time, so distribute them round-robin and
+  # balance integration/acceptance and unit/contract files separately by size.
   whole_runs=tests/integration/test_whole_runs.py
   collected="$(python -m pytest -q --collect-only "$whole_runs")"
-  # Hash each name so adding a test never moves the others between shards.
   while IFS= read -r name; do
-    hash="$(printf '%s' "$name" | cksum | cut -d' ' -f1)"
-    ((hash % count == index - 1)) && targets+=("$name")
+    targets+=("$name")
   done < <(
-    find tests -name 'test_*.py' ! -path "$whole_runs" | LC_ALL=C sort
-    grep "^$whole_runs::" <<<"$collected"
+    python -c '
+import os, pathlib, sys
+index, count, whole_runs = int(sys.argv[1]) - 1, int(sys.argv[2]), sys.argv[3]
+whole_nodes = sorted(
+    line.strip() for line in sys.stdin if line.startswith(f"{whole_runs}::")
+)
+all_files = sorted(
+    str(p) for p in pathlib.Path("tests").rglob("test_*.py") if str(p) != whole_runs
+)
+heavy = [p for p in all_files if p.startswith(("tests/integration/", "tests/acceptance/"))]
+light = [p for p in all_files if not p.startswith(("tests/integration/", "tests/acceptance/"))]
+buckets = [[] for _ in range(count)]
+for group in (heavy, light):
+    loads = [0] * count
+    for size, path in sorted(((os.path.getsize(p), p) for p in group), key=lambda x: (-x[0], x[1])):
+        target = min(range(count), key=lambda i: (loads[i], i))
+        buckets[target].append(path)
+        loads[target] += size
+for pos, node in enumerate(whole_nodes):
+    buckets[pos % count].append(node)
+for item in buckets[index]:
+    print(item)
+' "$index" "$count" "$whole_runs" <<<"$collected"
   )
 fi
 
