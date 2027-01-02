@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 
 from firecrawl_skill.research_domain.models import FreshnessStatus
 
+from ..domain_authority import LOW_AUTHORITY_DOMAINS, registrable_domain
+
 
 class UrlType(str, Enum):
     """Structural classification of a candidate URL."""
@@ -32,12 +34,7 @@ class UrlType(str, Enum):
     UNKNOWN = "unknown"
 
 
-_HUB_DOMAINS = frozenset(
-    {"reddit.com", "medium.com", "hubspot.com", "forbes.com", "linkedin.com"}
-)
-_RELEASE_DOMAINS = frozenset(
-    {"prnewswire.com", "businesswire.com", "globenewswire.com"}
-)
+_HUB_DOMAINS = LOW_AUTHORITY_DOMAINS
 _REFERENCE_DOMAINS = frozenset({"wikipedia.org"})
 _GENERIC_URL_TYPES = frozenset(
     {
@@ -52,10 +49,7 @@ _STALE_THRESHOLD_DAYS = 365
 
 
 def _registered_domain(host: str) -> str:
-    parts = host.lower().strip(".").split(".")
-    if len(parts) >= 2:
-        return ".".join(parts[-2:])
-    return host.lower()
+    return registrable_domain(host)
 
 
 def classify_url(url: str, title: str = "", snippet: str = "") -> UrlType:
@@ -86,12 +80,6 @@ def classify_url(url: str, title: str = "", snippet: str = "") -> UrlType:
             "/releases/",
             "/newsroom/",
         )
-    ):
-        return UrlType.OFFICIAL_RELEASE
-    if registered_domain in _RELEASE_DOMAINS:
-        return UrlType.OFFICIAL_RELEASE
-    if any(
-        marker in text_scan for marker in ("prnewswire", "business wire", "release.pr")
     ):
         return UrlType.OFFICIAL_RELEASE
     if any(marker in path for marker in ("/search", "/query", "/results")):

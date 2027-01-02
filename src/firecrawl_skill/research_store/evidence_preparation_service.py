@@ -33,6 +33,7 @@ from .coverage_target_authority import (
     CoverageTargetAuthorityError,
     semantic_coverage_item,
 )
+from .domain_authority import classify_domain_tier
 from .exact_source_authority import (
     ExactSourceCoverageUnsatisfied,
     ExactSourceRequirementState,
@@ -612,6 +613,7 @@ class EvidencePreparationService:
         questions: int,
         retained: set[UUID] | frozenset[UUID] = frozenset(),
         leads: dict[UUID, UUID] | None = None,
+        page_tiers: dict[UUID, int] | None = None,
     ) -> list[UUID]:
         """Take what answered before, then freshly acquired pages, then retained backfill."""
 
@@ -631,8 +633,10 @@ class EvidencePreparationService:
         pool = dict.fromkeys(
             [
                 *kept[:kept_cap],
-                *share_between_pages(fresh, questions, leads=leads),
-                *share_between_pages(saved, questions),
+                *share_between_pages(
+                    fresh, questions, leads=leads, page_tiers=page_tiers
+                ),
+                *share_between_pages(saved, questions, page_tiers=page_tiers),
             ]
         )
         return list(pool)[:pool_cap]
@@ -768,12 +772,21 @@ class EvidencePreparationService:
                 if asset.extraction_attempt_id is None
                 for chunk_id in asset.chunk_ids
             }
+            page_tiers = {
+                asset.snapshot_id: int(
+                    classify_domain_tier(
+                        asset.final_url or asset.canonical_url or asset.requested_url
+                    )
+                )
+                for asset in ordered_assets
+            }
             chunk_ids = self._passage_pool(
                 [(chunk_id, page[chunk_id]) for chunk_id, _ in ranked_chunks],
                 self._answering_passages(run_id),
                 len(questions),
                 retained=retained_ids,
                 leads=lead_chunks,
+                page_tiers=page_tiers,
             )
             owner = dict(ranked_chunks)
             chunk_to_candidate = {chunk_id: owner[chunk_id] for chunk_id in chunk_ids}

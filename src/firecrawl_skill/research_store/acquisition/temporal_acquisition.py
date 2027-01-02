@@ -43,15 +43,16 @@ from ..postgres import _SHARED_CONNECTION
 from ..read_models import CandidateOccurrenceRecord
 from ..recency import RecencyWindow, normalize_recency_window
 from ...redaction import redact_sensitive
+from ..domain_authority import is_low_authority_domain
+from ..publication_scope import CODE_HOSTS, publication_scope
 from ..semantic_service import SemanticCallService
 from ..temporal_candidate import ranking_safe_raw_item
 from .models import AcquisitionResult
 from .service import AcquisitionIdempotencyConflictError
 
 
-# Repository-scoped searches must not boost unrelated pages on the code host.
 _SITE_HOST_RE = re.compile(
-    r"(?:^|\s)site:([A-Za-z0-9.-]+)(?=$|[\s)\]}])", re.IGNORECASE
+    r"(?:^|\s)site:([A-Za-z0-9._/-]+)(?=$|[\s)\]}])", re.IGNORECASE
 )
 
 
@@ -59,10 +60,21 @@ def _site_hosts_from_query(query_text: str) -> tuple[str, ...]:
     hosts: list[str] = []
     seen: set[str] = set()
     for match in _SITE_HOST_RE.findall(query_text or ""):
-        host = match.strip(".").lower().removeprefix("www.")
-        if host and "." in host and host not in seen:
-            seen.add(host)
-            hosts.append(host)
+        raw = match.strip("./").lower().removeprefix("www.")
+        if not raw or "." not in raw.split("/", 1)[0]:
+            continue
+        if "/" in raw:
+            scope = publication_scope(raw, allow_bare=True)
+            if scope is None or not scope.repository:
+                continue
+            target = scope.site
+        else:
+            if raw in CODE_HOSTS or is_low_authority_domain(raw):
+                continue
+            target = raw
+        if target not in seen:
+            seen.add(target)
+            hosts.append(target)
     return tuple(hosts)
 
 

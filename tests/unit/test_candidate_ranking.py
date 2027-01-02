@@ -32,7 +32,8 @@ SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
     [
         ("https://example.com/2026/news/story", UrlType.ARTICLE),
         ("https://example.com/live-updates/election", UrlType.LIVE_BLOG),
-        ("https://www.prnewswire.com/news-releases/x", UrlType.OFFICIAL_RELEASE),
+        ("https://www.postgresql.org/about/press-release/18", UrlType.OFFICIAL_RELEASE),
+        ("https://www.prnewswire.com/news-releases/x", UrlType.TOPIC_HUB),
         ("https://apnews.com/hub/climate-change", UrlType.TOPIC_HUB),
         ("https://www.whitehouse.gov/", UrlType.HOME_PAGE),
         ("https://en.wikipedia.org/wiki/Web_scraping", UrlType.REFERENCE_PAGE),

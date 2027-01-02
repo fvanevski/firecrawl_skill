@@ -133,8 +133,22 @@ def test_repository_query_does_not_prefer_unrelated_code_host_results() -> None:
     from firecrawl_skill.research_store.acquisition.temporal_acquisition import (
         _site_hosts_from_query,
     )
+    from firecrawl_skill.research_store.candidate_selection_policy import (
+        _matches_preferred_host,
+    )
 
-    assert _site_hosts_from_query("site:github.com/redis/redis redis.conf") == ()
+    preferred = frozenset(
+        _site_hosts_from_query("site:github.com/redis/redis redis.conf")
+    )
+    assert preferred == frozenset({"github.com/redis/redis"})
+    assert _matches_preferred_host(
+        "https://github.com/redis/redis/blob/unstable/redis.conf", preferred
+    )
+    assert not _matches_preferred_host(
+        "https://github.com/other/repo/blob/main/redis.conf", preferred
+    )
+    assert _site_hosts_from_query("site:github.com redis.conf") == ()
+    assert _site_hosts_from_query("site:reddit.com redis.conf") == ()
     assert _site_hosts_from_query("site:redis.io redis.conf") == ("redis.io",)
 
 

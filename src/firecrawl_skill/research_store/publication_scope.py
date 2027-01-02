@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from .domain_authority import is_multi_tenant_host, registrable_domain
+
 CODE_HOSTS = frozenset({"github.com", "gitlab.com", "raw.githubusercontent.com"})
 _HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 _REPO_PART = re.compile(r"[a-z0-9_.-]+")
@@ -39,6 +41,30 @@ class PublicationScope:
     @property
     def site(self) -> str:
         return f"{self.host}/{self.repository}" if self.repository else self.host
+
+    def matches(self, other: PublicationScope) -> bool:
+        """Return whether ``other`` belongs to the same publisher or repository.
+
+        Code hosts match strictly by ``(host, port, repository)``. Multi-tenant
+        hosting platforms (``github.io``, ``netlify.app``, ``medium.com``, etc.)
+        match strictly by exact host. Ordinary publishers match across
+        subdomains of the same PSL registrable domain (e.g.
+        ``docs.kubernetes.io`` matches ``kubernetes.io``).
+        """
+        if self.port != other.port:
+            return False
+        if self.repository or other.repository:
+            return self == other
+        if self.host == other.host:
+            return True
+        if is_multi_tenant_host(self.host) or is_multi_tenant_host(other.host):
+            return False
+        # An apex publisher (e.g. kubernetes.io) matches its subdomains
+        # (docs.kubernetes.io), while a specific subdomain (dev.mysql.com)
+        # does not match unrelated sibling subdomains (blog.mysql.com).
+        return self.host == registrable_domain(self.host) and other.host.endswith(
+            "." + self.host
+        )
 
 
 def publication_scope(
