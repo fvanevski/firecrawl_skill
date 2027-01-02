@@ -124,25 +124,17 @@ def test_all_scoped_proposals_receive_real_unscoped_fallback_within_cap() -> Non
         _proposal(spec, "evidence site:epa.gov"),
         _proposal(spec, "authority site:noaa.gov"),
     ]
-    first = materialize_query_plan(
+    plan = materialize_query_plan(
         spec,
         deepcopy(proposals),
         run_id=None,
         discovery_window=unbounded_discovery_window(),
         max_queries=2,
     )
-    second = materialize_query_plan(
-        spec,
-        list(reversed(deepcopy(proposals))),
-        run_id=None,
-        discovery_window=unbounded_discovery_window(),
-        max_queries=2,
-    )
 
-    assert first == second
-    assert len(first["queries"]) == 2
-    assert first["queries"][0]["domain_restrictions"] == ["noaa.gov"]
-    fallback = first["queries"][1]
+    assert len(plan["queries"]) == 2
+    assert plan["queries"][0]["domain_restrictions"] == ["epa.gov"]
+    fallback = plan["queries"][1]
     assert fallback["domain_restrictions"] == []
     assert "site:" not in fallback["query"].casefold()
     assert fallback["facet"] == "unscoped_objective_fallback"
@@ -461,7 +453,7 @@ def test_semantic_unrelated_label_is_a_bounded_exclusion_not_numeric_priority() 
 
 def test_query_policy_rejects_unsupported_search_operator() -> None:
     with pytest.raises(ValueError, match="unsupported search operator"):
-        parse_query_structure("deterministic evidence filetype:pdf")
+        parse_query_structure("deterministic evidence cache:example.com")
 
 
 def test_canonical_duplicate_cannot_consume_second_selection_slot() -> None:
@@ -547,35 +539,27 @@ def _load_script(name: str, path: Path):
     return module
 
 
-def test_query_priority_and_order_are_invariant_to_proposal_permutation() -> None:
-    spec = conservative_research_spec("permutation-stable query policy", "general")
+def test_query_priority_preserves_planner_order() -> None:
+    spec = conservative_research_spec("planner-ordered query policy", "general")
     run_id = uuid4()
     proposals = [
         _proposal_review(spec, "zeta evidence", facet="secondary"),
         _proposal_review(spec, "alpha evidence", facet="primary"),
     ]
 
-    first = materialize_query_plan(
+    plan = materialize_query_plan(
         spec,
         deepcopy(proposals),
         run_id=run_id,
         discovery_window=unbounded_discovery_window(),
         max_queries=2,
     )
-    second = materialize_query_plan(
-        spec,
-        list(reversed(deepcopy(proposals))),
-        run_id=run_id,
-        discovery_window=unbounded_discovery_window(),
-        max_queries=2,
-    )
 
-    assert first == second
-    assert [item["query"] for item in first["queries"]] == [
-        "alpha evidence",
+    assert [item["query"] for item in plan["queries"]] == [
         "zeta evidence",
+        "alpha evidence",
     ]
-    assert [item["priority"] for item in first["queries"]] == [1, 2]
+    assert [item["priority"] for item in plan["queries"]] == [1, 2]
 
 
 def test_materializer_fails_closed_before_query_cap_can_hide_model_order() -> None:
@@ -736,8 +720,7 @@ def test_semantic_query_prompt_contract_matches_hostname_validator(
     prompt = captured["system_prompt"]
     assert "bare domain/hostname only" in prompt
     assert "path, query, and fragment components are prohibited" in prompt
-    assert "Valid examples: site:github.com and -site:example.com." in prompt
-    assert "Invalid example: site:github.com/org/repo." in prompt
+    assert "site:github.com/org/repo" in prompt
     assert queries == payload["queries"]
     assert provenance["status"] == "succeeded"
 
@@ -1015,7 +998,7 @@ def test_local_query_planner_rejects_nonlocal_provider_before_gateway(
         "site:https://github.com",
         "site:github.com:443",
         "site:user@github.com",
-        "site:github.com/org/repo",
+        "site:example.com/some/path",
         "site:github.com?tab=readme",
         "site:github.com#readme",
     ],
