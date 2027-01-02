@@ -45,6 +45,7 @@ from .candidate_policy_service import (
 from .exact_source_authority import candidate_identity_map, requirement_candidate_groups
 from .orchestrator import _minimum_authoritative_source_target
 from .read_models import CandidateOccurrenceRecord
+from .plan_recency import plan_query_recency_tbs
 from .recency import normalize_recency_window
 from .run_budget_authority import (
     load_persisted_candidate_budget,
@@ -282,11 +283,11 @@ def _query_coverage_items(
         )
         if target in coverage_by_subject
     ]
-    for field, item_type in (
-        ("intended_source_classes", "source_requirement"),
-        ("freshness_requirement", "freshness_requirement"),
+    for fields, item_type in (
+        (("intended_source_classes", "intended_source_class"), "source_requirement"),
+        (("freshness_requirement",), "freshness_requirement"),
     ):
-        if query.get(field):
+        if any(query.get(field) for field in fields):
             targets.extend(
                 str(item["coverage_item_id"])
                 for item in context.get("coverage_items", [])
@@ -627,6 +628,22 @@ class DeterministicPlannedAcquisitionStage:
             try:
                 # Search is discovery-only. Semantic facet/purpose is metadata and
                 # can never select a provider scrape operation.
+                query_tbs = query.get("tbs")
+                if (
+                    not query_tbs
+                    and plan_query_id is None
+                    and query.get("freshness_requirement")
+                ):
+                    query_tbs = plan_query_recency_tbs(query)
+                query_sources = str(query.get("sources") or "").strip() or "web"
+                query_categories = str(query.get("categories") or "").strip() or None
+                extra_search_kwargs: dict[str, Any] = {}
+                if query_sources != "web":
+                    extra_search_kwargs["sources"] = query_sources
+                if query_categories:
+                    extra_search_kwargs["categories"] = query_categories
+                if query_tbs:
+                    extra_search_kwargs["tbs"] = str(query_tbs)
                 if batch_selection:
                     result = self.acquisition_service.execute_search(
                         run_id,
@@ -638,6 +655,7 @@ class DeterministicPlannedAcquisitionStage:
                         limit=caps.results_per_branch,
                         selection_limit=selection_limit,
                         defer_selection=True,
+                        **extra_search_kwargs,
                     )
                 else:
                     result = self.acquisition_service.execute_search(
@@ -649,6 +667,7 @@ class DeterministicPlannedAcquisitionStage:
                         idempotency_key=key,
                         limit=caps.results_per_branch,
                         selection_limit=selection_limit,
+                        **extra_search_kwargs,
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("acquisition query failed: %s — %s", query_text, exc)

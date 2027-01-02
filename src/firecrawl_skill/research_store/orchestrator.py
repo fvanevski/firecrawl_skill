@@ -43,8 +43,10 @@ from .candidate_budget_outcomes import CandidateBudgetHardRejected
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
 from .evidence_lock import lock_evidence
-from .publication_scope import CODE_HOSTS, publication_scope
+from .publication_scope import publication_scope
 from .query_policy import (
+    _drop_code_host_sweep_queries,
+    materialize_followup_queries,
     questions_as_written,
     parse_query_structure,
     semantic_query_proposals,
@@ -1158,7 +1160,7 @@ class CoverageReviewStage:
         # the official primary sites, synthesize concise site:<domain> + owner
         # follow-up queries deterministically without an extra LLM call.
         if not unresolved_semantic_ids and official_queries:
-            return official_queries
+            return materialize_followup_queries(spec_model, official_queries)
 
         if (
             later_wave_available
@@ -1205,8 +1207,8 @@ class CoverageReviewStage:
             if site_lines:
                 topic += (
                     "\nKnown official primary sites for missing primary citations "
-                    "(use site:<domain> for publisher hosts and use the owner and "
-                    "repository as search terms for code hosts):\n- "
+                    "(use site:<domain> for publisher hosts and "
+                    "site:<host>/<owner>/<repo> for specific code-host repositories):\n- "
                     + "\n- ".join(site_lines)
                 )
         if executed_queries:
@@ -1241,14 +1243,7 @@ class CoverageReviewStage:
                 "local semantic adaptive planner produced no authorized queries: "
                 + detail
             )
-        queries = [
-            query
-            for query in queries
-            if not CODE_HOSTS.intersection(
-                site.removeprefix("www.")
-                for site in parse_query_structure(query["query"])["domain_restrictions"]
-            )
-        ]
+        queries = _drop_code_host_sweep_queries(queries)
         fresh = [
             query for query in queries if _query_key(query["query"]) not in already_run
         ]
@@ -1267,7 +1262,9 @@ class CoverageReviewStage:
                 for query in questions_as_written(spec_model, len(spec_model.questions))
                 if _query_key(query["query"]) not in already_run
             ]
-        return (fresh or queries)[:remaining_branches]
+        return materialize_followup_queries(
+            spec_model, (fresh or queries)[:remaining_branches]
+        )
 
 
 class TerminalStage:

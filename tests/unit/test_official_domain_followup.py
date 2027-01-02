@@ -112,8 +112,11 @@ def test_repository_scope_survives_binding_and_strategy_query_generation() -> No
     )
     assert len(queries) == 1
     assert queries[0]["query"].split()[0] == "site:github.com/github/docs"
+    assert parse_query_structure(queries[0]["query"])["domain_restrictions"] == [
+        "github.com/github/docs"
+    ]
     with pytest.raises(ValueError):
-        parse_query_structure(queries[0]["query"])
+        parse_query_structure(queries[0]["query"], allow_repository_sites=False)
 
 
 def test_followup_uses_owner_query_for_an_unscoped_code_host() -> None:

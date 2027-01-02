@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -21,6 +22,7 @@ from firecrawl_skill.research_domain.models import (
 
 from .authorized_semantic import call_local_structured
 from .publication_scope import CODE_HOSTS, publication_scope
+from .plan_recency import plan_query_recency_tbs
 from .semantic_service import SemanticCallService, allow_only_ids
 
 logger = logging.getLogger(__name__)
@@ -32,12 +34,18 @@ QUERY_PLANNER_SYSTEM_PROMPT = (
     "Use only persisted question/claim IDs supplied in the ResearchSpec. "
     "Do not decide or emit freshness, dates, recency/provider parameters, "
     "domain-neutral truth, deterministic IDs, lifecycle state, scrape "
-    "admission, numeric priority, or budget policy. You may include literal "
-    "site: or -site: syntax when semantically useful. Each site: or -site: "
-    "operand must be a bare domain/hostname only; path, query, and fragment "
-    "components are prohibited. Valid examples: site:github.com and "
-    "-site:example.com. Invalid example: site:github.com/org/repo. Use at most "
-    "one positive site: operator per query; never combine site: operators with "
+    "admission, numeric priority, or budget policy. "
+    "Search craft: write 4-10 crisp keywords without conversational filler; "
+    'use exact quotes ("...") for technical identifiers, error codes, or exact titles; '
+    "pair an unscoped query with an authoritative site: query when helpful; "
+    "use -site: only to exclude known noise; list your highest-priority query first. "
+    "You may include literal site:, -site:, filetype:, or intitle: syntax when "
+    "semantically useful. Each non-code-host site: or -site: operand must be a "
+    "bare domain/hostname only (path, query, and fragment components are prohibited). "
+    "For code hosts (github.com, gitlab.com), repository-scoped site:github.com/org/repo "
+    "is allowed, while bare site:github.com sweeps are prohibited. "
+    "Valid examples: site:python.org, site:github.com/redis/redis, and -site:medium.com. "
+    "Use at most one positive site: operator per query; never combine site: operators with "
     "OR (emit separate queries for multiple domains). Application "
     "code parses that syntax and owns its meaning."
 )
@@ -46,6 +54,35 @@ _MAX_SITE_OPERATORS = 4
 _SITE_FORBIDDEN_URL_SYNTAX = frozenset("/:?#@")
 _APP_OWNED_OPERATORS = frozenset(
     {"after", "before", "daterange", "tbs", "qdr", "source", "sort", "when"}
+)
+_UNSUPPORTED_SEARCH_OPERATORS = frozenset(
+    {
+        "cache",
+        "related",
+        "info",
+        "link",
+        "inurl",
+        "allinurl",
+        "allintitle",
+        "intext",
+        "allintext",
+        "inanchor",
+        "allinanchor",
+        "define",
+        "stocks",
+        "weather",
+        "map",
+        "movie",
+        "book",
+        "ext",
+    }
+)
+_ALLOWED_AUXILIARY_OPERATORS = frozenset({"filetype", "intitle"})
+_STRIPPABLE_OPERATORS = (
+    frozenset({"site"})
+    | _APP_OWNED_OPERATORS
+    | _UNSUPPORTED_SEARCH_OPERATORS
+    | _ALLOWED_AUXILIARY_OPERATORS
 )
 _APPLICATION_SEMANTIC_FIELDS = frozenset(
     {"intended_source_class", "expected_organizations", "expected_contribution"}
@@ -195,6 +232,11 @@ def _canonicalize_planner_site_paths(query: str) -> str:
         host, separator, path = value.partition("/")
         if not separator or not path:
             return match.group(0)
+        # Preserve valid repository-scoped code-host syntax (e.g. site:github.com/org/repo).
+        if not match.group("negative"):
+            scope = publication_scope(value, allow_bare=True)
+            if scope is not None and scope.repository:
+                return f"{match.group('prefix')}site:{scope.site}"
         try:
             domain = _normalize_domain(host)
         except ValueError:
@@ -257,13 +299,16 @@ def _split_or_site_proposals(
 
 
 def parse_query_structure(
-    query: str, *, allow_repository_sites: bool = False
+    query: str, *, allow_repository_sites: bool = True
 ) -> dict[str, Any]:
     """Parse deterministic search structure from query text itself.
 
-    The parser recognizes positive and negative ``site:`` operators. Provider
-    recency/time operators are rejected because those values are materialized
-    from persisted ResearchSpec/discovery policy, never model text.
+    The parser recognizes positive and negative ``site:`` operators (including
+    repository-scoped ``site:github.com/org/repo`` / ``site:gitlab.com/org/repo``)
+    and allows verified safe operators (``filetype:``, ``intitle:``) plus
+    colon-bearing domain identifiers (``arXiv:...``, ``doi:...``, ``RFC:...``,
+    ``CVE:...``). Provider recency/time operators and unsupported search
+    operators are rejected.
     """
 
     text = _normalize_query(query)
@@ -278,8 +323,14 @@ def parse_query_structure(
             raise ValueError(
                 f"query contains application-owned search operator {name}:"
             )
-        if name != "site":
+        if name in _UNSUPPORTED_SEARCH_OPERATORS:
             raise ValueError(f"query contains unsupported search operator {name}:")
+        if name in _ALLOWED_AUXILIARY_OPERATORS:
+            continue
+        if name != "site":
+            # Colon-bearing domain identifiers such as arXiv:2401.12345,
+            # doi:10.1000/xyz, RFC:9113, CVE:2024-3094 are literal query terms.
+            continue
         scope = (
             publication_scope(value, allow_bare=True)
             if allow_repository_sites and not match.group("negative") and "/" in value
@@ -312,11 +363,14 @@ def _strip_search_operators(value: str) -> str:
         raw_value = match.group("value")
         if name in {"http", "https"} and raw_value.startswith("//"):
             return match.group(0)
+        if name not in _STRIPPABLE_OPERATORS:
+            return match.group(0)
         return match.group("prefix")
 
     stripped = _ANY_OPERATOR_RE.sub(_replace, text)
-    stripped = re.sub(r"\(\s*(?:(?:OR|AND)\s*)*\)", " ", stripped, flags=re.IGNORECASE)
-    stripped = re.sub(r"(?i)(?:^|\s)(?:OR|AND)(?=\s|$)", " ", stripped)
+    stripped = re.sub(r"\(\s*(?:(?:OR|AND)\s*)*\)", " ", stripped)
+    # Strip only uppercase boolean operators so English "and"/"or" survive intact.
+    stripped = re.sub(r"(?:^|\s)(?:OR|AND)(?=\s|$)", " ", stripped)
     stripped = " ".join(stripped.replace("(", " ").replace(")", " ").split())
     return stripped.strip(" -") or "research objective"
 
@@ -580,6 +634,29 @@ def _non_narrowing_branch_index(canonical: Sequence[Mapping[str, Any]]) -> int:
     )
 
 
+def _fallback_replacement_index(canonical: Sequence[Mapping[str, Any]]) -> int:
+    """Pick the lowest-priority duplicate-target query to replace with fallback."""
+    target_counts: dict[tuple[str, str], int] = {}
+    for item in canonical:
+        for qid in item.get("target_question_ids", ()):
+            key = ("q", str(qid))
+            target_counts[key] = target_counts.get(key, 0) + 1
+        for cid in item.get("target_claim_ids", ()):
+            key = ("c", str(cid))
+            target_counts[key] = target_counts.get(key, 0) + 1
+    for index in range(len(canonical) - 1, -1, -1):
+        targets = [
+            *(
+                ("q", str(qid))
+                for qid in canonical[index].get("target_question_ids", ())
+            ),
+            *(("c", str(cid)) for cid in canonical[index].get("target_claim_ids", ())),
+        ]
+        if targets and all(target_counts.get(target, 0) > 1 for target in targets):
+            return index
+    return len(canonical) - 1
+
+
 def materialize_query_plan(
     spec: ResearchSpec,
     proposals: Sequence[Mapping[str, Any]],
@@ -590,9 +667,8 @@ def materialize_query_plan(
 ) -> dict[str, Any]:
     """Materialize semantic query proposals into authoritative SearchPlan data.
 
-    Proposal traversal order is never authoritative. The complete bounded
-    semantic set is validated first, canonicalized, and sorted before numeric
-    priority or persisted query order is assigned.
+    The complete bounded semantic set is validated and canonicalized while
+    preserving the planner's emitted priority order.
     """
 
     if (
@@ -610,12 +686,11 @@ def materialize_query_plan(
     }
     validate_query_proposal_payload(payload, spec, max_queries=max_queries)
     canonical = [_canonical_semantic_proposal(item) for item in normalized]
-    canonical.sort(key=_proposal_sort_key)
 
     # A model flag cannot make a query "neutral". If every actual query is
     # positively domain-scoped, reserve one bounded branch for a real unscoped
-    # fallback derived from the persisted ResearchSpec. Which scoped query is
-    # displaced is determined only after canonical ordering, never model order.
+    # fallback derived from the persisted ResearchSpec without dropping unique
+    # question coverage when a duplicate-question scoped query can be replaced.
     if all(
         parse_query_structure(str(item["query"]))["is_domain_scoped"]
         for item in canonical
@@ -624,8 +699,7 @@ def materialize_query_plan(
         if len(canonical) < max_queries:
             canonical.append(fallback)
         else:
-            canonical[-1] = fallback
-        canonical.sort(key=_proposal_sort_key)
+            canonical[_fallback_replacement_index(canonical)] = fallback
 
     freshness = asdict(discovery_window)
     unbounded = asdict(
@@ -842,12 +916,90 @@ def semantic_query_proposals(
     return queries, {"status": "succeeded", **provenance}
 
 
+def materialize_followup_queries(
+    spec: ResearchSpec,
+    proposals: Sequence[Mapping[str, Any]],
+    *,
+    discovery_window: TimeWindow | None = None,
+    evaluated_at: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Attach Round-1-equivalent temporal/coverage metadata to Round-2 queries.
+
+    Round-2 adaptive and official follow-up queries run with ``plan_query_id=None``,
+    so without explicit ``freshness_requirement``, ``tbs``, and plural
+    ``intended_source_classes``, they silently drop recency windows and lose
+    source/freshness coverage linkage.
+    """
+    if discovery_window is not None:
+        effective_window = discovery_window
+    else:
+        from .smart_objective_intent import discovery_window_from_spec
+
+        effective_window = discovery_window_from_spec(
+            spec,
+            evaluated_at=evaluated_at or datetime.now(timezone.utc),
+        )
+    basis = _resolved_temporal_basis(spec)
+    unbounded = asdict(
+        TimeWindow(
+            start=None,
+            end=None,
+            description="non-narrowing discovery; local temporal authority remains decisive",
+            uncertainty="none",
+        )
+    )
+    use_bounded = (
+        basis
+        in {
+            TemporalBasis.PUBLICATION_WITHIN,
+            TemporalBasis.PUBLICATION_OR_UPDATE_WITHIN,
+            TemporalBasis.CONJUNCTIVE,
+        }
+        and effective_window is not None
+        and bool(effective_window.start or effective_window.end)
+    )
+    query_freshness = asdict(effective_window) if use_bounded else unbounded
+    tbs = (
+        plan_query_recency_tbs({"freshness_requirement": query_freshness})
+        if use_bounded
+        else None
+    )
+
+    materialized: list[dict[str, Any]] = []
+    for raw in proposals:
+        item = dict(raw)
+        query_text = str(item.get("query") or "").strip()
+        if not query_text:
+            continue
+        parsed = parse_query_structure(query_text, allow_repository_sites=True)
+        classes = item.get("intended_source_classes")
+        if isinstance(classes, list) and classes:
+            intended_classes = [str(c).strip() for c in classes if str(c).strip()]
+        else:
+            single = str(item.get("intended_source_class") or "").strip()
+            intended_classes = [single] if single else []
+        item.update(
+            {
+                "query": parsed["query"],
+                "domain_restrictions": parsed["domain_restrictions"],
+                "negative_terms": parsed["negative_terms"],
+                "is_domain_scoped": parsed["is_domain_scoped"],
+                "intended_source_classes": intended_classes,
+                "freshness_requirement": query_freshness,
+                "tbs": tbs,
+            }
+        )
+        materialized.append(item)
+    return materialized
+
+
 __all__ = [
     "QUERY_PLANNER_SYSTEM_PROMPT",
     "QUERY_PROPOSAL_SCHEMA",
     "QUERY_PROPOSAL_SCHEMA_VERSION",
     "deterministic_unscoped_proposal",
     "is_query_proposal_schema",
+    "materialize_followup_queries",
     "materialize_query_plan",
     "parse_query_structure",
     "semantic_query_proposals",
