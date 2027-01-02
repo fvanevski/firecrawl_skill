@@ -21,6 +21,7 @@ from firecrawl_skill.research_domain.models import (
 from firecrawl_skill.research_store.assessment.binding import _extract_primary_hint
 from firecrawl_skill.research_store.orchestrator import (
     CoverageReviewStage,
+    _concise_query_terms,
     _official_domain_follow_up_queries,
 )
 from firecrawl_skill.research_store.query_policy import parse_query_structure
@@ -239,6 +240,24 @@ def test_merged_followup_gives_each_question_terms_within_the_budget() -> None:
     assert all(
         term in queries[0]["query"]
         for term in ("maxmemory-policy", "InnoDB", "node.js", "2024")
+    )
+
+
+def test_long_names_leave_room_for_later_hints() -> None:
+    terms = _concise_query_terms(
+        "What did North American Power Company report?",
+        "What did Central European Research Institute publish?",
+        "What changed in 2024 for maxmemory-policy?",
+    )
+    assert "North American Power Company" in terms
+    assert "publish" in terms
+    assert "2024" in terms or "maxmemory-policy" in terms
+    assert len(terms.split()) <= 8
+
+
+def test_followup_terms_preserve_symbolic_language_names() -> None:
+    assert {"C++", "C#", "2024"} <= set(
+        _concise_query_terms("What changed in C++ and C# in 2024?").split()
     )
 
 

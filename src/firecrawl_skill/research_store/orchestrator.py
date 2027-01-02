@@ -576,7 +576,7 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "documentation",
     }
 )
-_TERM_RE = re.compile(r"[\w.-]+")
+_TERM_RE = re.compile(r"[\w.-]+(?:\+\+|#)?")
 _YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 
 
@@ -603,7 +603,7 @@ def _ranked_followup_terms(text: str) -> list[list[str]]:
         key=lambda group: (
             not bool(_YEAR_RE.fullmatch(group[0])),
             not any(
-                any(ch in token for ch in "_.-")
+                any(ch in token for ch in "_.-+#")
                 or any(ch.isupper() for ch in token[1:])
                 for token in group
             ),
@@ -614,20 +614,28 @@ def _ranked_followup_terms(text: str) -> list[list[str]]:
 
 def _concise_query_terms(*texts: str, max_terms: int = 8) -> str:
     """Give each hint a turn, preserving proper names within the word limit."""
-    pools = [iter(_ranked_followup_terms(text)) for text in texts]
+    pools = [groups for text in texts if (groups := _ranked_followup_terms(text))]
     tokens: list[str] = []
     seen: set[str] = set()
     while pools and len(tokens) < max_terms:
-        active = []
-        for pool in pools:
-            for group in pool:
+        before = len(tokens)
+        for index, pool in enumerate(pools):
+            remaining = max_terms - len(tokens)
+            reserve = min(len(pools) - index - 1, remaining - 1)
+            for group_index, group in enumerate(pool):
                 key = " ".join(group).casefold()
-                if key not in seen and len(tokens) + len(group) <= max_terms:
+                if (
+                    key not in seen
+                    and len(group) <= remaining - reserve
+                    and remaining > 0
+                ):
                     tokens.extend(group)
                     seen.add(key)
-                    active.append(pool)
+                    pool.pop(group_index)
                     break
-        pools = active
+        if len(tokens) == before:
+            break
+        pools = [pool for pool in pools if pool]
     return " ".join(tokens)
 
 
@@ -1140,10 +1148,16 @@ class CoverageReviewStage:
         if (
             later_wave_available
             and remaining_branches > 1
-            and not official_queries
             and needs_comparative_source_follow_up(spec_model)
         ):
             remaining_branches -= 1
+            # Use this wave for unresolved answers. An official query belongs in
+            # this wave if it can also help answer one of those open questions.
+            official_queries = [
+                query
+                for query in official_queries
+                if unresolved_semantic_ids.intersection(query["target_question_ids"])
+            ]
 
         # The planner sees only the unanswered questions and claims. Given the
         # whole ResearchSpec it searches for everything again.

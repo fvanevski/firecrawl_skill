@@ -17,6 +17,8 @@ from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
+from publicsuffixlist import PublicSuffixList
+
 from ...domain import utcnow
 from ...provider_preflight import (
     BoundedSubprocessRunner,
@@ -36,22 +38,7 @@ from ..models import SearchAdapterResult
 from .page_fallback import READ_BY, NoPage, PageFallback, refused_firecrawl
 
 _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
-_TWO_PART_PUBLIC_SUFFIXES = frozenset(
-    {
-        "gc.ca",
-        "co.uk",
-        "org.uk",
-        "gov.uk",
-        "ac.uk",
-        "com.au",
-        "gov.au",
-        "edu.au",
-        "co.jp",
-        "go.jp",
-        "co.nz",
-        "com.br",
-    }
-)
+_PUBLIC_SUFFIXES = PublicSuffixList()
 MAX_FIRECRAWL_ELAPSED_FOR_FALLBACK_SECONDS = 20.0
 COMBINED_FALLBACK_BUDGET_SECONDS = 22.0
 
@@ -67,12 +54,7 @@ def _registrable_domain(url_or_host: str) -> str:
         return ip_address(host).compressed
     except ValueError:
         pass
-    parts = [p for p in host.split(".") if p]
-    if len(parts) <= 2:
-        return host
-    if ".".join(parts[-2:]) in _TWO_PART_PUBLIC_SUFFIXES and len(parts) >= 3:
-        return ".".join(parts[-3:])
-    return ".".join(parts[-2:])
+    return _PUBLIC_SUFFIXES.privatesuffix(host) or host
 
 
 class _DomainScrapeBreaker:
@@ -81,7 +63,7 @@ class _DomainScrapeBreaker:
     def __init__(self) -> None:
         self._condition = threading.Condition()
         self._scrape_probing = False
-        self._scrape_worked = False
+        self._scrape_probe_finished = False
         self._blocked_status: int | None = None
         self._fallback_probing = False
         self._fallback_worked: bool | None = None
@@ -92,7 +74,11 @@ class _DomainScrapeBreaker:
         with self._condition:
             self._condition.wait_for(lambda: not self._scrape_probing)
             host_failed = host in self._transport_failed_hosts
-            if self._blocked_status is not None or host_failed or self._scrape_worked:
+            if (
+                self._blocked_status is not None
+                or host_failed
+                or self._scrape_probe_finished
+            ):
                 return False, self._blocked_status, host_failed
             self._scrape_probing = True
             return True, None, False
@@ -119,7 +105,14 @@ class _DomainScrapeBreaker:
                 ):
                     self._transport_failed_hosts.add(host)
                 if probing:
-                    self._scrape_worked = outcome.classification == "suitable"
+                    # A provider outage says nothing about the site. Let sibling
+                    # reads run concurrently so all-page outage detection can finish.
+                    self._scrape_probe_finished = (
+                        outcome.classification == "suitable"
+                        or firecrawl_is_unreachable(result.transport_error)
+                        or firecrawl_gave_no_reply(result.transport_error)
+                        or bool(result.transport_metadata.get("timeout_reason"))
+                    )
                     if result.http_status in (403, 429):
                         self._blocked_status = result.http_status
             finally:

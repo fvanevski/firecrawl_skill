@@ -27,7 +27,7 @@ from firecrawl_skill.research_store.budget_policy import (
     DEFAULT_POLICY,
     conservative_research_spec,
 )
-from firecrawl_skill.research_store.stages import StageOutcome
+from firecrawl_skill.research_store.stages import ContextKeys, StageOutcome
 
 
 class _Uow:
@@ -297,6 +297,42 @@ def test_follow_ups_never_read_past_the_successful_page_limit() -> None:
     assert len(read) + len(more) <= 6
 
 
+def test_comparative_discovery_keeps_an_extraction_slot_for_the_official_wave() -> None:
+    run = _Run(
+        {
+            name: _pages(name)
+            for name in ("port", "databases", "policy", "missing", "official")
+        },
+        ["port", "databases", "policy"],
+        max_search_branches=5,
+    )
+    spec = serialize_model(conservative_research_spec("compare defaults", "general"))
+    spec["entities"] = ["Redis", "Valkey"]
+    spec["questions"] = [
+        {**spec["questions"][0], "question_id": qid, "text": topic}
+        for qid, topic in zip(
+            run.questions, ("port", "databases", "policy"), strict=True
+        )
+    ]
+    run.context.update(spec=spec, _max_adaptive_cycles=3)
+    initial = run.round()
+    run.finish_reading()
+
+    run.context[ContextKeys.WAVE_COUNT] = 1
+    run.follow_up("missing")
+    discovery = run.round()
+    run.finish_reading()
+
+    run.context[ContextKeys.WAVE_COUNT] = 2
+    run.follow_up("missing", "official")
+    official = run.round()
+
+    assert initial and discovery
+    assert run.search.calls == ["port", "databases", "policy", "missing", "official"]
+    assert len(official) == 1
+    assert official[0].startswith("https://official")
+
+
 def test_searches_together_stay_within_the_candidate_limit() -> None:
     run = _Run(
         {name: _pages(name, 25) for name in "abc"},
@@ -327,6 +363,7 @@ def _follow_up(
     missing: tuple[str, ...] = (DATABASES,),
     *,
     later_wave_available: bool = False,
+    missing_primary_hints: tuple[dict[str, Any], ...] = (),
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec = serialize_model(conservative_research_spec("Redis defaults", "general"))
     spec["questions"] = [
@@ -364,6 +401,7 @@ def _follow_up(
         executed_queries=executed,
         max_search_branches=3,
         later_wave_available=later_wave_available,
+        missing_primary_hints=missing_primary_hints,
     )
     return queries, seen
 
@@ -454,6 +492,27 @@ def test_a_generic_comparison_follow_up_leaves_one_search_for_the_next_wave(
     )
     assert seen["max_queries"] == 1
     assert len(queries) == 1
+
+
+def test_an_unrelated_official_hint_does_not_take_the_discovery_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, seen = _follow_up(
+        monkeypatch,
+        [_proposal("redis port", PORT), _proposal("redis database count", DATABASES)],
+        {"redis defaults"},
+        missing=(PORT, DATABASES),
+        later_wave_available=True,
+        missing_primary_hints=(
+            {
+                "question_id": LICENSE,
+                "question": "Which license?",
+                "sites": ["redis.io"],
+            },
+        ),
+    )
+    assert seen["max_queries"] == 1
+    assert [q["query"] for q in queries] == ["redis port"]
 
 
 def test_direct_exact_source_is_scheduled_before_any_web_search() -> None:

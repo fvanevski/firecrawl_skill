@@ -438,6 +438,25 @@ def test_required_exact_source_is_read_after_a_sibling_refusal(
     assert result.transport_metadata["preflight"]["classification"] == "suitable"
 
 
+@pytest.mark.parametrize("suffix", ["github.io", "gov.uk"])
+def test_a_hard_refusal_does_not_block_other_tenants(
+    service: Service, firecrawl: Any, suffix: str
+) -> None:
+    service.reply = _solved("Forbidden", status=403)
+    firecrawl(
+        "status = 403 if 'alpha.' in sys.argv[2] else 200\n"
+        "    print(json.dumps({'markdown': 'Evidence ' * 200, 'metadata': {'statusCode': status}}))"
+    )
+    adapter = BoundedFirecrawlSearchAdapter()
+    assert adapter.scrape_url(f"https://alpha.{suffix}/one").http_status == 403
+    sibling = adapter.scrape_url(f"https://docs.alpha.{suffix}/two")
+    assert (
+        sibling.transport_metadata["preflight"]["reason_code"]
+        == "domain_scrape_blocked"
+    )
+    assert adapter.scrape_url(f"https://beta.{suffix}/three").http_status == 200
+
+
 def test_healthy_domain_runs_sibling_scrapes_in_parallel() -> None:
     siblings = threading.Barrier(2)
     reply = json.dumps(
@@ -460,6 +479,28 @@ def test_healthy_domain_runs_sibling_scrapes_in_parallel() -> None:
         )
 
     assert [result.http_status for result in results] == [200, 200]
+
+
+def test_siblings_do_not_serialize_after_the_provider_stops_replying() -> None:
+    siblings = threading.Barrier(2)
+
+    def run_command(cmd: list[str], *, timeout: float) -> tuple[int, bytes, str]:
+        if not cmd[2].endswith("/probe"):
+            siblings.wait(2)
+        return 1, b"", "Request failed with status code 503"
+
+    adapter = BoundedFirecrawlSearchAdapter(runner=run_command)
+    adapter.scrape_url("https://www.example.test/probe")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                adapter.scrape_url,
+                ["https://www.example.test/a", "https://docs.example.test/b"],
+            )
+        )
+    assert all(
+        "status code 503" in (result.transport_error or "") for result in results
+    )
 
 
 def test_fallback_skipped_when_firecrawl_already_burned_budget(

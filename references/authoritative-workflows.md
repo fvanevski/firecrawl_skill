@@ -33,7 +33,8 @@ when the remaining search budget requires a combined query.
 Comparisons with three or more questions and a primary-source requirement can
 keep two searches for follow-up when the run has room for three acquisition
 rounds. This leaves room to resolve a missing answer and then search for its
-official source if claim checking still finds a gap.
+official source if claim checking still finds a gap. The intermediate round also
+holds back a page read when the final round has a search branch available.
 
 ## One process at a time
 

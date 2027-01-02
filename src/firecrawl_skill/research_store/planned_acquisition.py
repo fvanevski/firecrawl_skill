@@ -15,6 +15,9 @@ from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID, uuid4
 
+from firecrawl_skill.research_domain import load_model
+from firecrawl_skill.research_domain.models import ResearchSpec
+
 from .acquisition.candidate_ranking import (
     CandidateBudget,
     classify_url,
@@ -29,7 +32,7 @@ from .run_pauses import SEARCHES_REJECTED, may_pause
 from .run_service import ResearchRunService
 from .strategy_service import StrategyRevisionService
 from .acquisition.temporal_acquisition import TemporalAcquisitionService
-from .budget_policy import ResourceCaps
+from .budget_policy import ResourceCaps, needs_comparative_source_follow_up
 from .candidate_budget_outcomes import (
     CandidateBudgetAdmissionContext,
     CandidateBudgetHardRejected,
@@ -723,24 +726,30 @@ class DeterministicPlannedAcquisitionStage:
             ):
                 report_outage(failed_service, reason)
 
-        follow_up_possible = (
-            not follow_up_pending and len(executed_queries) < caps.max_search_branches
-        )
-        chosen = _share_pages(
-            searches,
-            already_scheduled=scheduled_candidates,
-            outstanding_requirement_ids=outstanding_exact_requirement_ids,
-            page_room=page_room,
-            held_back=(
-                min(
+        held_back = 0
+        if len(executed_queries) < caps.max_search_branches:
+            if not follow_up_pending:
+                held_back = min(
                     authority.effective_max_extraction_attempts
                     * _FOLLOW_UP_PAGE_PERCENT
                     // 100,
                     max(0, page_room - source_target),
                 )
-                if follow_up_possible
-                else 0
-            ),
+            elif page_room > 1 and (
+                int(context.get(ContextKeys.WAVE_COUNT) or 0) + 1
+                < int(context.get("_max_adaptive_cycles") or 0)
+            ):
+                spec = load_model(dict(context["spec"]))
+                if isinstance(
+                    spec, ResearchSpec
+                ) and needs_comparative_source_follow_up(spec):
+                    held_back = 1
+        chosen = _share_pages(
+            searches,
+            already_scheduled=scheduled_candidates,
+            outstanding_requirement_ids=outstanding_exact_requirement_ids,
+            page_room=page_room,
+            held_back=held_back,
         )
         for search, cand in chosen:
             cid_str = str(cand.candidate_id)
