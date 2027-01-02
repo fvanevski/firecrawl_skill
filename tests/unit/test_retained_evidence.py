@@ -560,3 +560,98 @@ def test_with_retained_assets_caps_carried_over_passages_and_drops_mirrors() -> 
     # Both queries share the carried-over cap fairly via (rank, query_index) order.
     assert "https://q0-1.example/page" in urls
     assert "https://q1-1.example/page" in urls
+
+
+def test_document_block_preview_handles_markdown_trailing_newlines_losslessly() -> None:
+    from firecrawl_skill.research_store.derivation_admin import (
+        _reconstruct_block_text,
+    )
+    from firecrawl_skill.research_store.parsing.markdown_parser import MarkdownParser
+    from firecrawl_skill.research_store.postgres_corpus import (
+        _DOCUMENT_BLOCK_PREVIEW_CHARS,
+        _document_block_stored_text,
+    )
+
+    long_para = "word " * 120 + "end."
+    short_para = "Short paragraph."
+    long_list_body = "item " * 120 + "tail."
+    markdown = (
+        f"# Title\n\n{short_para}\n\n{long_para}\n\n- {long_list_body}\n\n"
+        f"{long_para}\r\n"
+    )
+
+    parsed = MarkdownParser().parse(markdown.encode("utf-8"))
+    paragraphs = [b for b in parsed.blocks if b.block_type == "paragraph"]
+    list_items = [b for b in parsed.blocks if b.block_type == "list_item"]
+    assert len(paragraphs) == 3
+    assert len(list_items) == 1
+
+    # Short paragraph with trailing newline stays exact and does not gain "\n" on reconstruct.
+    short_block = paragraphs[0]
+    assert short_block.char_start is not None and short_block.char_end is not None
+    assert short_block.char_end - short_block.char_start == len(short_block.text) + 1
+    short_stored = _document_block_stored_text(
+        short_block.text,
+        normalized_text=markdown,
+        char_start=short_block.char_start,
+        char_end=short_block.char_end,
+    )
+    assert short_stored == short_para
+    assert (
+        _reconstruct_block_text(
+            short_stored, markdown, short_block.char_start, short_block.char_end
+        )
+        == short_para
+    )
+
+    # Long LF paragraph is truncated to 240 chars and reconstructed losslessly.
+    lf_block = paragraphs[1]
+    lf_stored = _document_block_stored_text(
+        lf_block.text,
+        normalized_text=markdown,
+        char_start=lf_block.char_start,
+        char_end=lf_block.char_end,
+    )
+    assert len(lf_stored) == _DOCUMENT_BLOCK_PREVIEW_CHARS
+    assert (
+        _reconstruct_block_text(
+            lf_stored, markdown, lf_block.char_start, lf_block.char_end
+        )
+        == long_para
+    )
+
+    # Direct CRLF slice where block.text has no trailing \r also truncates and
+    # reconstructs losslessly, while a block whose text ends with \r is kept intact.
+    crlf_doc = f"{long_para}\r\n"
+    crlf_stored = _document_block_stored_text(
+        long_para,
+        normalized_text=crlf_doc,
+        char_start=0,
+        char_end=len(crlf_doc),
+    )
+    assert len(crlf_stored) == _DOCUMENT_BLOCK_PREVIEW_CHARS
+    assert _reconstruct_block_text(crlf_stored, crlf_doc, 0, len(crlf_doc)) == long_para
+    cr_block = paragraphs[2]
+    assert cr_block.text.endswith("\r")
+    assert (
+        _document_block_stored_text(
+            cr_block.text,
+            normalized_text=markdown,
+            char_start=cr_block.char_start,
+            char_end=cr_block.char_end,
+        )
+        == cr_block.text
+    )
+
+    # List item whose raw slice starts with "- " does NOT match rstrip("\r\n")
+    # so its full text is preserved untouched.
+    list_block = list_items[0]
+    assert (
+        _document_block_stored_text(
+            list_block.text,
+            normalized_text=markdown,
+            char_start=list_block.char_start,
+            char_end=list_block.char_end,
+        )
+        == list_block.text
+    )

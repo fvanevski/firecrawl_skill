@@ -25,9 +25,11 @@ from .ingestion_batch_semantics import (
 from .read_models import ExtractedAssetRecord
 
 # When a block's exact text is recoverable from documents.normalized_text via
-# [char_start:char_end], store only a 240-char preview in document_blocks.text
-# (sufficient for inspect_asset's 160-char outline previews; derivation_admin
-# reconstructs full block text from documents.normalized_text when normalizing).
+# [char_start:char_end] (allowing trailing line endings included by
+# splitlines(keepends=True)), store only a 240-char preview in
+# document_blocks.text (sufficient for inspect_asset's 160-char outline
+# previews; derivation_admin reconstructs full block text from
+# documents.normalized_text when normalizing).
 _DOCUMENT_BLOCK_PREVIEW_CHARS = 240
 
 
@@ -43,7 +45,7 @@ def _document_block_stored_text(
         and char_start is not None
         and char_end is not None
         and 0 <= char_start <= char_end <= len(normalized_text)
-        and normalized_text[char_start:char_end] == text
+        and normalized_text[char_start:char_end].rstrip("\r\n") == text
     ):
         return text[:_DOCUMENT_BLOCK_PREVIEW_CHARS]
     return text

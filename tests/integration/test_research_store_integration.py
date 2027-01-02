@@ -103,7 +103,19 @@ def prepared_database():
         cursor.execute("SELECT version_num FROM alembic_version")
         row0 = cursor.fetchone()
         assert row0 is not None
-        assert row0[0] == "0050_drop_normalized_markdown"
+        assert row0[0] == "0051_trim_blocks_and_indexes"
+        cursor.execute(
+            """SELECT to_regclass('blocks_document_idx'),
+            to_regclass('chunks_document_idx'),
+            to_regclass('document_blocks_document_id_ordinal_key'),
+            to_regclass('chunks_derivation_key')"""
+        )
+        idx_row = cursor.fetchone()
+        assert idx_row is not None
+        assert idx_row[0] is None
+        assert idx_row[1] is None
+        assert idx_row[2] is not None
+        assert idx_row[3] is not None
 
 
 def test_exact_source_coverage_item_persists_after_migration(service):
@@ -5346,3 +5358,51 @@ class TestIndexRebuildRecovery:
             assert str(journal[1]) == definition_a_id
             assert journal[2] == "rollback"
             assert journal[3] == "complete"
+
+
+def test_document_blocks_trailing_newline_truncation_and_reconstruct_integration(
+    service,
+):
+    """Ingested Markdown blocks >240 chars truncate losslessly despite trailing newlines."""
+    from firecrawl_skill.research_store.derivation_admin import _reconstruct_block_text
+    from firecrawl_skill.research_store.postgres_corpus import (
+        _DOCUMENT_BLOCK_PREVIEW_CHARS,
+    )
+
+    long_para = "alpha " * 100 + "omega."
+    long_list_body = "beta " * 100 + "delta."
+    markdown = f"# Section\n\n{long_para}\n\n- {long_list_body}\n"
+    result = service.ingest(
+        IngestRequest(
+            f"https://example.com/blocks-trim-{uuid4().hex}",
+            markdown.encode("utf-8"),
+            title="Blocks Trim Integration",
+        )
+    )
+
+    with connect(TEST_DSN) as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT db.block_type, db.text, db.char_start, db.char_end, d.normalized_text
+               FROM document_blocks db
+               JOIN documents d ON d.id = db.document_id
+               WHERE db.document_id = %s
+               ORDER BY db.ordinal""",
+            (result.document_id,),
+        )
+        rows = cur.fetchall()
+
+    by_type = {row[0]: row for row in rows}
+    para_row = by_type["paragraph"]
+    list_row = by_type["list_item"]
+
+    assert len(para_row[1]) == _DOCUMENT_BLOCK_PREVIEW_CHARS
+    assert (
+        _reconstruct_block_text(para_row[1], para_row[4], para_row[2], para_row[3])
+        == long_para
+    )
+    # List item raw slice starts with "- ", so it is not truncated and stays exact.
+    assert list_row[1] == long_list_body
+    assert (
+        _reconstruct_block_text(list_row[1], list_row[4], list_row[2], list_row[3])
+        == long_list_body
+    )
