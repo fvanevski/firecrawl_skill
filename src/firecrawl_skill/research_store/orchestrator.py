@@ -1207,8 +1207,8 @@ class CoverageReviewStage:
             if site_lines:
                 topic += (
                     "\nKnown official primary sites for missing primary citations "
-                    "(use site:<domain> for publisher hosts and use the owner and "
-                    "repository as search terms for code hosts):\n- "
+                    "(use site:<domain> for publisher hosts and "
+                    "site:<host>/<owner>/<repo> for specific code-host repositories):\n- "
                     + "\n- ".join(site_lines)
                 )
         if executed_queries:

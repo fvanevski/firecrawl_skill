@@ -635,7 +635,7 @@ class DeterministicPlannedAcquisitionStage:
                     and query.get("freshness_requirement")
                 ):
                     query_tbs = plan_query_recency_tbs(query)
-                query_sources = str(query.get("sources") or "web")
+                query_sources = str(query.get("sources") or "").strip() or "web"
                 query_categories = str(query.get("categories") or "").strip() or None
                 extra_search_kwargs: dict[str, Any] = {}
                 if query_sources != "web":

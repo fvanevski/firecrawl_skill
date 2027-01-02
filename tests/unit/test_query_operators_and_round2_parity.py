@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
 
 from firecrawl_skill.research_domain.models import (
+    FreshnessRequirement,
     ResearchQuestion,
     TimeWindow,
 )
@@ -171,7 +173,7 @@ def test_materialize_followup_queries_restores_tbs_and_coverage_linkage() -> Non
     assert len(followup) == 1
     item = followup[0]
     assert item["intended_source_classes"] == ["primary or controlling source"]
-    assert item["freshness_requirement"]["start"] == "2026-12-01"
+    assert item["freshness_requirement"]["start"].startswith("2026-12-01")
     assert item["tbs"] is not None
 
     coverage_ids = _query_coverage_items(
@@ -185,3 +187,37 @@ def test_materialize_followup_queries_restores_tbs_and_coverage_linkage() -> Non
         {str(spec.questions[0].question_id): "cov-q1"},
     )
     assert set(coverage_ids) == {"cov-q1", "cov-src", "cov-fresh"}
+
+
+def test_materialize_followup_queries_uses_freshness_requirements_when_time_window_empty() -> (
+    None
+):
+    spec = replace(
+        conservative_research_spec("Latest kernel security advisories", "news"),
+        freshness_requirements=(
+            FreshnessRequirement(
+                requirement_id=uuid4(),
+                description="Published or updated within last 30 days",
+                max_age_days=30,
+            ),
+        ),
+    )
+    evaluated_at = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
+    followup = materialize_followup_queries(
+        spec,
+        [
+            {
+                "query": "Linux kernel security advisory site:kernel.org",
+                "facet": "official_primary_source_followup",
+                "target_question_ids": [str(spec.questions[0].question_id)],
+                "target_claim_ids": [],
+                "intended_source_class": "primary or controlling source",
+                "expected_organizations": ["Linux"],
+                "expected_contribution": "official advisory",
+            }
+        ],
+        evaluated_at=evaluated_at,
+    )
+    assert len(followup) == 1
+    assert followup[0]["freshness_requirement"]["start"] is not None
+    assert followup[0]["tbs"] is not None

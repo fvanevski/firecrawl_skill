@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, replace
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -23,6 +24,7 @@ from .authorized_semantic import call_local_structured
 from .publication_scope import CODE_HOSTS, publication_scope
 from .plan_recency import plan_query_recency_tbs
 from .semantic_service import SemanticCallService, allow_only_ids
+from .smart_objective_intent import discovery_window_from_spec
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +45,7 @@ QUERY_PLANNER_SYSTEM_PROMPT = (
     "bare domain/hostname only (path, query, and fragment components are prohibited). "
     "For code hosts (github.com, gitlab.com), repository-scoped site:github.com/org/repo "
     "is allowed, while bare site:github.com sweeps are prohibited. "
-    "Valid examples: site:postgresql.org, site:github.com/redis/redis, and -site:medium.com. "
+    "Valid examples: site:python.org, site:github.com/redis/redis, and -site:medium.com. "
     "Use at most one positive site: operator per query; never combine site: operators with "
     "OR (emit separate queries for multiple domains). Application "
     "code parses that syntax and owns its meaning."
@@ -634,15 +636,24 @@ def _non_narrowing_branch_index(canonical: Sequence[Mapping[str, Any]]) -> int:
 
 
 def _fallback_replacement_index(canonical: Sequence[Mapping[str, Any]]) -> int:
-    """Pick the lowest-priority duplicate-question query to replace with fallback."""
-    question_counts: dict[str, int] = {}
+    """Pick the lowest-priority duplicate-target query to replace with fallback."""
+    target_counts: dict[tuple[str, str], int] = {}
     for item in canonical:
         for qid in item.get("target_question_ids", ()):
-            key = str(qid)
-            question_counts[key] = question_counts.get(key, 0) + 1
+            key = ("q", str(qid))
+            target_counts[key] = target_counts.get(key, 0) + 1
+        for cid in item.get("target_claim_ids", ()):
+            key = ("c", str(cid))
+            target_counts[key] = target_counts.get(key, 0) + 1
     for index in range(len(canonical) - 1, -1, -1):
-        targets = [str(qid) for qid in canonical[index].get("target_question_ids", ())]
-        if targets and all(question_counts.get(qid, 0) > 1 for qid in targets):
+        targets = [
+            *(
+                ("q", str(qid))
+                for qid in canonical[index].get("target_question_ids", ())
+            ),
+            *(("c", str(cid)) for cid in canonical[index].get("target_claim_ids", ())),
+        ]
+        if targets and all(target_counts.get(target, 0) > 1 for target in targets):
             return index
     return len(canonical) - 1
 
@@ -911,6 +922,7 @@ def materialize_followup_queries(
     proposals: Sequence[Mapping[str, Any]],
     *,
     discovery_window: TimeWindow | None = None,
+    evaluated_at: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Attach Round-1-equivalent temporal/coverage metadata to Round-2 queries.
 
@@ -919,7 +931,14 @@ def materialize_followup_queries(
     ``intended_source_classes``, they silently drop recency windows and lose
     source/freshness coverage linkage.
     """
-    effective_window = discovery_window or spec.time_window
+    effective_window = (
+        discovery_window
+        if discovery_window is not None
+        else discovery_window_from_spec(
+            spec,
+            evaluated_at=evaluated_at or datetime.now(timezone.utc),
+        )
+    )
     basis = _resolved_temporal_basis(spec)
     unbounded = asdict(
         TimeWindow(
