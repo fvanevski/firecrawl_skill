@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -271,7 +270,6 @@ class CorpusService(RetrievalService):
                 KeyError,
                 AttributeError,
                 ImportError,
-                json.JSONDecodeError,
             ) as exc:
                 if self._is_html_content(mime_type, raw):
                     logging.getLogger(__name__).debug(

@@ -114,7 +114,7 @@ def _decode_payload(kind: str, scope: str, value: str | None) -> dict[str, Any] 
         if payload.get("scope") != scope:
             raise ValueError("cursor scope mismatch")
         return payload
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("invalid pagination cursor") from exc
 
 

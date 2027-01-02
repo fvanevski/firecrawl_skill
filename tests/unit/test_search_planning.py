@@ -23,7 +23,6 @@ from firecrawl_skill.research_store.smart_objective_intent import (
     unbounded_discovery_window,
 )
 import importlib.util
-import json
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from types import SimpleNamespace
@@ -525,9 +524,6 @@ def test_open_question_gap_changes_only_deterministic_score() -> None:
 ROOT = Path(__file__).resolve().parents[2]
 
 
-RESEARCH_WORKFLOW = ROOT / "scripts" / "research_workflow.py"
-
-
 def _proposal_review(
     spec, query: str, *, facet: str = "authority"
 ) -> dict[str, object]:
@@ -642,64 +638,6 @@ def test_explicit_research_spec_cannot_silently_disagree_with_topic(
         build_parser().parse_args(
             ["run", "--research-spec", "manual.json", "different topic"]
         )
-
-
-def test_legacy_triage_batch_bound_is_invariant_to_candidate_input_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    workflow = _load_script("issue311_review_workflow", RESEARCH_WORKFLOW)
-
-    def fake_structured(*args, **kwargs):
-        del kwargs
-        cards = json.loads(args[3].split("Candidate cards:\n", 1)[1])
-        return SimpleNamespace(
-            value={
-                "schema_version": "candidate-semantic-labels-v1",
-                "labels": [
-                    {
-                        "candidate_id": card["candidate_id"],
-                        "relevance": "high",
-                        "source_suitability": "primary",
-                        "target_question_ids": [],
-                        "evidence_role": "direct",
-                        "rationale": "semantic-only regression label",
-                    }
-                    for card in cards
-                ],
-            },
-            provenance={},
-            attempts=1,
-            error=None,
-            semantic_call_id=None,
-        )
-
-    monkeypatch.setattr(workflow, "_structured", fake_structured)
-    base = [
-        {"url": "https://c.example/c", "rank": 3, "title": "C"},
-        {"url": "https://a.example/a", "rank": 1, "title": "A"},
-        {"url": "https://b.example/b", "rank": 2, "title": "B"},
-    ]
-
-    first, _ = workflow.triage_candidates(
-        "stable triage",
-        workflow.conservative_brief("stable triage"),
-        deepcopy(base),
-        max_candidates_per_batch=2,
-        max_batches=1,
-    )
-    second, _ = workflow.triage_candidates(
-        "stable triage",
-        workflow.conservative_brief("stable triage"),
-        list(reversed(deepcopy(base))),
-        max_candidates_per_batch=2,
-        max_batches=1,
-    )
-
-    assert [item["url"] for item in first] == [item["url"] for item in second]
-    assert {item["url"] for item in first} == {
-        "https://a.example/a",
-        "https://b.example/b",
-    }
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "fsearch_smart"

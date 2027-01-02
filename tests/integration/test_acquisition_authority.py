@@ -824,32 +824,6 @@ def test_acquisition_service_runs_injected_preflight_before_provider_execution()
     uow_factory.assert_not_called()
 
 
-def test_evidence_packet_drops_legacy_scratch_file_result_field():
-    from research_workflow import evidence_packet
-
-    packet = evidence_packet(
-        "objective",
-        {"questions": ["question"]},
-        [],
-        [
-            {
-                "selected": True,
-                "triage_candidate_id": "candidate-1",
-                "url": "https://example.test",
-                "scratch_file": "/tmp/firecrawl_scratch/result_001.md",
-            }
-        ],
-        [],
-        {},
-        {},
-        {},
-    )
-
-    serialized = json.dumps(packet, sort_keys=True)
-    assert "scratch_file" not in serialized
-    assert "firecrawl_scratch" not in serialized
-
-
 def test_acquisition_search_cli_preflight_failure_precedes_service_construction(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

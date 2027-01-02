@@ -1,43 +1,27 @@
 """Date checks applied to search candidates before extraction."""
 
 from __future__ import annotations
-import importlib.util
-import json
-from importlib.machinery import SourceFileLoader
-from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
-from datetime import datetime, timezone
-from uuid import UUID, uuid4
-from firecrawl_skill.research_store.read_models import (
-    CandidateOccurrenceRecord,
-    CandidateRecord,
-)
 from dataclasses import dataclass, field
-from datetime import timedelta
-from typing import Self
+from datetime import datetime, timedelta, timezone
+from typing import Any, Self
+from uuid import UUID, uuid4
+
 from firecrawl_skill.research_store import candidate_temporal_policy
 from firecrawl_skill.research_store.acquisition.models import AcquisitionResult
 from firecrawl_skill.research_store.acquisition.temporal_acquisition import (
     TemporalAcquisitionService,
 )
+from firecrawl_skill.research_store.candidate_selection_policy import (
+    candidate_cards,
+    select_candidates,
+)
 from firecrawl_skill.research_store.candidate_temporal_policy import (
     assess_candidate_temporal,
 )
-
-
-SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
-
-
-def _load_research_workflow() -> Any:
-    loader = SourceFileLoader(
-        "issue307_research_workflow", str(SCRIPTS / "research_workflow.py")
-    )
-    spec = importlib.util.spec_from_loader("issue307_research_workflow", loader)
-    assert spec is not None
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
+from firecrawl_skill.research_store.read_models import (
+    CandidateOccurrenceRecord,
+    CandidateRecord,
+)
 
 
 def _assessment(status: str, basis: str, reason: str) -> dict[str, Any]:
@@ -52,113 +36,110 @@ def _assessment(status: str, basis: str, reason: str) -> dict[str, Any]:
     }
 
 
-def test_candidate_cards_expose_bounded_temporal_card_to_llm() -> None:
-    workflow = _load_research_workflow()
-    cards = workflow.candidate_cards(
-        [
-            {
-                "candidate_id": "cand-a",
-                "url": "https://example.test/a",
-                "rank": 1,
-                "temporal_assessment": _assessment(
-                    "unknown",
-                    "freshness",
-                    "candidate lacks sufficient explicit temporal authority for pre-scrape proof",
-                ),
-            },
-            {"candidate_id": "cand-b", "url": "https://example.test/b", "rank": 2},
-        ]
+def _temporal_occurrence(
+    url: str,
+    rank: int,
+    *,
+    temporal_assessment: dict[str, Any] | None = None,
+) -> CandidateOccurrenceRecord:
+    return CandidateOccurrenceRecord(
+        occurrence_id=uuid4(),
+        candidate_id=uuid4(),
+        run_id=uuid4(),
+        search_response_id=uuid4(),
+        plan_id=None,
+        plan_query_id=None,
+        rank=rank,
+        query_text="objective",
+        canonical_url=url,
+        original_url=url,
+        source_url=None,
+        final_url=None,
+        title=f"Title {rank}",
+        snippet=f"Snippet {rank}",
+        raw_item={},
+        temporal_assessment=temporal_assessment,
     )
 
-    assert [card["candidate_id"] for card in cards] == ["cand-a", "cand-b"]
+
+def test_candidate_cards_expose_bounded_temporal_card_to_llm() -> None:
+    cand_a = _temporal_occurrence(
+        "https://example.test/a",
+        1,
+        temporal_assessment=_assessment(
+            "unknown",
+            "freshness",
+            "candidate lacks sufficient explicit temporal authority for pre-scrape proof",
+        ),
+    )
+    cand_b = _temporal_occurrence("https://example.test/b", 2)
+    cards = candidate_cards([cand_a, cand_b])
+
+    assert [card["candidate_id"] for card in cards] == [
+        str(cand_a.candidate_id),
+        str(cand_b.candidate_id),
+    ]
     assert cards[0]["temporal_assessment"]["status"] == "unknown"
     assert cards[1]["temporal_assessment"] is None
-    typed = workflow._typed_legacy_candidate(
-        {"candidate_id": "cand-a", "url": "https://example.test/a", "rank": 1},
-        "cand-a",
+
+
+def test_triage_cannot_override_deterministic_temporal_ineligibility() -> None:
+    cand_ineligible = _temporal_occurrence(
+        "https://ineligible.example/a",
+        1,
+        temporal_assessment=_assessment(
+            "ineligible",
+            "publication_window",
+            "known explicit temporal authority cannot satisfy the ResearchSpec",
+        ),
     )
-    assert isinstance(typed.candidate_id, UUID)
-
-
-def _semantic_label_stub(
-    _provider: Any, _model: Any, _system: str, prompt: str, *_rest: Any, **_kwargs: Any
-) -> SimpleNamespace:
-    cards = json.loads(prompt.split("Candidate cards:\n", 1)[1])
-    return SimpleNamespace(
-        value={
-            "schema_version": "candidate-semantic-labels-v1",
-            "labels": [
-                {
-                    "candidate_id": card["candidate_id"],
-                    "relevance": "high",
-                    "source_suitability": "primary",
-                    "target_question_ids": [],
-                    "evidence_role": "direct",
-                    "rationale": "semantic label only",
-                }
-                for card in cards
-            ],
-        },
-        provenance={},
-        attempts=1,
-        error=None,
+    cand_eligible = _temporal_occurrence(
+        "https://eligible.example/b",
+        2,
+        temporal_assessment=_assessment(
+            "eligible",
+            "publication_window",
+            "explicit temporal authority satisfies the ResearchSpec",
+        ),
     )
-
-
-def test_triage_cannot_override_deterministic_temporal_ineligibility(
-    monkeypatch: Any,
-) -> None:
-    workflow = _load_research_workflow()
-    monkeypatch.setattr(workflow, "_structured", _semantic_label_stub)
-    candidates = [
+    cand_unknown = _temporal_occurrence(
+        "https://unknown.example/c",
+        3,
+        temporal_assessment=_assessment(
+            "unknown",
+            "freshness",
+            "candidate lacks sufficient explicit temporal authority for pre-scrape proof",
+        ),
+    )
+    candidates = [cand_ineligible, cand_eligible, cand_unknown]
+    labels = [
         {
-            "candidate_id": "cand-ineligible",
-            "url": "https://ineligible.example/a",
-            "rank": 1,
-            "temporal_assessment": _assessment(
-                "ineligible",
-                "publication_window",
-                "known explicit temporal authority cannot satisfy the ResearchSpec",
-            ),
-        },
-        {
-            "candidate_id": "cand-eligible",
-            "url": "https://eligible.example/b",
-            "rank": 2,
-            "temporal_assessment": _assessment(
-                "eligible",
-                "publication_window",
-                "explicit temporal authority satisfies the ResearchSpec",
-            ),
-        },
-        {
-            "candidate_id": "cand-unknown",
-            "url": "https://unknown.example/c",
-            "rank": 3,
-            "temporal_assessment": _assessment(
-                "unknown",
-                "freshness",
-                "candidate lacks sufficient explicit temporal authority for pre-scrape proof",
-            ),
-        },
+            "candidate_id": str(c.candidate_id),
+            "relevance": "high",
+            "source_suitability": "primary",
+            "target_question_ids": [],
+            "evidence_role": "direct",
+            "rationale": "semantic label only",
+        }
+        for c in candidates
     ]
 
-    ranked, _provenance = workflow.triage_candidates(
-        "objective", {"questions": []}, candidates
+    selection = select_candidates(
+        candidates,
+        labels,
+        max_selected=len(candidates),
     )
 
-    assert [item["candidate_id"] for item in ranked] == [
-        "cand-eligible",
-        "cand-unknown",
+    assert [str(c.candidate_id) for c in selection.selected_candidates] == [
+        str(cand_eligible.candidate_id),
+        str(cand_unknown.candidate_id),
     ]
-    by_id: dict[str, Any] = {str(item["candidate_id"]): item for item in candidates}
-    forced = by_id["cand-ineligible"]
-    assert forced["selected"] is False
-    assert "deterministic temporal admission" in forced["selection_reason"]
-    assert "scrape" not in forced["triage"]
-    assert "priority" not in forced["triage"]
-    assert by_id["cand-eligible"]["selected"] is True
-    assert by_id["cand-unknown"]["selected"] is True
+    decisions = {item.candidate_id: item for item in selection.decisions}
+    forced = decisions[str(cand_ineligible.candidate_id)]
+    assert forced.selected is False
+    assert "deterministic temporal admission" in forced.reason
+    assert decisions[str(cand_eligible.candidate_id)].selected is True
+    assert decisions[str(cand_unknown.candidate_id)].selected is True
 
 
 class _FakeRuns:

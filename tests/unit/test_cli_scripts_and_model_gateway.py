@@ -35,9 +35,6 @@ smart = load_module("firecrawl_smart", SCRIPTS / "fsearch_smart")
 invocations = load_module("firecrawl_invocation_id", SCRIPTS / "invocation_id.py")
 
 
-research = load_module("firecrawl_research_workflow", SCRIPTS / "research_workflow.py")
-
-
 class MemorySemanticRepository:
     def __init__(self, execution_mode="autonomous_local"):
         self.calls = {}
@@ -632,79 +629,6 @@ def test_semantic_gateway_persists_failure_paths(monkeypatch, failure):
         assert artifacts == []
 
 
-def test_semantic_fallback_is_explicit_and_keeps_both_calls(monkeypatch):
-    repository, persistence, context, schema = semantic_fixture()
-    monkeypatch.setenv("OPENAI_API_KEY", "provider-secret")
-
-    class Response:
-        status = 200
-        headers = {}  # noqa: RUF012
-
-        def __init__(self, payload):
-            self.payload = payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            return json.dumps(self.payload).encode()
-
-    def fake_urlopen(request, timeout):
-        if request.full_url.endswith("/models"):
-            return Response({"data": [{"id": "chat"}]})
-        if request.full_url.endswith("/chat/completions"):
-            return Response(
-                {
-                    "id": "local-invalid",
-                    "model": "chat",
-                    "choices": [
-                        {"finish_reason": "stop", "message": {"content": "not-json"}}
-                    ],
-                }
-            )
-        return Response(
-            {
-                "id": "response-fallback",
-                "model": "gpt-test",
-                "status": "completed",
-                "usage": {"output_tokens": 3},
-                "output_text": json.dumps({"result": "fallback"}),
-            }
-        )
-
-    monkeypatch.setattr(gateway, "urlopen", fake_urlopen)
-    monkeypatch.setitem(research.call_structured.__globals__, "urlopen", fake_urlopen)
-    result = research._structured(
-        "local",
-        None,
-        "system",
-        "user",
-        schema,
-        "test-v1",
-        max_output_tokens=10,
-        fallback_provider="openai",
-        fallback_model="gpt-test",
-        semantic_persistence=persistence,
-        semantic_context=context,
-    )
-    assert result.value == {"result": "fallback"}
-    assert len(repository.calls) == 2
-    primary = next(
-        item for item in repository.calls.values() if item["provider"] == "local"
-    )
-    fallback = next(
-        item for item in repository.calls.values() if item["provider"] == "openai"
-    )
-    assert primary["status"] == "failed"
-    assert primary["response_metadata"]["fallback"]["used"] is True
-    assert fallback["request"]["fallback_from_call_id"] == str(primary["id"])
-    assert fallback["response_metadata"]["provenance"]["fallback"]["used"] is True
-    assert result.provenance["fallback_from"]["provider"] == "local"
-
-
 def test_host_agent_artifacts_share_validation_and_do_not_fake_transport_metadata():
     repository, persistence, context, schema = semantic_fixture("agent_led")
     valid = persistence.ingest_host_artifact(
@@ -808,73 +732,6 @@ def test_autonomous_local_stage_can_retry_with_independent_attempt_key():
     assert repository.calls[first]["stage"] == repository.calls[second]["stage"]
     assert repository.calls[first]["status"] == "failed"
     assert repository.calls[second]["status"] == "running"
-
-
-def test_v5_candidate_triage_rejects_irrelevant_volume(monkeypatch):
-    candidates = [
-        {
-            "url": "https://vin.example/check",
-            "title": "Free VIN Check",
-            "snippet": "vehicle history",
-            "rank": 1,
-        },
-        {
-            "url": "https://apnews.com/article/iran",
-            "title": "US and Iran conflict update",
-            "snippet": "July reporting",
-            "rank": 2,
-        },
-    ]
-
-    class Result:
-        value = {  # noqa: RUF012
-            "schema_version": "candidate-semantic-labels-v1",
-            "labels": [
-                {
-                    "candidate_id": "",
-                    "relevance": "unrelated",
-                    "source_suitability": "unsuitable",
-                    "target_question_ids": [],
-                    "evidence_role": "context",
-                    "rationale": "vehicle lookup",
-                },
-                {
-                    "candidate_id": "",
-                    "relevance": "high",
-                    "source_suitability": "authoritative_secondary",
-                    "target_question_ids": [],
-                    "evidence_role": "direct",
-                    "rationale": "directly addresses objective",
-                },
-            ],
-        }
-        provenance = {"provider": "local"}  # noqa: RUF012
-        attempts = []  # noqa: RUF012
-        error = ""
-
-    def fake_structured(*args, **kwargs):
-        cards = json.loads(args[3].split("Candidate cards:\n", 1)[1])
-        value = json.loads(json.dumps(Result.value))
-        for label, card in zip(value["labels"], cards):
-            label["candidate_id"] = card["candidate_id"]
-        result = Result()
-        result.value = value
-        return result
-
-    monkeypatch.setattr(research, "_structured", fake_structured)
-    ranked, provenance = research.triage_candidates(
-        "Trump Iran conflict",
-        research.conservative_brief("Trump Iran conflict"),
-        candidates,
-    )
-    assert [item["title"] for item in ranked] == ["US and Iran conflict update"]
-    assert provenance["schema_version"] == "candidate-selection-v1"
-    assert provenance["semantic_label_count"] == 2
-    assert provenance["selection"]["selected_candidate_ids"] == [
-        ranked[0]["triage_candidate_id"]
-    ]
-    assert "scrape" not in ranked[0]["triage"]
-    assert "priority" not in ranked[0]["triage"]
 
 
 def test_v5_commercial_provider_requires_explicit_model(monkeypatch):

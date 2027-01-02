@@ -564,8 +564,9 @@ class DeterministicPlannedAcquisitionStage:
             type(self.acquisition_service).execute_search
             is DeterministicPlannedTemporalAcquisitionService.execute_search
         )
-        planned_candidate_slots = 0
-        failure = failed_service = ""
+        planned_candidate_slots: int = 0
+        failure: str = ""
+        failed_service: str = ""
         with self.run_service.uow_factory() as uow:
             earlier_failures = {
                 item.query_text: item.failures

@@ -5,7 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any, NoReturn
+from collections.abc import Iterable
+from typing import Any, NoReturn, TypeVar, overload
+
+_NamespaceT = TypeVar("_NamespaceT")
 
 from .composition import build_inspection_service
 from .inspection_contract import InspectionError, PageRequest, PassageBounds
@@ -18,6 +21,58 @@ class InspectionArgumentError(ValueError):
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         raise InspectionArgumentError(message)
+
+    @overload
+    def parse_args(
+        self, args: Iterable[str] | None = None, namespace: None = None
+    ) -> argparse.Namespace: ...
+
+    @overload
+    def parse_args(
+        self, args: Iterable[str] | None, namespace: _NamespaceT
+    ) -> _NamespaceT: ...
+
+    @overload
+    def parse_args(self, *, namespace: _NamespaceT) -> _NamespaceT: ...
+
+    def parse_args(
+        self,
+        args: Iterable[str] | None = None,
+        namespace: Any = None,
+    ) -> Any:
+        parsed = super().parse_args(list(args) if args is not None else None, namespace)
+        if parsed.command in {
+            "invocations",
+            "prompts",
+            "operations",
+            "search-responses",
+        }:
+            positional = getattr(parsed, "run_id", None)
+            flagged = getattr(parsed, "run", None)
+            if positional and flagged:
+                self.error("specify run ID either positionally or with --run, not both")
+            resolved = positional or flagged
+            if not resolved:
+                self.error("a run ID is required (positional <run_id> or --run)")
+            parsed.run = resolved
+        elif parsed.command == "attempts":
+            positional = getattr(parsed, "run_id", None)
+            flagged = getattr(parsed, "run", None)
+            candidate = getattr(parsed, "candidate", None)
+            if positional and flagged:
+                self.error("specify run ID either positionally or with --run, not both")
+            resolved = positional or flagged
+            if resolved and candidate:
+                self.error("cannot combine run ID with --candidate")
+            if not resolved and not candidate:
+                self.error("specify a run ID (positional or --run) or --candidate")
+            parsed.run = resolved
+        return parsed
+
+
+def _add_run_target(command: argparse.ArgumentParser) -> None:
+    command.add_argument("run_id", nargs="?", help="run ID (also accepted via --run)")
+    command.add_argument("--run", dest="run", help="run ID")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -33,26 +88,26 @@ def parser() -> argparse.ArgumentParser:
     page(runs)
 
     invocations = sub.add_parser("invocations", help="list run invocations")
-    invocations.add_argument("--run", required=True)
+    _add_run_target(invocations)
     page(invocations)
 
     prompts = sub.add_parser(
         "prompts", help="show each model call of a run: what was asked and answered"
     )
-    prompts.add_argument("--run", required=True)
+    _add_run_target(prompts)
     prompts.add_argument("--stage", help="only calls of this step")
 
     operations = sub.add_parser(
         "operations",
         help="list unified run provider operations without merging persistence identity",
     )
-    operations.add_argument("--run", required=True)
+    _add_run_target(operations)
     page(operations)
 
     responses = sub.add_parser(
         "search-responses", help="list authoritative search responses"
     )
-    responses.add_argument("--run", required=True)
+    _add_run_target(responses)
     page(responses)
 
     replay = sub.add_parser(
@@ -82,9 +137,8 @@ def parser() -> argparse.ArgumentParser:
     attempts = sub.add_parser(
         "attempts", help="list extraction attempts and corpus IDs"
     )
-    scope = attempts.add_mutually_exclusive_group(required=True)
-    scope.add_argument("--run")
-    scope.add_argument("--candidate")
+    _add_run_target(attempts)
+    attempts.add_argument("--candidate")
     page(attempts)
 
     inspect = sub.add_parser("inspect", help="inspect an authoritative asset ID")

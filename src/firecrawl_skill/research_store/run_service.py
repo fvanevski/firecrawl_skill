@@ -438,7 +438,7 @@ class ResearchRunService:
                     completion=completion or {},
                 )
                 return result
-        except (RunStateError, StaleRunRevisionError):
+        except RunStateError:
             raise
         except Exception as exc:
             logger.error(

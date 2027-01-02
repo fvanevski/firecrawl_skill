@@ -802,6 +802,28 @@ def test_cli_serializes_typed_inspection_diagnostic(monkeypatch, capsys) -> None
     assert payload["details"]["provided_id"] == str(identifier)
 
 
+def test_finspect_accepts_positional_run_id_and_preserves_flag_compat() -> None:
+    run_id = "fr_0123456789abcdef0123456789abcdef"
+    for subcmd in ("prompts", "invocations", "operations", "search-responses"):
+        pos = parser().parse_args([subcmd, run_id])
+        flag = parser().parse_args([subcmd, "--run", run_id])
+        assert pos.run == run_id
+        assert flag.run == run_id
+        with pytest.raises(inspection_cli.InspectionArgumentError):
+            parser().parse_args([subcmd])
+        with pytest.raises(inspection_cli.InspectionArgumentError):
+            parser().parse_args([subcmd, run_id, "--run", run_id])
+
+    assert parser().parse_args(["attempts", run_id]).run == run_id
+    assert parser().parse_args(["attempts", "--run", run_id]).run == run_id
+    cid = str(uuid4())
+    assert parser().parse_args(["attempts", "--candidate", cid]).candidate == cid
+    with pytest.raises(inspection_cli.InspectionArgumentError):
+        parser().parse_args(["attempts"])
+    with pytest.raises(inspection_cli.InspectionArgumentError):
+        parser().parse_args(["attempts", run_id, "--candidate", cid])
+
+
 def test_promotion_subject_inspection_reuses_database_native_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
