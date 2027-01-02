@@ -766,7 +766,7 @@ def test_semantic_query_prompt_contract_matches_hostname_validator(
     spec = _spec()
     payload: dict[str, Any] = {
         "schema_version": "search-query-proposal-v1",
-        "queries": [_proposal(spec, "evidence site:github.com -site:example.com")],
+        "queries": [_proposal(spec, "evidence site:dialpad.com -site:example.com")],
     }
     captured: dict[str, str] = {}
 
@@ -1154,6 +1154,83 @@ def _spec_asking(*texts: str):
             replace(spec.questions[0], question_id=uuid4(), text=text) for text in texts
         ),
     )
+
+
+def test_initial_planner_drops_bare_code_host_site_sweeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec_asking("Who was the CEO of GitHub as of January 2020?")
+    payload: dict[str, Any] = {
+        "schema_version": "search-query-proposal-v1",
+        "queries": [
+            _proposal(spec, "site:github.com blog CEO announcement 2020"),
+            _proposal(spec, "GitHub CEO January 2020 official announcement"),
+        ],
+    }
+
+    def fake_call_local_structured(**kwargs: Any) -> SimpleNamespace:
+        kwargs["post_validate"](payload)
+        return SimpleNamespace(
+            value=payload,
+            error=None,
+            provenance={},
+            semantic_call_id=None,
+            artifact_ids=(),
+        )
+
+    monkeypatch.setattr(
+        query_policy_module, "call_local_structured", fake_call_local_structured
+    )
+
+    queries, provenance = semantic_query_proposals(
+        topic=spec.objective,
+        max_queries=2,
+        semantic_service=_semantic_service(),
+        semantic_context={},
+        spec=spec,
+    )
+
+    assert [item["query"] for item in queries] == [
+        "GitHub CEO January 2020 official announcement"
+    ]
+    assert provenance["status"] == "succeeded"
+
+
+def test_initial_plan_falls_back_to_questions_as_written_when_every_query_is_a_code_host_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec_asking("Who was the CEO of GitHub as of January 2020?")
+    payload: dict[str, Any] = {
+        "schema_version": "search-query-proposal-v1",
+        "queries": [_proposal(spec, "site:github.com CEO announcement 2020")],
+    }
+
+    def fake_call_local_structured(**kwargs: Any) -> SimpleNamespace:
+        kwargs["post_validate"](payload)
+        return SimpleNamespace(
+            value=payload,
+            error=None,
+            provenance={},
+            semantic_call_id=None,
+            artifact_ids=(),
+        )
+
+    monkeypatch.setattr(
+        query_policy_module, "call_local_structured", fake_call_local_structured
+    )
+
+    queries, provenance = semantic_query_proposals(
+        topic=spec.objective,
+        max_queries=2,
+        semantic_service=_semantic_service(),
+        semantic_context={},
+        spec=spec,
+    )
+
+    assert provenance["status"] == "questions_as_written"
+    assert [item["query"] for item in queries] == [
+        "Who was the CEO of GitHub as of January 2020?"
+    ]
 
 
 def test_unusable_plans_are_replaced_by_the_questions_as_written(
