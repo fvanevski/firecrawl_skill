@@ -18,6 +18,7 @@ from .archetype_profiles import archetype_profile
 from .authorized_semantic import call_authorized_structured
 from .domain_authority import (
     classify_domain_tier,
+    is_foreign_locale_url,
     multi_engine_consensus,
 )
 from .exact_source_authority import (
@@ -369,6 +370,7 @@ def semantic_candidate_labels(
                 0
                 if canonical_source_identity(_candidate_url(item)) in exact_ids
                 else 1,
+                1 if is_foreign_locale_url(_candidate_url(item)) else 0,
                 int(classify_domain_tier(_candidate_url(item))),
                 -len(set(item.branches)),
                 -multi_engine_consensus(item.raw_item),
@@ -566,6 +568,7 @@ def _score(
         1: 0,
         2: -10,
     }[int(classify_domain_tier(_candidate_url(item)))]
+    locale_penalty = -12 if is_foreign_locale_url(_candidate_url(item)) else 0
     label_targets = {str(value) for value in label.get("target_question_ids", [])}
     target_component = (
         min(
@@ -587,6 +590,7 @@ def _score(
         + temporal
         + rank_component
         + tier_component
+        + locale_penalty
         + target_component
         + recurrence
         + official_boost

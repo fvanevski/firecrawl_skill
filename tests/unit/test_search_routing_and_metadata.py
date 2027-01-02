@@ -106,6 +106,7 @@ def test_bounded_adapter_forwards_categories_only_when_set() -> None:
 
 
 def test_bounded_adapter_optional_search_pacing(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl as bf
@@ -113,6 +114,7 @@ def test_bounded_adapter_optional_search_pacing(
     slept: list[float] = []
     clock = [100.0]
 
+    monkeypatch.setattr(bf.time, "time", lambda: clock[0])
     monkeypatch.setattr(bf.time, "monotonic", lambda: clock[0])
 
     def fake_sleep(seconds: float) -> None:
@@ -122,6 +124,7 @@ def test_bounded_adapter_optional_search_pacing(
     monkeypatch.setattr(bf.time, "sleep", fake_sleep)
     monkeypatch.setattr(bf, "_LAST_SEARCH_STARTED_AT", 0.0)
     monkeypatch.setenv("FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS", "2.0")
+    monkeypatch.setenv("FIRECRAWL_SEARCH_PACE_LOCK_PATH", str(tmp_path / "pace.lock"))
 
     bf._pace_search_if_configured()
     assert slept == []
@@ -479,3 +482,63 @@ def test_extract_items_and_temporal_policy_use_searxng_published_date() -> None:
         assessment = assess_candidate_temporal(candidate, spec, now=now)
         assert assessment.status == "eligible"
         assert assessment.publication_status == "explicit_provider_valid"
+
+
+def test_url_locale_language_and_foreign_locale_detection() -> None:
+    from firecrawl_skill.research_store.domain_authority import (
+        is_foreign_locale_url,
+        url_locale_language,
+    )
+
+    assert (
+        url_locale_language("http://nginx.org/ru/docs/http/ngx_http_core_module.html")
+        == "ru"
+    )
+    assert (
+        url_locale_language(
+            "https://learn.microsoft.com/cs-cz/azure/postgresql/parameters"
+        )
+        == "cs"
+    )
+    assert (
+        url_locale_language(
+            "https://eur-lex.europa.eu/CS/legal-content/summary/ai.html"
+        )
+        == "cs"
+    )
+    assert url_locale_language("https://www.regulation-ai.eu/cs/changes") == "cs"
+    assert (
+        url_locale_language("https://nginx.org/en/docs/http/ngx_http_core_module.html")
+        == "en"
+    )
+    assert url_locale_language("https://docs.python.org/3/library/os.html") is None
+
+    assert is_foreign_locale_url(
+        "http://nginx.org/ru/docs/http/ngx_http_core_module.html"
+    )
+    assert is_foreign_locale_url("https://learn.microsoft.com/cs-cz/azure/postgresql")
+    assert not is_foreign_locale_url(
+        "https://nginx.org/en/docs/http/ngx_http_core_module.html"
+    )
+    assert not is_foreign_locale_url("https://docs.python.org/3/library/os.html")
+
+
+def test_cross_process_search_pacer_enforces_lock_interval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
+        _pace_search_if_configured,
+    )
+
+    lock_file = tmp_path / "pace.lock"
+    monkeypatch.setenv("FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS", "0.15")
+    monkeypatch.setenv("FIRECRAWL_SEARCH_PACE_LOCK_PATH", str(lock_file))
+
+    t0 = time.monotonic()
+    _pace_search_if_configured()
+    _pace_search_if_configured()
+    elapsed = time.monotonic() - t0
+    assert elapsed >= 0.14
+    assert lock_file.exists() and float(lock_file.read_text().strip()) > 0

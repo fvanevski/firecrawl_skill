@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from .domain import BlobReference, IngestRequest, IngestResult
+from .domain_authority import url_locale_language
 from .ingestion_batch_semantics import (
     _export_invocation,
     _export_invocation_by_batch,
@@ -200,14 +201,25 @@ class PostgresCorpusRepository:
                 )
                 block_ids = {ordinal: block_id for block_id, ordinal in cur.fetchall()}
             else:
+                raw_lang = (
+                    request.metadata.get("language")
+                    if isinstance(request.metadata, dict)
+                    else None
+                )
+                doc_language = (
+                    raw_lang.strip()
+                    if isinstance(raw_lang, str) and raw_lang.strip()
+                    else url_locale_language(request.final_url or request.requested_url)
+                )
                 cur.execute(
-                    """INSERT INTO documents(snapshot_id,title,published_at,normalized_text,parser_name,
+                    """INSERT INTO documents(snapshot_id,title,published_at,language,normalized_text,parser_name,
                     parser_version,normalization_version,document_sha256,metadata,extraction_attempt_id)
-                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                     (
                         snapshot_id,
                         request.title,
                         request.published_at,
+                        doc_language,
                         normalized_text,
                         parser_name,
                         parser_version,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from enum import IntEnum
 from ipaddress import ip_address
@@ -212,6 +213,75 @@ def is_multi_tenant_host(host: str) -> bool:
     )
 
 
+_KNOWN_LOCALE_LANGS = frozenset(
+    {
+        "en",
+        "ru",
+        "cs",
+        "de",
+        "fr",
+        "es",
+        "pt",
+        "it",
+        "nl",
+        "pl",
+        "sk",
+        "uk",
+        "tr",
+        "ja",
+        "ko",
+        "zh",
+        "ar",
+        "vi",
+        "id",
+        "sv",
+        "da",
+        "fi",
+        "no",
+        "hu",
+        "ro",
+        "bg",
+        "hr",
+        "sr",
+        "el",
+        "he",
+    }
+)
+_LOCALE_SEGMENT_RE = re.compile(r"^([a-z]{2})(?:[-_]([a-z]{2}))?$", re.IGNORECASE)
+
+
+def url_locale_language(url: str) -> str | None:
+    """Extract canonical 2-letter language code from an explicit URL locale path segment."""
+    raw = (url or "").strip()
+    if not raw or "://" not in raw:
+        return None
+    try:
+        path = urlsplit(raw).path or ""
+    except ValueError:
+        return None
+    segments = [seg for seg in path.split("/") if seg]
+    if not segments:
+        return None
+    first = _LOCALE_SEGMENT_RE.match(segments[0])
+    if first and first.group(1).casefold() in _KNOWN_LOCALE_LANGS:
+        return first.group(1).casefold()
+    if len(segments) >= 2:
+        second = _LOCALE_SEGMENT_RE.match(segments[1])
+        if (
+            second
+            and second.group(2) is not None
+            and second.group(1).casefold() in _KNOWN_LOCALE_LANGS
+        ):
+            return second.group(1).casefold()
+    return None
+
+
+def is_foreign_locale_url(url: str, *, target_language: str = "en") -> bool:
+    """Return True when ``url`` carries an explicit locale segment other than ``target_language``."""
+    lang = url_locale_language(url)
+    return lang is not None and lang != target_language.casefold()
+
+
 def multi_engine_consensus(raw_item: Mapping[str, Any] | None) -> int:
     """Return the count of distinct search engines that returned this candidate."""
     if not isinstance(raw_item, Mapping):
@@ -229,8 +299,10 @@ __all__ = [
     "classify_domain_tier",
     "extract_host",
     "is_apex_registrable_domain",
+    "is_foreign_locale_url",
     "is_low_authority_domain",
     "is_multi_tenant_host",
     "multi_engine_consensus",
     "registrable_domain",
+    "url_locale_language",
 ]
