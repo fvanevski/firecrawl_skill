@@ -24,7 +24,6 @@ from .authorized_semantic import call_local_structured
 from .publication_scope import CODE_HOSTS, publication_scope
 from .plan_recency import plan_query_recency_tbs
 from .semantic_service import SemanticCallService, allow_only_ids
-from .smart_objective_intent import discovery_window_from_spec
 
 logger = logging.getLogger(__name__)
 
@@ -931,14 +930,15 @@ def materialize_followup_queries(
     ``intended_source_classes``, they silently drop recency windows and lose
     source/freshness coverage linkage.
     """
-    effective_window = (
-        discovery_window
-        if discovery_window is not None
-        else discovery_window_from_spec(
+    if discovery_window is not None:
+        effective_window = discovery_window
+    else:
+        from .smart_objective_intent import discovery_window_from_spec
+
+        effective_window = discovery_window_from_spec(
             spec,
             evaluated_at=evaluated_at or datetime.now(timezone.utc),
         )
-    )
     basis = _resolved_temporal_basis(spec)
     unbounded = asdict(
         TimeWindow(
