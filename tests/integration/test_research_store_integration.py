@@ -1355,11 +1355,22 @@ def test_lexical_search_tolerates_unseen_words_multipart_queries_and_avoids_n_pl
         )
         assert {row["candidate_id"] for row in multipart_hits} >= {part_one, part_two}
 
-        # 3. Exact code identifiers and -ies/-y plurals match.
+        # 3. Exact code identifiers, symmetric -ies/-y plurals, and folded stop-word filtering.
         ident_hits = uow.documents.search_lexical(
             f"{token_a} SETTINGS_MAX_FRAME_SIZE policies", 10, {}
         )
         assert part_two in {row["candidate_id"] for row in ident_hits}
+
+        plural_page = page(f"Strict {token_b} eviction policies govern memory.")
+        singular_hits = uow.documents.search_lexical(
+            f"How does this {token_b} policy work?", 10, {}
+        )
+        assert plural_page in {row["candidate_id"] for row in singular_hits}
+        # Folded stop-words ("does" -> "doe", "this" -> "thi") must not pollute the tsquery.
+        from firecrawl_skill.research_store.postgres_corpus_queries import _STOP_WORDS
+
+        assert "doe" in _STOP_WORDS
+        assert "thi" in _STOP_WORDS
 
         # 4. Single SQL query, zero N+1 SELECT count(*) DF subqueries.
         executed: list[str] = []

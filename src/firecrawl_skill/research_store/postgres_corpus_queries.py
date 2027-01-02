@@ -22,51 +22,52 @@ RANKED_PASSAGES = 200
 # Minimum length for prefix matching (`'word':*`) on the 'simple' GIN index.
 _MIN_PREFIX_WORD_LEN = 5
 
-_STOP_WORDS = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "did",
-        "do",
-        "does",
-        "for",
-        "from",
-        "has",
-        "have",
-        "how",
-        "in",
-        "is",
-        "it",
-        "its",
-        "of",
-        "on",
-        "or",
-        "that",
-        "the",
-        "their",
-        "there",
-        "these",
-        "they",
-        "this",
-        "to",
-        "was",
-        "were",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "why",
-        "will",
-        "with",
-    }
+_RAW_STOP_WORDS = (
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "by",
+    "did",
+    "do",
+    "does",
+    "for",
+    "from",
+    "has",
+    "have",
+    "how",
+    "in",
+    "is",
+    "it",
+    "its",
+    "of",
+    "on",
+    "or",
+    "that",
+    "the",
+    "their",
+    "there",
+    "these",
+    "they",
+    "this",
+    "to",
+    "was",
+    "were",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "why",
+    "will",
+    "with",
 )
+# Fold stop words through distinct_words() so plural-folded forms like
+# "does" -> "doe" and "this" -> "thi" are filtered consistently.
+_STOP_WORDS = frozenset(term for raw in _RAW_STOP_WORDS for term in distinct_words(raw))
 
 
 _JOINED = re.compile(r"\w+(?:[./]\w+)+")
@@ -87,6 +88,8 @@ def _word_queries(question: str, words: Sequence[str]) -> dict[str, str]:
             forms.append(f"'{word}s'")
         if word.endswith("ie") and len(word) > 3:
             forms.append(f"'{word[:-2]}y'")
+        if word.endswith("y") and len(word) > 2:
+            forms.append(f"'{word[:-1]}ies'")
         if len(word) >= _MIN_PREFIX_WORD_LEN:
             forms.append(f"'{word}':*")
         for whole in dict.fromkeys(joined):
@@ -105,6 +108,10 @@ def _matched_doc_terms(query_word: str, doc_terms: set[str]) -> set[str]:
         singular = f"{query_word[:-2]}y"
         if singular in doc_terms:
             hits.add(singular)
+    if query_word.endswith("y") and len(query_word) > 2:
+        plural_stem = f"{query_word[:-1]}ie"
+        if plural_stem in doc_terms:
+            hits.add(plural_stem)
     if len(query_word) >= _MIN_PREFIX_WORD_LEN:
         for term in doc_terms:
             if term.startswith(query_word):
