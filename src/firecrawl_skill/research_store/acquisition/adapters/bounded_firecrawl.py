@@ -6,15 +6,18 @@ operation with one time limit.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import replace
 from ipaddress import ip_address
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -47,7 +50,7 @@ _LAST_SEARCH_STARTED_AT: float = 0.0
 
 
 def _pace_search_if_configured() -> None:
-    """Optionally space consecutive Firecrawl searches during test/stress runs."""
+    """Optionally space consecutive Firecrawl searches across threads and processes."""
     global _LAST_SEARCH_STARTED_AT
     raw = os.environ.get("FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS", "").strip()
     if not raw:
@@ -58,11 +61,38 @@ def _pace_search_if_configured() -> None:
         return
     if min_interval <= 0:
         return
+    lock_path = Path(
+        os.environ.get("FIRECRAWL_SEARCH_PACE_LOCK_PATH", "").strip()
+        or str(Path(tempfile.gettempdir()) / "firecrawl-search-pace.lock")
+    )
     with _SEARCH_PACE_LOCK:
-        now = time.monotonic()
-        wait = (_LAST_SEARCH_STARTED_AT + min_interval) - now
-        if _LAST_SEARCH_STARTED_AT > 0 and wait > 0:
-            time.sleep(wait)
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            with lock_path.open("a+", encoding="utf-8") as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    handle.seek(0)
+                    raw_ts = handle.read().strip()
+                    last_ts = float(raw_ts) if raw_ts else 0.0
+                except ValueError:
+                    last_ts = 0.0
+                now = time.time()
+                wait = min((last_ts + min_interval) - now, min_interval)
+                if last_ts > 0 and wait > 0:
+                    time.sleep(wait)
+                stamped = time.time()
+                handle.seek(0)
+                handle.truncate()
+                handle.write(f"{stamped:.6f}\n")
+                handle.flush()
+                _LAST_SEARCH_STARTED_AT = time.monotonic()
+            return
+        except OSError:
+            pass
+        now_mono = time.monotonic()
+        wait_mono = (_LAST_SEARCH_STARTED_AT + min_interval) - now_mono
+        if _LAST_SEARCH_STARTED_AT > 0 and wait_mono > 0:
+            time.sleep(wait_mono)
         _LAST_SEARCH_STARTED_AT = time.monotonic()
 
 

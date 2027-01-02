@@ -245,6 +245,7 @@ class World:
         return {
             "schema_version": "smart-objective-intent-v3",
             "objective": "__BOUND_BY_CONTROLLER__",
+            "research_archetype": "general",
             "research_questions": list(self.answers),
             "entities": self.entities,
             "jurisdictions": [],

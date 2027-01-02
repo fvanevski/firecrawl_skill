@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from enum import IntEnum
 from ipaddress import ip_address
@@ -212,6 +213,92 @@ def is_multi_tenant_host(host: str) -> bool:
     )
 
 
+# Bare 2-letter first path segments that unambiguously indicate a language
+# (excludes ambiguous country/REST segments like /uk/, /id/, /it/, /hr/, /ar/,
+# which require region-qualified forms like /uk-ua/, /id-id/, /it-it/).
+_UNAMBIGUOUS_BARE_LOCALE_LANGS = frozenset(
+    {
+        "en",
+        "ru",
+        "cs",
+        "de",
+        "fr",
+        "es",
+        "pt",
+        "nl",
+        "pl",
+        "sk",
+        "tr",
+        "ja",
+        "ko",
+        "zh",
+        "vi",
+        "sv",
+        "da",
+        "fi",
+        "no",
+        "hu",
+        "ro",
+        "bg",
+        "sr",
+        "el",
+        "he",
+    }
+)
+_KNOWN_LOCALE_LANGS = _UNAMBIGUOUS_BARE_LOCALE_LANGS | frozenset(
+    {"uk", "id", "it", "hr", "ar"}
+)
+_LOCALE_SEGMENT_RE = re.compile(r"^([a-z]{2})(?:[-_]([a-z]{2}))?$", re.IGNORECASE)
+
+
+def url_locale_language(url: str) -> str | None:
+    """Extract canonical 2-letter language code from an explicit URL locale path segment.
+
+    Handles ``/<country>/en/...`` (e.g. ``/uk/en/``, ``/ca/en/``) and
+    ``/<country>-en/...`` (e.g. ``/uk-en/``) as English, and requires
+    region-qualified form for ambiguous bare codes like ``uk`` or ``id``.
+    """
+    raw = (url or "").strip()
+    if not raw or "://" not in raw:
+        return None
+    try:
+        path = urlsplit(raw).path or ""
+    except ValueError:
+        return None
+    segments = [seg for seg in path.split("/") if seg]
+    if not segments:
+        return None
+    # Explicit /<region>/en/... (e.g. deloitte.com/uk/en/, ibm.com/ca/en/) is English.
+    if len(segments) >= 2 and segments[1].casefold() == "en":
+        return "en"
+    first = _LOCALE_SEGMENT_RE.match(segments[0])
+    if first:
+        lang = first.group(1).casefold()
+        region = first.group(2).casefold() if first.group(2) else None
+        if region == "en":
+            return "en"
+        if region is not None and lang in _KNOWN_LOCALE_LANGS:
+            return lang
+        if region is None and lang in _UNAMBIGUOUS_BARE_LOCALE_LANGS:
+            return lang
+    if len(segments) >= 2:
+        second = _LOCALE_SEGMENT_RE.match(segments[1])
+        if second and second.group(2) is not None:
+            lang2 = second.group(1).casefold()
+            region2 = second.group(2).casefold()
+            if region2 == "en":
+                return "en"
+            if lang2 in _KNOWN_LOCALE_LANGS:
+                return lang2
+    return None
+
+
+def is_foreign_locale_url(url: str, *, target_language: str = "en") -> bool:
+    """Return True when ``url`` carries an explicit locale segment other than ``target_language``."""
+    lang = url_locale_language(url)
+    return lang is not None and lang != target_language.casefold()
+
+
 def multi_engine_consensus(raw_item: Mapping[str, Any] | None) -> int:
     """Return the count of distinct search engines that returned this candidate."""
     if not isinstance(raw_item, Mapping):
@@ -229,8 +316,10 @@ __all__ = [
     "classify_domain_tier",
     "extract_host",
     "is_apex_registrable_domain",
+    "is_foreign_locale_url",
     "is_low_authority_domain",
     "is_multi_tenant_host",
     "multi_engine_consensus",
     "registrable_domain",
+    "url_locale_language",
 ]

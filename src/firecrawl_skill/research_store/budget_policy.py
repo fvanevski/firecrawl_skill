@@ -20,6 +20,7 @@ from firecrawl_skill.research_domain.models import (
     SourceRequirement,
     TimeWindow,
 )
+from firecrawl_skill.research_store.archetype_profiles import archetype_profile
 
 _REPOSITORY_POLICY_PATH = (
     Path(__file__).resolve().parents[3] / "references" / "budget-policy-v1.json"
@@ -223,8 +224,9 @@ class BudgetPolicy:
             "tier.corroboration_required": inputs["corroboration_requirement_count"]
             > 0,
             "tier.multiple_source_classes": inputs["required_source_minimum"] >= 3,
-            "tier.archetype_floor": inputs["research_archetype"]
-            in {"breaking_news", "legislative_legal", "academic_debate"},
+            "tier.archetype_floor": archetype_profile(
+                inputs["research_archetype"]
+            ).tier_floor,
         }
         if rule_id not in predicates:
             raise ValueError(f"unsupported budget policy rule: {rule_id}")
@@ -389,14 +391,10 @@ def conservative_research_spec(objective: str, research_archetype: str) -> Resea
     def stable_id(kind: str):
         return uuid5(namespace, f"{kind}\0{research_archetype}\0{objective}")
 
-    risk = {
-        "legislative_legal": RiskLevel.HIGH,
-        "breaking_news": RiskLevel.MEDIUM,
-        "technical_docs": RiskLevel.LOW,
-        "general": RiskLevel.MEDIUM,
-    }.get(research_archetype, RiskLevel.MEDIUM)
+    profile = archetype_profile(research_archetype)
+    risk = RiskLevel(profile.default_risk)
     freshness = ()
-    if research_archetype == "breaking_news":
+    if profile.name == "breaking_news":
         freshness = (
             FreshnessRequirement(
                 stable_id("freshness"),

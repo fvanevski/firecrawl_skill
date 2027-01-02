@@ -69,13 +69,33 @@ def test_smart_objective_intent_validates_and_materializes_archetype() -> None:
     )
     assert mat.spec.research_archetype == "academic_science"
 
-    # Omitting research_archetype remains backwards-compatible and defaults to general.
+    # Strict LLM output schema requires research_archetype so structured decoders
+    # always emit it, while materialize_smart_objective_intent still defaults
+    # legacy stored payloads that omit the field to general.
     legacy = {k: v for k, v in base_payload.items() if k != "research_archetype"}
-    assert Draft202012Validator(SMART_OBJECTIVE_INTENT_SCHEMA).is_valid(legacy)
+    assert not Draft202012Validator(SMART_OBJECTIVE_INTENT_SCHEMA).is_valid(legacy)
     mat_legacy = materialize_smart_objective_intent(
         legacy, execution_mode="autonomous_local", evaluated_at=now
     )
     assert mat_legacy.spec.research_archetype == "general"
+
+    # BudgetPolicy shares the same canonical archetype registry (no stale enum drift).
+    from firecrawl_skill.research_store.budget_policy import BudgetPolicy
+
+    for arch, expected_floor in [
+        ("legislative_gov", True),
+        ("academic_science", True),
+        ("breaking_news", True),
+        ("technical_docs", False),
+        ("general", False),
+    ]:
+        spec = conservative_research_spec("Test objective", arch)
+        assert (
+            BudgetPolicy._rule_matches(
+                "tier.archetype_floor", BudgetPolicy.semantic_inputs(spec)
+            )
+            is expected_floor
+        )
 
     # Breaking news without explicit dates does not invent an unstated freshness requirement.
     news_payload = {**base_payload, "research_archetype": "breaking_news"}

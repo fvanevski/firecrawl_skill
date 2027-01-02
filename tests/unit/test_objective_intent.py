@@ -36,6 +36,7 @@ def _intent(kind: str = "none", **temporal: Any) -> dict[str, Any]:
     return {
         "schema_version": "smart-objective-intent-v3",
         "objective": "Latest reporting about Trump and Iran from the past 5 days",
+        "research_archetype": "general",
         "research_questions": [
             "What are the latest material developments involving Trump and Iran?"
         ],

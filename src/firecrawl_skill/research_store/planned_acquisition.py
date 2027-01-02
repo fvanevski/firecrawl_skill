@@ -38,6 +38,7 @@ from .candidate_budget_outcomes import (
     CandidateBudgetHardRejected,
 )
 from .archetype_profiles import resolve_query_routing
+from .query_policy import relax_empty_query
 from .candidate_policy_service import (
     CandidatePolicyError,
     CandidatePolicyService,
@@ -148,6 +149,48 @@ def load_planned_acquisition_authority(
             str(attempt["candidate_id"]) for attempt in attempts
         ),
     )
+
+
+def _maybe_retry_relaxed_empty_search(
+    *,
+    acquisition_service: Any,
+    run_id: UUID,
+    query_text: str,
+    initial_result: AcquisitionResult,
+    idempotency_key: str,
+    limit: int,
+    selection_limit: int,
+    batch_selection: bool,
+    extra_search_kwargs: Mapping[str, Any],
+    executed_queries: set[str],
+) -> AcquisitionResult:
+    """Run at most one broadened retry after a zero-result search."""
+    relaxed = relax_empty_query(query_text)
+    if not relaxed or relaxed in executed_queries:
+        return initial_result
+    relaxed_kwargs = dict(extra_search_kwargs)
+    if batch_selection:
+        relaxed_kwargs["defer_selection"] = True
+    try:
+        relaxed_result = acquisition_service.execute_search(
+            run_id,
+            relaxed,
+            backend="firecrawl",
+            plan_id=None,
+            plan_query_id=None,
+            idempotency_key=f"{idempotency_key}:relaxed",
+            limit=limit,
+            selection_limit=selection_limit,
+            **relaxed_kwargs,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("relaxed acquisition query failed: %s — %s", relaxed, exc)
+        return initial_result
+    if relaxed_result.status in {"succeeded", "empty"}:
+        executed_queries.add(relaxed)
+    if relaxed_result.status == "succeeded" and relaxed_result.candidate_count > 0:
+        return relaxed_result
+    return initial_result
 
 
 class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService):
@@ -687,6 +730,22 @@ class DeterministicPlannedAcquisitionStage:
                 failed_service = "Firecrawl"
                 continue
             executed_queries.add(query_text)
+            if (
+                result.status == "empty"
+                and len(executed_queries) < caps.max_search_branches
+            ):
+                result = _maybe_retry_relaxed_empty_search(
+                    acquisition_service=self.acquisition_service,
+                    run_id=run_id,
+                    query_text=query_text,
+                    initial_result=result,
+                    idempotency_key=key,
+                    limit=caps.results_per_branch,
+                    selection_limit=selection_limit,
+                    batch_selection=batch_selection,
+                    extra_search_kwargs=extra_search_kwargs,
+                    executed_queries=executed_queries,
+                )
             planned_candidate_slots += min(result.candidate_count, selection_limit)
             pending_round.append((query, result, selection_limit))
 

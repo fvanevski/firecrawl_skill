@@ -25,6 +25,8 @@ class ArchetypeProfile:
     authority_guidance: str
     binding_source_note: str
     boosted_domains: frozenset[str]
+    tier_floor: bool = False
+    default_risk: str = "medium"
 
 
 ARCHETYPE_PROFILES: dict[str, ArchetypeProfile] = {
@@ -44,6 +46,8 @@ ARCHETYPE_PROFILES: dict[str, ArchetypeProfile] = {
         ),
         binding_source_note="",
         boosted_domains=frozenset({"rfc-editor.org", "ietf.org", "w3.org"}),
+        tier_floor=False,
+        default_risk="low",
     ),
     "breaking_news": ArchetypeProfile(
         name="breaking_news",
@@ -66,6 +70,8 @@ ARCHETYPE_PROFILES: dict[str, ArchetypeProfile] = {
         boosted_domains=frozenset(
             {"reuters.com", "apnews.com", "bbc.com", "bbc.co.uk"}
         ),
+        tier_floor=True,
+        default_risk="medium",
     ),
     "academic_science": ArchetypeProfile(
         name="academic_science",
@@ -96,6 +102,8 @@ ARCHETYPE_PROFILES: dict[str, ArchetypeProfile] = {
                 "doi.org",
             }
         ),
+        tier_floor=True,
+        default_risk="medium",
     ),
     "legislative_gov": ArchetypeProfile(
         name="legislative_gov",
@@ -115,6 +123,8 @@ ARCHETYPE_PROFILES: dict[str, ArchetypeProfile] = {
         boosted_domains=frozenset(
             {"europa.eu", "who.int", "un.org", "oecd.org", "imf.org", "worldbank.org"}
         ),
+        tier_floor=True,
+        default_risk="high",
     ),
     "general": ArchetypeProfile(
         name="general",
@@ -135,6 +145,8 @@ def normalize_archetype(value: object) -> str:
         return raw
     if raw == "legislative_legal":
         return "legislative_gov"
+    if raw == "academic_debate":
+        return "academic_science"
     return DEFAULT_RESEARCH_ARCHETYPE
 
 
