@@ -542,3 +542,48 @@ def test_cross_process_search_pacer_enforces_lock_interval(
     elapsed = time.monotonic() - t0
     assert elapsed >= 0.14
     assert lock_file.exists() and float(lock_file.read_text().strip()) > 0
+
+
+def test_conjunctive_month_year_chain_stripping_and_empty_query_relaxation() -> None:
+    from firecrawl_skill.research_store.query_policy import (
+        relax_empty_query,
+        strip_conjunctive_month_year_chains,
+    )
+
+    # Conjunctive multi-month chains are stripped.
+    assert (
+        strip_conjunctive_month_year_chains(
+            "major AI regulation court ruling December 2026 January 2027"
+        )
+        == "major AI regulation court ruling"
+    )
+    # Historical years, regulation IDs, and single month-year dates stay intact.
+    assert (
+        strip_conjunctive_month_year_chains("2022 FIFA World Cup final score")
+        == "2022 FIFA World Cup final score"
+    )
+    assert (
+        strip_conjunctive_month_year_chains(
+            '"Regulation (EU) 2024/1689" Article 5 prohibited practices'
+        )
+        == '"Regulation (EU) 2024/1689" Article 5 prohibited practices'
+    )
+    assert (
+        strip_conjunctive_month_year_chains("IAU Saturn moons announcement March 2026")
+        == "IAU Saturn moons announcement March 2026"
+    )
+
+    # Empty-search relaxation: Step 1 unquotes & strips month-year suffixes.
+    assert (
+        relax_empty_query(
+            'site:redis.io "databases 16" "port 6379" redis.conf defaults'
+        )
+        == "site:redis.io databases 16 port 6379 redis.conf defaults"
+    )
+    # Step 2 drops site: when no quotes/dates remain.
+    assert (
+        relax_empty_query("site:reuters.com AI copyright ruling")
+        == "AI copyright ruling"
+    )
+    # Already-broad queries return None so unanswerable queries do not retry.
+    assert relax_empty_query("Redis release codename 2031 roadmap") is None

@@ -38,6 +38,7 @@ from .candidate_budget_outcomes import (
     CandidateBudgetHardRejected,
 )
 from .archetype_profiles import resolve_query_routing
+from .query_policy import relax_empty_query
 from .candidate_policy_service import (
     CandidatePolicyError,
     CandidatePolicyService,
@@ -687,6 +688,36 @@ class DeterministicPlannedAcquisitionStage:
                 failed_service = "Firecrawl"
                 continue
             executed_queries.add(query_text)
+            if (
+                result.status == "empty"
+                and len(executed_queries) < caps.max_search_branches
+            ):
+                relaxed = relax_empty_query(query_text)
+                if relaxed and relaxed not in executed_queries:
+                    relaxed_key = f"{key}:relaxed"
+                    try:
+                        relaxed_result = self.acquisition_service.execute_search(
+                            run_id,
+                            relaxed,
+                            backend="firecrawl",
+                            plan_id=plan_id if plan_query_id is not None else None,
+                            plan_query_id=plan_query_id,
+                            idempotency_key=relaxed_key,
+                            limit=caps.results_per_branch,
+                            selection_limit=selection_limit,
+                            defer_selection=batch_selection,
+                            **extra_search_kwargs,
+                        )
+                        executed_queries.add(relaxed)
+                        if (
+                            relaxed_result.status == "succeeded"
+                            and relaxed_result.candidate_count > 0
+                        ):
+                            result = relaxed_result
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "relaxed acquisition query failed: %s — %s", relaxed, exc
+                        )
             planned_candidate_slots += min(result.candidate_count, selection_limit)
             pending_round.append((query, result, selection_limit))
 

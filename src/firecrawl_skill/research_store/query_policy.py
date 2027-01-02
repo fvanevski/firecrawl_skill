@@ -36,6 +36,8 @@ QUERY_PLANNER_SYSTEM_PROMPT = (
     "Do not decide or emit freshness, dates, recency/provider parameters, "
     "domain-neutral truth, deterministic IDs, lifecycle state, scrape "
     "admission, numeric priority, or budget policy. "
+    "Never append multi-month date chains like 'December 2026 January 2027' "
+    "(recency filtering is handled automatically). "
     "Search craft: write 4-10 crisp keywords without conversational filler; "
     'use exact quotes ("...") for technical identifiers, error codes, or exact titles; '
     "pair an unscoped query with an authoritative site: query when helpful; "
@@ -190,6 +192,54 @@ def _normalize_text(value: object, field_name: str, *, max_length: int) -> str:
     if len(text) > max_length:
         raise ValueError(f"{field_name} exceeds {max_length} characters")
     return text
+
+
+_MONTH_NAME_PATTERN = (
+    r"(?:january|february|march|april|may|june|july|august|"
+    r"september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)"
+)
+_CONJUNCTIVE_MONTH_YEAR_CHAIN_RE = re.compile(
+    rf"(?i)\b{_MONTH_NAME_PATTERN}\s+(?:19|20)\d{{2}}"
+    rf"(?:\s+{_MONTH_NAME_PATTERN}\s+(?:19|20)\d{{2}})+\b"
+)
+_SINGLE_MONTH_YEAR_RE = re.compile(rf"(?i)\b{_MONTH_NAME_PATTERN}\s+(?:19|20)\d{{2}}\b")
+
+
+def strip_conjunctive_month_year_chains(query: str) -> str:
+    """Remove self-defeating adjacent multi-month chains like 'December 2026 January 2027'.
+
+    Single historical years ('2022 FIFA World Cup'), regulation numbers
+    ('Regulation (EU) 2024/1689'), and single month-year dates ('March 2026')
+    are preserved untouched.
+    """
+    cleaned = _CONJUNCTIVE_MONTH_YEAR_CHAIN_RE.sub(" ", query)
+    normalized = " ".join(cleaned.split())
+    return normalized or " ".join(query.split())
+
+
+def relax_empty_query(query: str) -> str | None:
+    """Return one deterministic broadened query after a zero-result search, or None.
+
+    Step 1 strips multi-month chains / trailing month-year tokens and unquotes
+    quoted phrases (e.g. ``site:redis.io "databases 16" "port 6379"``).
+    Step 2 drops ``site:`` restrictions if the query had no quotes/date chains.
+    Returns ``None`` if the query is already broad so unanswerable broad
+    queries do not trigger redundant retries.
+    """
+    original = " ".join(query.split())
+    if not original:
+        return None
+    step1 = strip_conjunctive_month_year_chains(original)
+    step1 = _SINGLE_MONTH_YEAR_RE.sub(" ", step1)
+    step1 = step1.replace('"', " ")
+    step1 = " ".join(step1.split())
+    if step1 and step1.casefold() != original.casefold():
+        return step1
+    step2 = _strip_search_operators(original)
+    step2 = " ".join(step2.split())
+    if step2 and step2.casefold() != original.casefold():
+        return step2
+    return None
 
 
 def _normalize_query(value: object) -> str:
@@ -744,7 +794,8 @@ def materialize_query_plan(
                 "bounded provider recency is a discovery optimization only"
             )
         query_freshness = unbounded if discovery_mode == "non_narrowing" else freshness
-        parsed = parse_query_structure(str(item["query"]))
+        cleaned_raw = strip_conjunctive_month_year_chains(str(item["query"]))
+        parsed = parse_query_structure(cleaned_raw)
         normalized_text = parsed["query"]
         question_ids = list(item["target_question_ids"])
         claim_ids = list(item["target_claim_ids"])
@@ -978,7 +1029,9 @@ def materialize_followup_queries(
     materialized: list[dict[str, Any]] = []
     for raw in proposals:
         item = dict(raw)
-        query_text = str(item.get("query") or "").strip()
+        query_text = strip_conjunctive_month_year_chains(
+            str(item.get("query") or "").strip()
+        )
         if not query_text:
             continue
         parsed = parse_query_structure(query_text, allow_repository_sites=True)
@@ -1016,6 +1069,8 @@ def materialize_followup_queries(
 
 __all__ = [
     "QUERY_PLANNER_SYSTEM_PROMPT",
+    "relax_empty_query",
+    "strip_conjunctive_month_year_chains",
     "QUERY_PROPOSAL_SCHEMA",
     "QUERY_PROPOSAL_SCHEMA_VERSION",
     "deterministic_unscoped_proposal",
