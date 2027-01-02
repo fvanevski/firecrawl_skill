@@ -215,8 +215,9 @@ class BoundedFirecrawlSearchAdapter:
             "--ignore-invalid-urls",
             "--json",
         ]
-        if categories:
-            cmd.extend(["--categories", categories])
+        normalized_categories = (categories or "").strip() or None
+        if normalized_categories:
+            cmd.extend(["--categories", normalized_categories])
         if tbs:
             cmd.extend(["--tbs", tbs])
 

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
+
+import pytest
 
 from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl import (
     BoundedFirecrawlSearchAdapter,
@@ -12,13 +16,28 @@ from firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl impor
 from firecrawl_skill.research_store.acquisition.adapters.firecrawl_search import (
     MetadataOnlyFirecrawlSearchAdapter,
 )
+from firecrawl_skill.research_store.acquisition.authority import (
+    AuthoritativeAcquisitionContext,
+)
+from firecrawl_skill.research_store.acquisition.models import (
+    AcquisitionResult,
+    SearchAdapterResult,
+)
+from firecrawl_skill.research_store.acquisition.service import (
+    AcquisitionIdempotencyConflictError,
+    AcquisitionService,
+)
 from firecrawl_skill.research_store.acquisition.temporal_acquisition import (
     TemporalAcquisitionService,
 )
+from firecrawl_skill.research_store.blob import ContentAddressedBlobStore
 from firecrawl_skill.research_store.candidate_temporal_policy import (
     assess_candidate_temporal,
 )
 from firecrawl_skill.research_store.parsing_legacy import extract_search_response_items
+from firecrawl_skill.research_store.planned_acquisition import (
+    DeterministicPlannedTemporalAcquisitionService,
+)
 from firecrawl_skill.research_store.read_models import CandidateRecord
 from firecrawl_skill.research_store.temporal_candidate import (
     canonical_candidate_temporal,
@@ -43,7 +62,13 @@ def test_metadata_only_adapter_forwards_categories_and_sources() -> None:
         "transformer attention",
         limit=10,
         sources="web",
-        categories="research",
+        categories="   ",
+    )
+    adapter.search(
+        "transformer attention",
+        limit=10,
+        sources="web",
+        categories=" research ",
     )
     adapter.search(
         "fed rate decision",
@@ -53,9 +78,10 @@ def test_metadata_only_adapter_forwards_categories_and_sources() -> None:
     )
 
     assert "--categories" not in captured[0]
-    assert captured[1][captured[1].index("--categories") + 1] == "research"
-    assert captured[2][captured[2].index("--sources") + 1] == "news"
-    assert captured[2][captured[2].index("--tbs") + 1] == "qdr:w"
+    assert "--categories" not in captured[1]
+    assert captured[2][captured[2].index("--categories") + 1] == "research"
+    assert captured[3][captured[3].index("--sources") + 1] == "news"
+    assert captured[3][captured[3].index("--tbs") + 1] == "qdr:w"
 
 
 def test_bounded_adapter_forwards_categories_only_when_set() -> None:
@@ -68,15 +94,17 @@ def test_bounded_adapter_forwards_categories_only_when_set() -> None:
 
     adapter = BoundedFirecrawlSearchAdapter(runner=fake_runner)
     adapter.search("postgres vacuum", limit=10, sources="web")
+    adapter.search("postgres vacuum", limit=10, sources="web", categories="  ")
     adapter.search(
         "postgres vacuum",
         limit=10,
         sources="web",
-        categories="research",
+        categories=" research ",
     )
 
     assert "--categories" not in captured[0]
-    assert captured[1][captured[1].index("--categories") + 1] == "research"
+    assert "--categories" not in captured[1]
+    assert captured[2][captured[2].index("--categories") + 1] == "research"
 
 
 def test_temporal_acquisition_default_key_distinguishes_categories() -> None:
@@ -98,6 +126,15 @@ def test_temporal_acquisition_default_key_distinguishes_categories() -> None:
         tbs=None,
         categories=None,
     )
+    key_blank = TemporalAcquisitionService._default_key(
+        run_id,
+        "attention mechanism",
+        plan_query_id=None,
+        limit=10,
+        sources="web",
+        tbs=None,
+        categories="   ",
+    )
     key_research = TemporalAcquisitionService._default_key(
         run_id,
         "attention mechanism",
@@ -107,8 +144,236 @@ def test_temporal_acquisition_default_key_distinguishes_categories() -> None:
         tbs=None,
         categories="research",
     )
-    assert key_default == key_none
+    key_research_padded = TemporalAcquisitionService._default_key(
+        run_id,
+        "attention mechanism",
+        plan_query_id=None,
+        limit=10,
+        sources="web",
+        tbs=None,
+        categories=" research ",
+    )
+    assert key_default == key_none == key_blank
+    assert key_research == key_research_padded
     assert key_research != key_default
+
+
+def test_temporal_and_planned_services_forward_categories_only_when_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = uuid4()
+    now = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
+    calls: list[dict[str, Any]] = []
+
+    class _FakeDelegate:
+        def __init__(self) -> None:
+            self.uow_factory = _noop_uow
+
+        def execute_search(self, _run_id, _query_text, **kwargs: Any):
+            calls.append(dict(kwargs))
+            return AcquisitionResult(
+                search_response_id=uuid4(),
+                run_id=run_id,
+                query_text="attention mechanism",
+                backend="firecrawl",
+                status="empty",
+                candidate_count=0,
+                candidates=[],
+                postgres_committed=True,
+                search_response={"responded_at": now},
+                replayed=False,
+            )
+
+    def _noop_uow():
+        raise AssertionError("uow_factory should not be called in stubbed test")
+
+    for service_cls in (
+        TemporalAcquisitionService,
+        DeterministicPlannedTemporalAcquisitionService,
+    ):
+        svc = service_cls(_FakeDelegate())
+        monkeypatch.setattr(svc, "_persisted_plan_recency", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            svc, "_assert_exact_replay_semantics", lambda *_a, **_kw: None
+        )
+        monkeypatch.setattr(
+            svc,
+            "_temporally_admitted_occurrences",
+            lambda _r, _sr, cands, **_kw: (cands, None),
+        )
+        monkeypatch.setattr(
+            svc,
+            "_deterministically_selected_occurrences",
+            lambda _r, _sr, cands, **_kw: (cands, None),
+        )
+
+        calls.clear()
+        svc.execute_search(run_id, "attention mechanism", categories=None)
+        svc.execute_search(run_id, "attention mechanism", categories="   ")
+        svc.execute_search(run_id, "attention mechanism", categories=" research ")
+
+        assert "categories" not in calls[0]
+        assert "categories" not in calls[1]
+        assert calls[2]["categories"] == "research"
+
+
+def test_acquisition_service_envelope_and_replay_conflict_on_categories(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = uuid4()
+    now = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
+    stored_envelopes: dict[str, dict[str, Any]] = {}
+    adapter_calls: list[dict[str, Any]] = []
+
+    class _FakeAdapter:
+        def search(self, query_text: str, **kwargs: Any) -> SearchAdapterResult:
+            adapter_calls.append({"query_text": query_text, **kwargs})
+            return SearchAdapterResult(
+                raw_payload=b'{"success":true,"data":{"web":[]}}',
+                http_status=200,
+                provider_request_id=None,
+                transport_error=None,
+                transport_metadata={"attempts": 1},
+                requested_at=now,
+                responded_at=now,
+            )
+
+    class _FakeCursor:
+        def __init__(self) -> None:
+            self._last_sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql: str = "", *_a, **_kw):
+            self._last_sql = sql
+
+        def fetchone(self):
+            if "pg_try_advisory_lock" in self._last_sql:
+                return (True,)
+            return (uuid4(), 1, "resolved")
+
+    class _FakeSearchResponses:
+        def record_search_response(
+            self,
+            _run_id,
+            _query_text,
+            _backend,
+            _raw_payload,
+            idempotency_key: str,
+            _store,
+            **kwargs: Any,
+        ):
+            stored_envelopes[idempotency_key] = dict(kwargs["request_envelope"])
+            return {
+                "id": uuid4(),
+                "status": "empty",
+                "result_count": 0,
+                "responded_at": now,
+            }
+
+    class _FakeCandidates:
+        def record_response_candidates(self, *_a, **_kw):
+            return []
+
+    class _FakeEvents:
+        def append_event(self, *_a, **_kw):
+            return uuid4()
+
+    class _FakeUow:
+        def __init__(self) -> None:
+            self.connection = type(
+                "Conn",
+                (),
+                {
+                    "cursor": lambda _self: _FakeCursor(),
+                    "commit": lambda _self: None,
+                    "rollback": lambda _self: None,
+                },
+            )()
+            self.search_responses = _FakeSearchResponses()
+            self.candidates = _FakeCandidates()
+            self.runs = _FakeEvents()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def commit(self) -> None:
+            return None
+
+    svc = AcquisitionService(
+        uow_factory=_FakeUow,
+        blob_store=ContentAddressedBlobStore(tmp_path / "blobs"),
+        search_adapter=_FakeAdapter(),
+    )
+    authority = AuthoritativeAcquisitionContext(
+        database_url="postgresql://test",
+        blob_root=tmp_path / "blobs",
+        schema_heads=frozenset({"head"}),
+        run_id=run_id,
+        run_state="planning",
+        lifecycle_revision=1,
+        dry_run=False,
+    )
+
+    monkeypatch.setattr(svc, "_begin_provider_attempt", lambda *_a, **_kw: uuid4())
+    monkeypatch.setattr(svc, "_revalidate_authority", lambda *_a, **_kw: None)
+
+    def _fake_load_existing(
+        _uow,
+        _run_id,
+        idempotency_key: str,
+        request_envelope: dict[str, Any],
+        _authority,
+    ):
+        existing = stored_envelopes.get(idempotency_key)
+        if existing is None:
+            return None
+        if existing != dict(request_envelope):
+            raise AcquisitionIdempotencyConflictError(
+                "search idempotency key was used for another request"
+            )
+        return None
+
+    monkeypatch.setattr(svc, "_load_existing_search", _fake_load_existing)
+
+    svc.execute_search(
+        run_id,
+        "attention mechanism",
+        idempotency_key="k-web",
+        authority_context=authority,
+        replay_existing=False,
+    )
+    assert "categories" not in stored_envelopes["k-web"]
+    assert "categories" not in adapter_calls[-1]
+
+    svc.execute_search(
+        run_id,
+        "attention mechanism",
+        idempotency_key="k-research",
+        categories=" research ",
+        authority_context=authority,
+        replay_existing=False,
+    )
+    assert stored_envelopes["k-research"]["categories"] == "research"
+    assert adapter_calls[-1]["categories"] == "research"
+
+    with pytest.raises(AcquisitionIdempotencyConflictError):
+        svc.execute_search(
+            run_id,
+            "attention mechanism",
+            idempotency_key="k-web",
+            categories="research",
+            authority_context=authority,
+            replay_existing=True,
+        )
 
 
 def test_extract_items_and_temporal_policy_use_searxng_published_date() -> None:

@@ -59,8 +59,9 @@ class MetadataOnlyFirecrawlSearchAdapter:
             "--ignore-invalid-urls",
             "--json",
         ]
-        if categories:
-            command.extend(["--categories", categories])
+        normalized_categories = (categories or "").strip() or None
+        if normalized_categories:
+            command.extend(["--categories", normalized_categories])
         if tbs:
             command.extend(["--tbs", tbs])
 

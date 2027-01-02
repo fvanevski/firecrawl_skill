@@ -195,6 +195,7 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
         if window is not None:
             persisted_metadata["recency"] = window.to_dict()
         persisted_metadata["candidate_selection_limit"] = effective_selection_limit
+        normalized_categories = (categories or "").strip() or None
         key = idempotency_key or self._default_key(
             run_uuid,
             query_text,
@@ -204,7 +205,7 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
             limit=limit,
             sources=sources,
             tbs=tbs,
-            categories=categories,
+            categories=normalized_categories,
         )
         self._assert_exact_replay_semantics(run_uuid, key, window)
         delegate_kwargs: dict[str, Any] = {
@@ -220,8 +221,8 @@ class DeterministicPlannedTemporalAcquisitionService(TemporalAcquisitionService)
             "authority_context": authority_context,
             "replay_existing": replay_existing,
         }
-        if categories:
-            delegate_kwargs["categories"] = categories
+        if normalized_categories:
+            delegate_kwargs["categories"] = normalized_categories
         result = self.delegate.execute_search(
             run_uuid,
             query_text,

@@ -103,6 +103,7 @@ class TemporalAcquisitionService:
         tbs: str | None,
         categories: str | None = None,
     ) -> str:
+        normalized_categories = (categories or "").strip() or None
         payload: dict[str, Any] = {
             "query_text": query_text,
             "plan_query_id": str(plan_query_id) if plan_query_id else None,
@@ -110,8 +111,8 @@ class TemporalAcquisitionService:
             "sources": sources,
             "tbs": tbs,
         }
-        if categories:
-            payload["categories"] = categories
+        if normalized_categories:
+            payload["categories"] = normalized_categories
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -147,6 +148,7 @@ class TemporalAcquisitionService:
         persisted_metadata = dict(metadata or {})
         if window is not None:
             persisted_metadata["recency"] = window.to_dict()
+        normalized_categories = (categories or "").strip() or None
         key = idempotency_key or self._default_key(
             run_uuid,
             query_text,
@@ -156,7 +158,7 @@ class TemporalAcquisitionService:
             limit=limit,
             sources=sources,
             tbs=tbs,
-            categories=categories,
+            categories=normalized_categories,
         )
         self._assert_exact_replay_semantics(run_uuid, key, window)
         delegate_kwargs: dict[str, Any] = {
@@ -172,8 +174,8 @@ class TemporalAcquisitionService:
             "authority_context": authority_context,
             "replay_existing": replay_existing,
         }
-        if categories:
-            delegate_kwargs["categories"] = categories
+        if normalized_categories:
+            delegate_kwargs["categories"] = normalized_categories
         result = self.delegate.execute_search(
             run_uuid,
             query_text,

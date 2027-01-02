@@ -149,6 +149,7 @@ class AcquisitionService:
             )
 
         key = idempotency_key or f"search:{run_id}:{plan_query_id or query_text}"
+        normalized_categories = (categories or "").strip() or None
         request_envelope: dict[str, Any] = {
             "schema_version": "authoritative-search-request-v1",
             "query_text": query_text,
@@ -158,8 +159,8 @@ class AcquisitionService:
             "tbs": tbs,
             "parser_version": "firecrawl-search-v1",
         }
-        if categories:
-            request_envelope["categories"] = categories
+        if normalized_categories:
+            request_envelope["categories"] = normalized_categories
         store = self.blob_store
         if store is None:
             store = ContentAddressedBlobStore(
@@ -202,8 +203,8 @@ class AcquisitionService:
                     "sources": sources,
                     "tbs": tbs,
                 }
-                if categories:
-                    adapter_kwargs["categories"] = categories
+                if normalized_categories:
+                    adapter_kwargs["categories"] = normalized_categories
                 adapter_result = adapter.search(
                     query_text,
                     **adapter_kwargs,
