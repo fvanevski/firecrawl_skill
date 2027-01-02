@@ -184,6 +184,7 @@ def test_up_uses_loopback_pinned_images_and_ownership_labels(tmp_path: Path) -> 
     assert "io.firecrawl-skill.test-namespace=fc263" in log
     assert 'CREATE DATABASE "fc263_test";' in log
     assert "create --name fc263_pg" in log
+    assert "-c fsync=off -c synchronous_commit=off -c full_page_writes=off" in log
     assert "start fc263_pg" in log
     assert "create --name fc263_qdrant" in log
     assert "start fc263_qdrant" in log

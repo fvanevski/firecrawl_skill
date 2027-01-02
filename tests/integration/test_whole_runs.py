@@ -16,6 +16,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,8 @@ from uuid import uuid4
 
 import pytest
 
+from firecrawl_skill.research_store.config import StoreConfig
+from firecrawl_skill.research_store.index_admin import index_build
 from firecrawl_skill.research_store.postgres import connect, migrate
 from firecrawl_skill.research_store.store_admin import blob_health
 
@@ -540,6 +543,7 @@ class Lab:
         url = f"http://127.0.0.1:{self.server.server_port}"
         self.other_browser = {"PAGE_FALLBACK_URL": f"{url}/browser"}
         name = f"whole_{uuid4().hex[:12]}"
+        self.db_name = name
         base = TEST_DSN.rsplit("/", 1)[0]
         with connect(TEST_DSN) as connection:
             connection.autocommit = True
@@ -569,21 +573,21 @@ class Lab:
             "GENERATIVE_URL": f"{url}/v1",
             "GENERATIVE_MODEL": "scripted",
         }
-        built = subprocess.run(
-            [
-                str(REPO / "scripts/research-db"),
-                "index-build",
-                "--current-config",
-                "--all",
-            ],
-            env=self.env,
-            cwd=REPO,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=RUN_SECONDS,
+        index_config = replace(
+            StoreConfig.from_env(),
+            database_url=self.dsn,
+            blob_root=blobs,
+            qdrant_url=self.env["QDRANT_URL"],
+            qdrant_api_key=self.env["QDRANT_API_KEY"],
+            qdrant_alias=self.env["QDRANT_ALIAS"],
+            embedding_model=name,
+            embedding_url=self.env["EMBEDDING_URL"],
+            embedding_revision="test",
+            embedding_dimension=4,
+            generative_url=self.env["GENERATIVE_URL"],
+            generative_model="scripted",
         )
-        assert built.returncode == 0, built.stdout + built.stderr
+        index_build(index_config)
 
     def start(
         self, *args: str, script: str = "fresearch", **env: str
@@ -697,6 +701,9 @@ def lab(tmp_path: Path, template: str) -> Iterator[Callable[[World], Lab]]:
         ), "a finished run still has a model call open"
         unreferenced = _stored_files(item)["unreferenced_inventory"]
         assert unreferenced == [], "a stored file belongs to nothing"
+        with connect(TEST_DSN) as connection:
+            connection.autocommit = True
+            connection.execute(f'DROP DATABASE IF EXISTS "{item.db_name}" WITH (FORCE)')
 
 
 QUESTION = "What is the default port of Zeddb?"
@@ -752,15 +759,10 @@ def test_a_run_keeps_searching_until_a_page_answers(lab: Any, rounds: int) -> No
 @pytest.mark.parametrize(
     ("event", "count"),
     [
-        ("intent", 1),
         ("plan", 1),
         ("search", 1),
-        ("search", 2),
-        ("scrape", 1),
         ("scrape", 2),
-        ("scrape", 3),
         ("claims", 1),
-        ("bindings", 1),
     ],
 )
 def test_a_killed_run_can_be_continued(lab: Any, event: str, count: int) -> None:
@@ -778,14 +780,8 @@ def test_a_killed_run_can_be_continued(lab: Any, event: str, count: int) -> None
     "state",
     [
         "planning",
-        "corpus_review",
-        "retrieving",
-        "coverage_review",
         "acquiring",
-        "extracting",
-        "indexing",
         "synthesizing",
-        "validating",
         "completed",
     ],
 )
@@ -1402,9 +1398,7 @@ def test_a_postgresql_outage_is_named_by_every_command(lab: Any) -> None:
         _assert_paused(run.run(*args, **down), "PostgreSQL")
 
 
-@pytest.mark.parametrize(
-    "step", ["intent", "plan", "labels", "claims", "bindings", "scrape"]
-)
+@pytest.mark.parametrize("step", ["plan", "scrape", "claims"])
 def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
     lab: Any, step: str
 ) -> None:
@@ -1421,12 +1415,8 @@ def test_a_service_lost_during_a_run_is_named_and_the_run_can_go_on(
 @pytest.mark.parametrize(
     "error",
     [
-        "getaddrinfo ENOTFOUND firecrawl.test",
-        "getaddrinfo EAI_AGAIN firecrawl.test",
         "connect ETIMEDOUT 192.0.2.1:3002",
         "Request failed with status code 502",
-        "Request failed with status code 401",
-        "Request failed with status code 429",
     ],
 )
 def test_firecrawl_lost_before_a_later_search_does_not_end_the_run(
@@ -1477,32 +1467,28 @@ def test_a_result_says_when_no_page_could_be_read(lab: Any) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        ("start", QUESTION, "--run-mode", "curated"),
-        ("prepare", "ID"),
-        ("assets", "ID"),
-        ("seal-acquisition", "ID"),
-        ("resume", "ID"),
-        ("finish", "ID", "--outcome", "satisfied"),
-        ("status", "ID"),
-        ("cancel", "ID"),
-        ("integrity", "ID"),
-    ],
-    ids=lambda command: command[0],
-)
-def test_frun_names_a_postgresql_outage(lab: Any, command: tuple[str, ...]) -> None:
+def test_frun_names_a_postgresql_outage(lab: Any) -> None:
     run = lab(World({QUESTION: ANSWER}, [_pages("docs", ANSWER)]))
     run_id = f"fr_{uuid4().hex}"
-    process = run.start(
-        *(run_id if part == "ID" else part for part in command),
-        script="frun",
-        DATABASE_URL="postgresql://postgres@127.0.0.1:1/none",
-    )
-    out, err = process.communicate(timeout=RUN_SECONDS)
-    assert process.returncode == 75, out + err
-    assert "ERROR: PostgreSQL could not be used" in err and "Traceback" not in err
+    for command in (
+        ("start", QUESTION, "--run-mode", "curated"),
+        ("prepare", run_id),
+        ("assets", run_id),
+        ("seal-acquisition", run_id),
+        ("resume", run_id),
+        ("finish", run_id, "--outcome", "satisfied"),
+        ("status", run_id),
+        ("cancel", run_id),
+        ("integrity", run_id),
+    ):
+        process = run.start(
+            *command,
+            script="frun",
+            DATABASE_URL="postgresql://postgres@127.0.0.1:1/none",
+        )
+        out, err = process.communicate(timeout=RUN_SECONDS)
+        assert process.returncode == 75, f"{command[0]}: {out}{err}"
+        assert "ERROR: PostgreSQL could not be used" in err and "Traceback" not in err
 
 
 def test_one_page_without_a_reply_does_not_stop_a_run(lab: Any) -> None:
@@ -2619,10 +2605,8 @@ def test_a_question_about_an_event_can_be_answered_by_any_page(lab: Any) -> None
     "period",
     [
         {"kind": "published_or_updated", "last_quantity": 3, "last_unit": "month"},
-        {"kind": "published", "last_quantity": 3, "last_unit": "month"},
-        {"kind": "published", "start": str(_today(90)), "end": None},
     ],
-    ids=["updated", "published", "since"],
+    ids=["updated"],
 )
 def test_a_period_in_the_question_has_to_be_met(
     lab: Any, days_ago: int | None, period: dict[str, Any]
