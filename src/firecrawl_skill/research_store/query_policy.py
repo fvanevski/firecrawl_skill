@@ -20,6 +20,7 @@ from firecrawl_skill.research_domain.models import (
 )
 
 from .authorized_semantic import call_local_structured
+from .publication_scope import publication_scope
 from .semantic_service import SemanticCallService, allow_only_ids
 
 logger = logging.getLogger(__name__)
@@ -255,7 +256,9 @@ def _split_or_site_proposals(
     return expanded[:max_queries]
 
 
-def parse_query_structure(query: str) -> dict[str, Any]:
+def parse_query_structure(
+    query: str, *, allow_repository_sites: bool = False
+) -> dict[str, Any]:
     """Parse deterministic search structure from query text itself.
 
     The parser recognizes positive and negative ``site:`` operators. Provider
@@ -277,7 +280,15 @@ def parse_query_structure(query: str) -> dict[str, Any]:
             )
         if name != "site":
             raise ValueError(f"query contains unsupported search operator {name}:")
-        domain = _normalize_domain(value)
+        scope = (
+            publication_scope(value, allow_bare=True)
+            if allow_repository_sites and not match.group("negative") and "/" in value
+            else None
+        )
+        if scope and scope.repository and value.casefold().rstrip("/") == scope.site:
+            domain = scope.site
+        else:
+            domain = _normalize_domain(value)
         target = negative if match.group("negative") == "-" else positive
         if domain not in target:
             target.append(domain)

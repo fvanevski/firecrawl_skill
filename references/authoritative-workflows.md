@@ -24,6 +24,18 @@ A terminal partial result remains partial and has `objective_satisfied=false`. P
 
 Passages selected in the retained review stay in play after acquisition: the final evidence step ranks them together with the newly fetched pages. A retained copy is left out when the run fetched the same page again or when a person rejected it.
 
+When claim checking identifies missing official citations, follow-up searches use
+the publisher's host or the named GitHub or GitLab repository. If no repository
+is identified on a shared code host, the follow-up uses the owner's name and
+question terms. Questions sharing a scope take turns contributing search terms
+when the remaining search budget requires a combined query.
+
+Comparisons with three or more questions and a primary-source requirement can
+keep two searches for follow-up when the run has room for three acquisition
+rounds. This leaves room to resolve a missing answer and then search for its
+official source if claim checking still finds a gap. Earlier rounds also leave
+room to read a page for each remaining follow-up when the page cap permits it.
+
 ## One process at a time
 
 `fresearch` holds a run while it works on it (`run_hold.py`). A second `continue`
@@ -61,6 +73,12 @@ from the same place. If PostgreSQL was down before the run was created, `run_id`
   also be the page's own fault. That stops the run, at most twice, only if it happens to
   every page of the round. After that the pages count as unreadable. If something is
   still missing at the end, the result names the pages that could not be read.
+  For discovered pages, one URL per domain probes Firecrawl and, when eligible,
+  PageFallback before the other URLs on that domain start. If the probe leaves a
+  page-level HTTP 403 or 429, subsequent discovered URLs on that domain are
+  recorded as `domain_scrape_blocked` without fetching them. A successful probe
+  lets sibling pages run in parallel. Explicitly required URLs get their own
+  attempt, and Firecrawl service outages still follow the rules above.
 - **The model.** No reply after three tries is an outage. A refused request (HTTP 400, 413
   or 422) or an unusable answer is not. An unusable answer about the evidence returns
   `blocked` with exit code 1, and `continue` asks again. After two such stops the run goes

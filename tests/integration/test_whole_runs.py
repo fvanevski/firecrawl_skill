@@ -77,6 +77,8 @@ class World:
         self.secondary_pages: set[str] = set()
         self.unowned_questions: set[str] = set()
         self.official_rounds = 99
+        self.official_publications: list[str] | None = None
+        self.entities: list[str] = []
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
         self.nonsense: set[str] = set()
@@ -241,7 +243,7 @@ class World:
             "schema_version": "smart-objective-intent-v3",
             "objective": "__BOUND_BY_CONTROLLER__",
             "research_questions": list(self.answers),
-            "entities": [],
+            "entities": self.entities,
             "jurisdictions": [],
             "user_constraints": [],
             "exact_source_requirements": [
@@ -374,7 +376,9 @@ class World:
                                 if claim["question"] in self.unowned_questions
                                 else "Zeddb"
                             ),
-                            "publications": (
+                            "publications": self.official_publications
+                            if self.official_publications is not None
+                            else (
                                 []
                                 if claim["question"] in self.unowned_questions
                                 else list(
@@ -1088,6 +1092,72 @@ def test_secondary_source_keeps_answer_and_leaves_source_gap(
     assert _statements(result) == [ANSWER]
     assert result["objective_satisfied"] is False
     assert "no primary or controlling source" in json.dumps(result["handoff"])
+
+
+def test_repository_followup_reaches_firecrawl_and_binds_the_official_page(
+    lab: Any,
+) -> None:
+    repository = "github.com/zeddb/zeddb"
+    official = f"https://{repository}/releases/tag/v1.0"
+    world = World(
+        {QUESTION: ANSWER},
+        [{"https://review.example/default-port": ANSWER, official: ANSWER}],
+    )
+    world.official_publications = [f"https://{repository}"]
+    world.only_for[official] = f"site:{repository} "
+    run = lab(world)
+
+    result = run.run("run", QUESTION)
+
+    _assert_completed(result, world, ANSWER)
+    assert world.events[f"scrape {official}"] == 1
+    queries = [query for (query,) in run.sql("SELECT query_text FROM search_responses")]
+    assert any(query.startswith(f"site:{repository} ") for query in queries)
+    assert all("site:github.com " not in query for query in queries)
+
+
+@pytest.mark.parametrize("late_official_source", [True, False], ids=["late", "early"])
+def test_comparison_uses_follow_up_branches_only_for_remaining_gaps(
+    lab: Any, late_official_source: bool
+) -> None:
+    third_question = "What is the default database name for Zeddb?"
+    third_answer = "The default database name for Zeddb is sample."
+    root = "https://zeddb.example"
+    official = f"{root}/databases"
+    world = World(
+        {
+            QUESTION: ANSWER,
+            SECOND_QUESTION: SECOND_ANSWER,
+            third_question: third_answer,
+        },
+        [
+            {
+                f"{root}/ports": ANSWER,
+                f"{root}/users": SECOND_ANSWER,
+                official: third_answer,
+            },
+            {"https://guide.example/default-db": third_answer},
+        ],
+    )
+    world.entities = ["Zeddb", "Otherdb"]
+    world.official_publications = [root]
+    if late_official_source:
+        world.only_for[official] = "site:zeddb.example "
+    run = lab(world)
+
+    result = run.run("run", "Compare database defaults for Zeddb and Otherdb")
+
+    _assert_completed(result, world, ANSWER, SECOND_ANSWER, third_answer)
+    searches = run.sql(
+        "SELECT query_text, plan_query_id IS NOT NULL FROM search_responses ORDER BY created_at"
+    )
+    if late_official_source:
+        assert [planned for _, planned in searches] == [True, True, True, False, False]
+        assert searches[3][0].endswith("round 2")
+        assert searches[4][0].startswith("site:zeddb.example ")
+    else:
+        assert [planned for _, planned in searches] == [True, True, True]
+    assert world.events[f"scrape {official}"] == 1
 
 
 def test_a_source_requirement_is_judged_on_the_final_evidence(lab: Any) -> None:
@@ -1862,7 +1932,11 @@ def test_a_page_that_refuses_firecrawl_is_read_another_way(lab: Any) -> None:
 
 @pytest.mark.parametrize("problem", ["off", "down", "challenge", "excluded"])
 def test_a_page_nobody_can_read_stays_unread(lab: Any, problem: str) -> None:
-    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    pages = {
+        "https://docs1.example.org/manual/settings": ANSWER,
+        "https://docs2.example.net/manual/settings": OTHER,
+    }
+    world = World({QUESTION: ANSWER}, [pages])
     url = _refused(world)
     run = lab(world)
     env = {} if problem == "off" else dict(run.other_browser)
@@ -1884,6 +1958,28 @@ def test_a_page_nobody_can_read_stays_unread(lab: Any, problem: str) -> None:
         "SELECT s.canonical_url FROM asset_snapshots a JOIN sources s "
         "ON s.id = a.source_id"
     )
+    assert world.events["scrape https://docs2.example.net/manual/settings"] == 1
+
+
+def test_hard_refusal_skips_siblings_without_recording_a_second_http_response(
+    lab: Any,
+) -> None:
+    world = World({QUESTION: ANSWER}, [_pages("docs", ANSWER, OTHER)])
+    world.refusing = set(world.pages)
+    run = lab(world)
+
+    result = run.run("run", QUESTION)
+
+    assert result["lifecycle_state"] == "partial", result
+    assert _open_questions(result) == {QUESTION: "no page was checked for this"}
+    assert world.events["scrape"] == 1
+    assert run.sql(
+        "SELECT http_status, backend_status FROM extraction_attempts "
+        "ORDER BY http_status NULLS LAST"
+    ) == [
+        (403, "preflight:response_status:http_error"),
+        (None, "preflight:provider_operation:domain_scrape_blocked"),
+    ]
 
 
 @pytest.mark.parametrize(

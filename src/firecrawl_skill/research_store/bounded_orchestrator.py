@@ -251,6 +251,11 @@ class BoundedExtractionStage:
 
         adapter = context.get("_candidate_scrape_adapter") or self.scrape_adapter
         targets = context.get("candidate_coverage_items", {})
+        exact_targets = {
+            str(item["coverage_item_id"])
+            for item in context.get("coverage_items", ())
+            if item.get("item_type") == "exact_source_requirement"
+        }
         pages: list[_ReadPage] = []
         stored: list[ExtractedAssetRecord] = []
 
@@ -266,7 +271,16 @@ class BoundedExtractionStage:
         # loses only the pages it was working on.
         with ThreadPoolExecutor(PAGES_AT_ONCE) as pool:
             reads = [
-                pool.submit(copy_context().run, self._read_page, item, adapter)
+                pool.submit(
+                    copy_context().run,
+                    self._read_page,
+                    item,
+                    adapter,
+                    exact_source=item.get("exact_source") is True
+                    or not exact_targets.isdisjoint(
+                        targets.get(str(item["metadata"]["candidate_id"]), ())
+                    ),
+                )
                 for item in requests
             ]
             try:
@@ -336,7 +350,11 @@ class BoundedExtractionStage:
         )
 
     def _read_page(
-        self, original: Mapping[str, Any], adapter: CandidateScrapeAdapter | None
+        self,
+        original: Mapping[str, Any],
+        adapter: CandidateScrapeAdapter | None,
+        *,
+        exact_source: bool,
     ) -> _ReadPage:
         """Fetch one page and judge it, without touching the database."""
         item = dict(original)
@@ -362,7 +380,9 @@ class BoundedExtractionStage:
                     "bounded candidate extraction requires an explicit "
                     "CandidateScrapeAdapter"
                 )
-            result = adapter.scrape_url(requested_url, include_temporal_sidecar=True)
+            result = adapter.scrape_url(
+                requested_url, include_temporal_sidecar=True, exact_source=exact_source
+            )
             if firecrawl_is_unreachable(result.transport_error):
                 report_outage("Firecrawl", result.transport_error)
             if firecrawl_gave_no_reply(result.transport_error) or (

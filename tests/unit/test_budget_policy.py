@@ -13,7 +13,7 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 
 from firecrawl_skill.research_domain import load_model
-from firecrawl_skill.research_domain.models import RiskLevel
+from firecrawl_skill.research_domain.models import RiskLevel, SourceRequirement
 from firecrawl_skill.research_store.budget_policy import (
     DEFAULT_POLICY,
     BudgetPolicy,
@@ -150,3 +150,29 @@ def test_each_question_gets_its_own_search_and_one_follow_up():
             user_limits={"max_search_branches": 1},
         )
         assert stricter.effective_caps.max_search_branches == 1
+
+
+def test_comparison_keeps_three_initial_searches_and_two_follow_ups():
+    from firecrawl_skill.research_store.smart_search_application import (
+        planned_search_limit,
+    )
+
+    spec = base_spec()
+    spec = replace(
+        spec,
+        questions=tuple(
+            replace(spec.questions[0], question_id=uuid4()) for _ in range(3)
+        ),
+        entities=("PostgreSQL", "MySQL", "SQLite"),
+        required_source_classes=(
+            SourceRequirement(uuid4(), "primary or controlling source", 1),
+        ),
+    )
+    default = DEFAULT_POLICY.evaluate(spec, spec_revision=1, run_revision=1)
+    assert default.effective_caps.max_search_branches == 5
+    assert planned_search_limit(5, spec=spec, max_adaptive_cycles=3) == 3
+    strict = DEFAULT_POLICY.evaluate(
+        spec, spec_revision=1, run_revision=1, user_limits={"max_search_branches": 4}
+    )
+    assert strict.effective_caps.max_search_branches == 4
+    assert planned_search_limit(4, spec=spec, max_adaptive_cycles=3) == 3

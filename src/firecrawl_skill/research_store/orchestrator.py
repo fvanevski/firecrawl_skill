@@ -38,10 +38,12 @@ from firecrawl_skill.research_store.acquisition.ports import AcquisitionExecutor
 
 from .assessment.coverage import CoverageService
 from .asset_promotion_service import AssetPromotionError, AssetPromotionService
+from .budget_policy import needs_comparative_source_follow_up
 from .candidate_budget_outcomes import CandidateBudgetHardRejected
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
 from .evidence_lock import lock_evidence
+from .publication_scope import CODE_HOSTS, publication_scope
 from .query_policy import (
     questions_as_written,
     parse_query_structure,
@@ -539,6 +541,7 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "can",
         "current",
         "do",
+        "did",
         "does",
         "for",
         "from",
@@ -548,6 +551,8 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "in",
         "is",
         "it",
+        "many",
+        "much",
         "of",
         "on",
         "or",
@@ -556,6 +561,7 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "their",
         "this",
         "to",
+        "total",
         "was",
         "were",
         "what",
@@ -570,22 +576,88 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "documentation",
     }
 )
-_TERM_RE = re.compile(r"[A-Za-z0-9_.-]+")
+_TERM_RE = re.compile(r"[\w.-]+(?:\+\+|#)?")
+_YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 
 
-def _concise_query_terms(text: str, *, max_terms: int = 6) -> str:
+def _ranked_followup_terms(text: str) -> list[list[str]]:
+    groups: list[list[str]] = []
+    previous_end = 0
+    for match in _TERM_RE.finditer(text):
+        token = match.group().strip(".-")
+        if len(token) < 2 or token.casefold() in _FOLLOWUP_STOPWORDS:
+            continue
+        if (
+            groups
+            and text[previous_end : match.start()].isspace()
+            and groups[-1][0][0].isupper()
+            and token[0].isupper()
+            and len(groups[-1]) < 4
+        ):
+            groups[-1].append(token)
+        else:
+            groups.append([token])
+        previous_end = match.end()
+    return sorted(
+        groups,
+        key=lambda group: (
+            not bool(_YEAR_RE.fullmatch(group[0])),
+            not any(
+                any(ch in token for ch in "_.-+#")
+                or any(ch.isupper() for ch in token[1:])
+                for token in group
+            ),
+            not group[0][0].isupper(),
+        ),
+    )
+
+
+def _allocate_followup_terms(
+    texts: Sequence[str], max_terms: int
+) -> tuple[str, set[int]]:
+    """Preserve word groups and return the indexes represented in the query."""
+    pools = [_ranked_followup_terms(text) for text in texts]
+    minimums = [min((len(group) for group in pool), default=0) for pool in pools]
     tokens: list[str] = []
     seen: set[str] = set()
-    for match in _TERM_RE.findall(text or ""):
-        token = match.strip(".-")
-        low = token.casefold()
-        if not token or len(token) < 2 or low in _FOLLOWUP_STOPWORDS or low in seen:
-            continue
-        seen.add(low)
-        tokens.append(token)
-        if len(tokens) >= max_terms:
+
+    def take_group(pool: list[list[str]], allowance: int) -> None:
+        for group in pool:
+            key = " ".join(group).casefold()
+            if len(group) <= allowance and key not in seen:
+                tokens.extend(group)
+                seen.add(key)
+                break
+
+    for index, pool in enumerate(pools):
+        take_group(pool, max_terms - len(tokens) - sum(minimums[index + 1 :]))
+    while len(tokens) < max_terms:
+        before = len(tokens)
+        for pool in pools:
+            take_group(pool, max_terms - len(tokens))
+        if len(tokens) == before:
             break
-    return " ".join(tokens)
+    represented = {
+        index
+        for index, pool in enumerate(pools)
+        if any(" ".join(group).casefold() in seen for group in pool)
+    }
+    return " ".join(tokens), represented
+
+
+def _concise_query_terms(*texts: str, max_terms: int = 8) -> str:
+    return _allocate_followup_terms(texts, max_terms)[0]
+
+
+def _followup_sites(hint: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            scope.site
+            for site in hint.get("sites") or ()
+            if (scope := publication_scope(str(site), allow_bare=True)) is not None
+            and scope.port is None
+        )
+    )
 
 
 def _official_domain_follow_up_queries(
@@ -632,75 +704,48 @@ def _official_domain_follow_up_queries(
             }
         )
 
-    # Pass 1: one concise site:<domain> query per missing-primary hint.
-    # When more missing hints exist than remaining query slots, merge hints
-    # sharing the same primary domain so one branch covers all of them.
-    if len(missing_primary_hints) > max_queries:
-        grouped_by_site: dict[str, list[Mapping[str, Any]]] = {}
-        for hint in missing_primary_hints:
-            sites = [
-                str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()
-            ]
-            if not sites:
-                continue
-            grouped_by_site.setdefault(sites[0], []).append(hint)
-        for site, group in grouped_by_site.items():
-            if len(proposals) >= max_queries:
-                break
-            owner = next(
-                (
-                    str(h.get("owner") or "").strip()
-                    for h in group
-                    if str(h.get("owner") or "").strip()
-                ),
-                "",
-            )
-            qids: list[str] = []
-            combined_parts: list[str] = []
-            for hint in group:
-                qid = str(hint.get("question_id") or "")
-                qids.append(qid if qid in known_qids else default_qid)
-                combined_parts.append(str(hint.get("question") or spec_model.objective))
-            terms = _concise_query_terms(
-                " ".join(combined_parts), max_terms=8
-            ) or _concise_query_terms(spec_model.objective, max_terms=8)
-            if terms:
-                _add(f"site:{site} {terms}", qids, owner, site)
-    else:
-        for hint in missing_primary_hints:
-            if len(proposals) >= max_queries:
-                break
-            sites = [
-                str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()
-            ]
-            if not sites:
-                continue
-            owner = str(hint.get("owner") or "").strip()
-            q_text = str(hint.get("question") or spec_model.objective)
-            qid = str(hint.get("question_id") or "")
-            if qid not in known_qids:
-                qid = default_qid
-            terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
-                spec_model.objective, max_terms=6
-            )
-            if not terms:
-                continue
-            _add(f"site:{sites[0]} {terms}", [qid], owner, sites[0])
-
-    # Pass 2: secondary official site or natural owner fallback if budget remains.
+    hints = []
     for hint in missing_primary_hints:
+        qid = str(hint.get("question_id") or "")
+        hints.append(
+            (
+                qid if qid in known_qids else default_qid,
+                str(hint.get("question") or spec_model.objective),
+                str(hint.get("owner") or "").strip(),
+                _followup_sites(hint),
+            )
+        )
+    # Merge queries under a tight budget only when they share the same scope.
+    groups: dict[tuple[str, int], list[tuple[str, str, str]]] = {}
+    merge = len(hints) > max_queries
+    for index, (qid, question, owner, sites) in enumerate(hints):
+        if sites:
+            groups.setdefault((sites[0], 0 if merge else index), []).append(
+                (qid, question, owner)
+            )
+    for (site, _), group in groups.items():
         if len(proposals) >= max_queries:
             break
-        sites = [str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()]
-        owner = str(hint.get("owner") or "").strip()
+        terms, represented = _allocate_followup_terms(
+            [question for _, question, _ in group], 8
+        )
+        if not terms:
+            terms = _concise_query_terms(spec_model.objective)
+        if terms:
+            owner = next((name for _, _, name in group if name), "")
+            qids = [
+                qid for index, (qid, _, _) in enumerate(group) if index in represented
+            ]
+            _add(f"site:{site} {terms}", qids or [group[0][0]], owner, site)
+
+    # Pass 2: secondary official site or natural owner fallback if budget remains.
+    for qid, question, owner, sites in hints:
+        if len(proposals) >= max_queries:
+            break
         if not sites and not owner:
             continue
-        q_text = str(hint.get("question") or spec_model.objective)
-        qid = str(hint.get("question_id") or "")
-        if qid not in known_qids:
-            qid = default_qid
-        terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
-            spec_model.objective, max_terms=6
+        terms = _concise_query_terms(question) or _concise_query_terms(
+            spec_model.objective
         )
         if not terms:
             continue
@@ -708,14 +753,18 @@ def _official_domain_follow_up_queries(
             _add(f"site:{sites[1]} {terms}", [qid], owner, sites[1])
         elif owner:
             owner_clean = _concise_query_terms(owner.split("(")[0], max_terms=4)
-            if owner_clean and owner_clean.casefold() not in terms.casefold():
-                _add(f"{owner_clean} {terms}", [qid], owner, sites[0] if sites else "")
+            if owner_clean:
+                if owner_clean.casefold() not in terms.casefold():
+                    terms = f"{owner_clean} {terms}"
+                _add(terms, [qid], owner, sites[0] if sites else "")
 
     return proposals
 
 
 def _query_key(text: str) -> str:
-    return str(parse_query_structure(text)["query"]).casefold()
+    return str(
+        parse_query_structure(text, allow_repository_sites=True)["query"]
+    ).casefold()
 
 
 class CoverageReviewStage:
@@ -836,6 +885,26 @@ class CoverageReviewStage:
             exact_source_exhausted=exact_source_exhausted,
             future_event_unanswerable=future_event_unanswerable,
         )
+        executed_queries: set[str] = set()
+        max_search_branches = None
+        if decision_type == STRATEGY_DECISION_SEARCH:
+            max_search_branches = (
+                (context.get("authoritative_budget") or {})
+                .get("effective_caps", {})
+                .get("max_search_branches")
+            )
+            executed_queries = {
+                text
+                for row in self.run_service.list_search_responses(run_id)
+                if (text := str(row.get("query_text") or "").strip())
+            }
+            if (
+                max_search_branches is not None
+                and len(executed_queries) >= max_search_branches
+            ):
+                decision_type, reason = _coverage_decision(
+                    overall_status, budget_exhausted=True
+                )
         state_name = decision_to_state(decision_type)
         if state_name in ("failed", "partial"):
             if state_name == "failed":
@@ -869,7 +938,14 @@ class CoverageReviewStage:
                 },
             )
         proposal_id = self._propose_next_action(
-            run_id, run_revision, new_coverage_revision, decision_type, reason, context
+            run_id,
+            run_revision,
+            new_coverage_revision,
+            decision_type,
+            reason,
+            context,
+            executed_queries=executed_queries,
+            max_search_branches=max_search_branches,
         )
         if proposal_id is None:
             return StageResult.failed(
@@ -917,6 +993,9 @@ class CoverageReviewStage:
         decision_type: str,
         reason: str,
         context: dict[str, Any],
+        *,
+        executed_queries: Collection[str],
+        max_search_branches: int | None,
     ) -> UUID | None:
         ledger = context.get(ContextKeys.COVERAGE_LEDGER)
         unresolved = [
@@ -942,14 +1021,12 @@ class CoverageReviewStage:
                     coverage_revision=coverage_revision,
                     spec=context.get("spec"),
                     unresolved_items=unresolved[:10],
-                    executed_queries={
-                        text
-                        for row in self.run_service.list_search_responses(run_id)
-                        if (text := str(row.get("query_text") or "").strip())
-                    },
-                    max_search_branches=(context.get("authoritative_budget") or {})
-                    .get("effective_caps", {})
-                    .get("max_search_branches"),
+                    executed_queries=executed_queries,
+                    max_search_branches=max_search_branches,
+                    later_wave_available=(
+                        int(context.get(ContextKeys.WAVE_COUNT) or 0) + 1
+                        < int(context.get("_max_adaptive_cycles") or 0)
+                    ),
                     missing_primary_hints=context.get("missing_primary_hints") or (),
                 )
             except (TypeError, ValueError) as exc:
@@ -1039,6 +1116,7 @@ class CoverageReviewStage:
         unresolved_items: list[Any],
         executed_queries: Collection[str] = (),
         max_search_branches: int | None = None,
+        later_wave_available: bool = False,
         missing_primary_hints: Sequence[Mapping[str, Any]] = (),
     ) -> list[dict[str, Any]]:
         if not unresolved_items:
@@ -1064,21 +1142,37 @@ class CoverageReviewStage:
 
         already_run = {_query_key(text) for text in executed_queries}
         remaining_branches = (
-            max(1, max_search_branches - len(executed_queries))
+            min(5, max_search_branches - len(executed_queries))
             if max_search_branches is not None
             else 5
         )
+        if remaining_branches <= 0:
+            return []
         official_queries = _official_domain_follow_up_queries(
             spec_model=spec_model,
             missing_primary_hints=missing_primary_hints,
             already_run=already_run,
-            max_queries=min(5, remaining_branches),
+            max_queries=remaining_branches,
         )
         # When only source_requirement is open and claim_binding already named
         # the official primary sites, synthesize concise site:<domain> + owner
         # follow-up queries deterministically without an extra LLM call.
         if not unresolved_semantic_ids and official_queries:
             return official_queries
+
+        if (
+            later_wave_available
+            and remaining_branches > 1
+            and needs_comparative_source_follow_up(spec_model)
+        ):
+            remaining_branches -= 1
+            # Use this wave for unresolved answers. An official query belongs in
+            # this wave if it can also help answer one of those open questions.
+            official_queries = [
+                query
+                for query in official_queries
+                if unresolved_semantic_ids.intersection(query["target_question_ids"])
+            ]
 
         # The planner sees only the unanswered questions and claims. Given the
         # whole ResearchSpec it searches for everything again.
@@ -1104,27 +1198,25 @@ class CoverageReviewStage:
         )
         if missing_primary_hints:
             site_lines = [
-                f"{h.get('owner') or 'official'}: {', '.join(h.get('sites') or ())}"
+                f"{h.get('owner') or 'official'}: {', '.join(sites)}"
                 for h in missing_primary_hints
-                if h.get("sites")
+                if (sites := _followup_sites(h))
             ]
             if site_lines:
                 topic += (
                     "\nKnown official primary sites for missing primary citations "
-                    "(use site:<domain>):\n- " + "\n- ".join(site_lines)
+                    "(use site:<domain> for publisher hosts and use the owner and "
+                    "repository as search terms for code hosts):\n- "
+                    + "\n- ".join(site_lines)
                 )
         if executed_queries:
             topic += (
                 "\nThese searches were already run. Do not repeat them:\n- "
                 + "\n- ".join(sorted(executed_queries))
             )
-        max_queries = min(5, len(unresolved_items))
-        if max_search_branches is not None:
-            # Extra proposals would be dropped unsearched.
-            max_queries = min(max_queries, max_search_branches - len(executed_queries))
         queries, provenance = semantic_query_proposals(
             topic=topic,
-            max_queries=max(1, max_queries),
+            max_queries=min(remaining_branches, len(unresolved_items)),
             semantic_service=self.semantic_service,
             semantic_context={
                 "run_id": str(run_id),
@@ -1149,6 +1241,14 @@ class CoverageReviewStage:
                 "local semantic adaptive planner produced no authorized queries: "
                 + detail
             )
+        queries = [
+            query
+            for query in queries
+            if not CODE_HOSTS.intersection(
+                site.removeprefix("www.")
+                for site in parse_query_structure(query["query"])["domain_restrictions"]
+            )
+        ]
         fresh = [
             query for query in queries if _query_key(query["query"]) not in already_run
         ]
@@ -1159,7 +1259,6 @@ class CoverageReviewStage:
                     fresh.insert(0, oq)
                     existing_keys.add(_query_key(oq["query"]))
                     break
-            fresh = fresh[: max(1, min(5, remaining_branches))]
         if not fresh:
             # Every proposal repeats an earlier search, so ask the open questions
             # as they are written.
@@ -1168,7 +1267,7 @@ class CoverageReviewStage:
                 for query in questions_as_written(spec_model, len(spec_model.questions))
                 if _query_key(query["query"]) not in already_run
             ]
-        return fresh or queries
+        return (fresh or queries)[:remaining_branches]
 
 
 class TerminalStage:

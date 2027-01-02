@@ -432,6 +432,7 @@ class _FakeScrapeAdapter:
         *,
         transient_retries=None,
         include_temporal_sidecar=False,
+        exact_source=False,
     ):
         self.calls.append((url, include_temporal_sidecar))
         return self.by_url[url]

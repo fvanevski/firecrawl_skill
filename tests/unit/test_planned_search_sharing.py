@@ -27,7 +27,7 @@ from firecrawl_skill.research_store.budget_policy import (
     DEFAULT_POLICY,
     conservative_research_spec,
 )
-from firecrawl_skill.research_store.stages import StageOutcome
+from firecrawl_skill.research_store.stages import ContextKeys, StageOutcome
 
 
 class _Uow:
@@ -297,6 +297,47 @@ def test_follow_ups_never_read_past_the_successful_page_limit() -> None:
     assert len(read) + len(more) <= 6
 
 
+@pytest.mark.parametrize("page_cap", [4, 12])
+def test_comparative_discovery_keeps_an_extraction_slot_for_the_official_wave(
+    page_cap: int,
+) -> None:
+    run = _Run(
+        {
+            name: _pages(name)
+            for name in ("port", "databases", "policy", "missing", "official")
+        },
+        ["port", "databases", "policy"],
+        max_search_branches=5,
+        max_extraction_attempts=page_cap,
+        max_successful_extractions=page_cap,
+    )
+    spec = serialize_model(conservative_research_spec("compare defaults", "general"))
+    spec["entities"] = ["Redis", "Valkey"]
+    spec["questions"] = [
+        {**spec["questions"][0], "question_id": qid, "text": topic}
+        for qid, topic in zip(
+            run.questions, ("port", "databases", "policy"), strict=True
+        )
+    ]
+    run.context.update(spec=spec, _max_adaptive_cycles=3)
+    initial = run.round()
+    run.finish_reading()
+
+    run.context[ContextKeys.WAVE_COUNT] = 1
+    run.follow_up("missing")
+    discovery = run.round()
+    run.finish_reading()
+
+    run.context[ContextKeys.WAVE_COUNT] = 2
+    run.follow_up("missing", "official")
+    official = run.round()
+
+    assert initial and discovery
+    assert run.search.calls == ["port", "databases", "policy", "missing", "official"]
+    assert len(official) == 1
+    assert official[0].startswith("https://official")
+
+
 def test_searches_together_stay_within_the_candidate_limit() -> None:
     run = _Run(
         {name: _pages(name, 25) for name in "abc"},
@@ -317,6 +358,7 @@ def test_the_plan_leaves_one_search_for_a_follow_up(allowed: int, planned: int) 
 
 
 PORT, DATABASES = str(uuid4()), str(uuid4())
+LICENSE = str(uuid4())
 
 
 def _follow_up(
@@ -324,6 +366,9 @@ def _follow_up(
     proposals: list[dict[str, Any]],
     executed: set[str],
     missing: tuple[str, ...] = (DATABASES,),
+    *,
+    later_wave_available: bool = False,
+    missing_primary_hints: tuple[dict[str, Any], ...] = (),
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec = serialize_model(conservative_research_spec("Redis defaults", "general"))
     spec["questions"] = [
@@ -334,6 +379,11 @@ def _follow_up(
             "text": "How many databases?",
         },
     ]
+    if later_wave_available:
+        spec["entities"] = ["Redis", "Valkey"]
+        spec["questions"].append(
+            {**spec["questions"][0], "question_id": LICENSE, "text": "Which license?"}
+        )
     seen: dict[str, Any] = {}
 
     def propose(**kwargs: Any) -> Any:
@@ -355,6 +405,8 @@ def _follow_up(
         ],
         executed_queries=executed,
         max_search_branches=3,
+        later_wave_available=later_wave_available,
+        missing_primary_hints=missing_primary_hints,
     )
     return queries, seen
 
@@ -409,6 +461,63 @@ def test_follow_ups_are_limited_to_the_searches_left(
     )
 
     assert seen["max_queries"] == asked
+
+
+def test_exhausted_search_budget_does_not_call_the_adaptive_planner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, seen = _follow_up(
+        monkeypatch, [_proposal("redis", DATABASES)], {"a", "b", "c"}
+    )
+    assert queries == []
+    assert seen == {}
+
+
+def test_question_fallback_stays_within_the_last_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, _ = _follow_up(
+        monkeypatch,
+        [_proposal("a", PORT, DATABASES)],
+        {"a", "b"},
+        missing=(PORT, DATABASES),
+    )
+    assert [query["query"] for query in queries] == ["Which port?"]
+
+
+def test_a_generic_comparison_follow_up_leaves_one_search_for_the_next_wave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, seen = _follow_up(
+        monkeypatch,
+        [_proposal("redis port", PORT)],
+        {"redis defaults"},
+        missing=(PORT, DATABASES),
+        later_wave_available=True,
+    )
+    assert seen["max_queries"] == 1
+    assert len(queries) == 1
+
+
+def test_an_unrelated_official_hint_does_not_take_the_discovery_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries, seen = _follow_up(
+        monkeypatch,
+        [_proposal("redis port", PORT), _proposal("redis database count", DATABASES)],
+        {"redis defaults"},
+        missing=(PORT, DATABASES),
+        later_wave_available=True,
+        missing_primary_hints=(
+            {
+                "question_id": LICENSE,
+                "question": "Which license?",
+                "sites": ["redis.io"],
+            },
+        ),
+    )
+    assert seen["max_queries"] == 1
+    assert [q["query"] for q in queries] == ["redis port"]
 
 
 def test_direct_exact_source_is_scheduled_before_any_web_search() -> None:
@@ -506,6 +615,7 @@ def test_direct_exact_source_is_scheduled_before_any_web_search() -> None:
     restored = restore_selection(run.service, uuid4(), scope)
     assert len(restored.occurrences) == 1
     req = page_request(restored.occurrences[0], CandidatePreflightChecker())
+    assert req["exact_source"] is True
     assert req["requested_url"] == exact_url
     assert req["metadata"]["candidate_id"] == str(cand_id)
 

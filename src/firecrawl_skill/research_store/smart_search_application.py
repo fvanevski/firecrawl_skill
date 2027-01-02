@@ -9,7 +9,7 @@ from firecrawl_skill.research_domain import load_model, serialize_model
 from firecrawl_skill.research_domain.models import ResearchSpec, TimeWindow
 
 from .acquisition.candidate_ranking import CandidateBudget
-from .budget_policy import DEFAULT_POLICY
+from .budget_policy import DEFAULT_POLICY, needs_comparative_source_follow_up
 from .query_policy import materialize_query_plan, semantic_query_proposals
 from .run_budget_authority import bind_planned_acquisition_budget_authority
 from .semantic_service import SemanticCallService
@@ -96,10 +96,22 @@ def canonical_plan(
     )
 
 
-def planned_search_limit(max_search_branches: int) -> int:
-    """Leave one allowed search for a follow-up when the plan can spare it."""
-
-    return max(1, max_search_branches - 1)
+def planned_search_limit(
+    max_search_branches: int,
+    *,
+    spec: ResearchSpec | None = None,
+    max_adaptive_cycles: int = 0,
+) -> int:
+    """Set the first plan's allowance after holding back follow-up searches."""
+    reserve = 1
+    if (
+        spec is not None
+        and max_adaptive_cycles >= 3
+        and max_search_branches >= len(spec.questions) + 2
+        and needs_comparative_source_follow_up(spec)
+    ):
+        reserve = 2
+    return max(1, max_search_branches - reserve)
 
 
 def plan_queries(
@@ -168,8 +180,11 @@ def initialize_planning_bundle(
         run_service.uow_factory,
         host_artifact_supplier=getattr(run_service, "host_artifact_supplier", None),
     )
+    caps = budget["effective_caps"]
     max_queries = planned_search_limit(
-        int(budget["effective_caps"]["max_search_branches"])
+        int(caps["max_search_branches"]),
+        spec=spec,
+        max_adaptive_cycles=int(caps["max_adaptive_cycles"]),
     )
     queries, planner_provenance = plan_queries(
         topic,
