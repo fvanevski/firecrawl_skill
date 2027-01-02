@@ -13,6 +13,16 @@
       "minLength": 1,
       "type": "string"
     },
+    "research_archetype": {
+      "type": "string",
+      "enum": [
+        "technical_docs",
+        "breaking_news",
+        "academic_science",
+        "legislative_gov",
+        "general"
+      ]
+    },
     "research_questions": {
       "type": "array",
       "minItems": 1,

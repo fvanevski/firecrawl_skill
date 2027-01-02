@@ -20,6 +20,7 @@ from firecrawl_skill.research_domain.models import (
     TimeWindow,
 )
 
+from .archetype_profiles import archetype_profile
 from .authorized_semantic import call_local_structured
 from .publication_scope import CODE_HOSTS, publication_scope
 from .plan_recency import plan_query_recency_tbs
@@ -857,6 +858,12 @@ def semantic_query_proposals(
                 )
         validate_query_proposal_payload(payload, spec, max_queries=max_queries)
 
+    profile = archetype_profile(spec.research_archetype)
+    guidance_line = (
+        f"Domain guidance: {profile.planner_guidance}\n"
+        if profile.planner_guidance
+        else ""
+    )
     result = call_local_structured(
         semantic_service=semantic_service,
         semantic_context=semantic_context,
@@ -875,6 +882,7 @@ def semantic_query_proposals(
         user_prompt=(
             f"Create at most {max_queries} complementary semantic queries. "
             "Together they must cover every question and claim in the ResearchSpec.\n"
+            f"{guidance_line}"
             f"Objective: {topic}\n"
             "ResearchSpec: "
             + json.dumps(serialize_model(spec), sort_keys=True, default=str)
@@ -965,6 +973,8 @@ def materialize_followup_queries(
         else None
     )
 
+    profile = archetype_profile(spec.research_archetype)
+    research_category_assigned = False
     materialized: list[dict[str, Any]] = []
     for raw in proposals:
         item = dict(raw)
@@ -978,6 +988,14 @@ def materialize_followup_queries(
         else:
             single = str(item.get("intended_source_class") or "").strip()
             intended_classes = [single] if single else []
+        followup_categories: str | None = None
+        if (
+            profile.search_categories
+            and not parsed["is_domain_scoped"]
+            and not research_category_assigned
+        ):
+            followup_categories = profile.search_categories
+            research_category_assigned = True
         item.update(
             {
                 "query": parsed["query"],
@@ -987,8 +1005,11 @@ def materialize_followup_queries(
                 "intended_source_classes": intended_classes,
                 "freshness_requirement": query_freshness,
                 "tbs": tbs,
+                "sources": item.get("sources") or profile.search_sources,
             }
         )
+        if followup_categories and not item.get("categories"):
+            item["categories"] = followup_categories
         materialized.append(item)
     return materialized
 

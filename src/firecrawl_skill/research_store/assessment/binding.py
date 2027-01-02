@@ -19,6 +19,7 @@ from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
 from ..acquisition.adapters.page_fallback import DEFAULT_EXCLUDED_HOSTS
 from ..authorized_semantic import call_authorized_structured as call_structured
+from ..archetype_profiles import archetype_profile
 from ..domain_authority import is_low_authority_domain
 from ..exact_source_authority import (
     ANSWERING_STATUSES,
@@ -405,6 +406,7 @@ class ClaimBindingService:
         primary_hints: dict[str, dict[str, Any]] | None = None,
         time_window: Mapping[str, Any] | None = None,
         temporal_basis: str = "none",
+        research_archetype: str = "general",
         idempotency_key: str | None = None,
     ) -> Any:
         """Evaluate claims against passages and return the bound packet in memory."""
@@ -425,6 +427,7 @@ class ClaimBindingService:
             primary_hints=primary_hints,
             time_window=time_window,
             temporal_basis=temporal_basis,
+            research_archetype=research_archetype,
             idempotency_key=idempotency_key,
             persist=False,
         )
@@ -447,6 +450,7 @@ class ClaimBindingService:
         primary_hints: dict[str, dict[str, Any]] | None = None,
         time_window: Mapping[str, Any] | None = None,
         temporal_basis: str = "none",
+        research_archetype: str = "general",
         idempotency_key: str | None = None,
     ) -> int:
         """Check each claim against its passages, and take out what they lack.
@@ -484,6 +488,7 @@ class ClaimBindingService:
                 primary_hints=primary_hints,
                 time_window=time_window,
                 temporal_basis=temporal_basis,
+                research_archetype=research_archetype,
                 idempotency_key=idempotency_key,
                 persist=True,
             )
@@ -508,6 +513,7 @@ class ClaimBindingService:
         primary_hints: dict[str, dict[str, Any]] | None,
         time_window: Mapping[str, Any] | None = None,
         temporal_basis: str = "none",
+        research_archetype: str = "general",
         idempotency_key: str | None,
         persist: bool,
     ) -> Any:
@@ -529,6 +535,7 @@ class ClaimBindingService:
             today=today,
             compare_with_others=compare_with_others,
             check_sources=primary_sources is not None,
+            research_archetype=research_archetype,
             provider=provider,
             model_name=model_name,
             prompt_version=prompt_version,
@@ -737,6 +744,7 @@ class ClaimBindingService:
         required: Mapping[str, list[str]],
         compare_with_others: bool,
         check_sources: bool,
+        research_archetype: str = "general",
         provider: str,
         model_name: str,
         prompt_version: str,
@@ -758,6 +766,11 @@ class ClaimBindingService:
         ]
         shown = [passage["passage_id"] for passage in prompt_passages]
 
+        source_guidance = (
+            _SOURCE + archetype_profile(research_archetype).binding_source_note
+            if check_sources
+            else ""
+        )
         system_prompt = (
             "You are a rigorous evidence evaluator. Determine whether the supplied "
             "passages that a claim requires support, contradict, qualify, or "
@@ -788,7 +801,7 @@ class ClaimBindingService:
             "unstated detail that the question does not ask for makes a claim "
             "qualified, not contradicted. "
             + _COMPARE
-            + (_SOURCE if check_sources else "")
+            + source_guidance
             + "Never repeat identifiers. Keep uncertainty concise. Respond strictly "
             "using the supplied JSON schema and do not invent IDs."
         )
