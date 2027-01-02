@@ -473,6 +473,7 @@ def degraded_intent_fixture(
     return {
         "schema_version": _SCHEMA_VERSION,
         "objective": objective,
+        "research_archetype": "general",
         "research_questions": [objective],
         "entities": [],
         "jurisdictions": [],
@@ -512,6 +513,7 @@ def interpret_smart_objective(
         fixture = {
             "schema_version": _SCHEMA_VERSION,
             "objective": objective,
+            "research_archetype": "general",
             "research_questions": [objective],
             "entities": [],
             "jurisdictions": [],
@@ -561,10 +563,10 @@ def interpret_smart_objective(
             "controller code binds the exact raw objective before validation. Do not reproduce or "
             "normalize the raw objective in that field. Classify research_archetype as one of: "
             "technical_docs (software/API/protocol/hardware specs, configs, RFCs, developer docs), "
-            "breaking_news (current events, recent announcements, market/political developments), "
-            "academic_science (scientific, biomedical, clinical, or scholarly research), "
-            "legislative_gov (laws, regulations, court rulings, government policies, official statistics), "
-            "or general (everything else). Decompose the objective into explicit research_questions, "
+            "breaking_news (recent/ongoing current events, breaking announcements, or recent market/political developments — NOT historical events from prior years), "
+            "academic_science (scientific, biomedical, clinical, ML/CS research papers, arXiv/preprints, or scholarly studies), "
+            "legislative_gov (laws, regulations, statutes, court rulings, government policies, or official census/government statistics), "
+            "or general (historical facts, sports, trivia, or everything else). Decompose the objective into explicit research_questions, "
             "named entities, jurisdictions, and user_constraints without inventing information. "
             "These semantic fields become deterministic ResearchSpec inputs and downstream search "
             "planning context; do not emit IDs or provider parameters. Whenever the objective "
