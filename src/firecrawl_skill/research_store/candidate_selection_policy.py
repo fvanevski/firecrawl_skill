@@ -357,9 +357,10 @@ def semantic_candidate_labels(
     overflow_labels: list[dict[str, Any]] = []
     if len(eligible_to_label) > MAX_LABELED_CANDIDATES:
         exact_ids = {
-            canonical_source_identity(req.canonical_url)
+            ident
             for req in spec.exact_source_requirements
             if req.canonical_url
+            and (ident := canonical_source_identity(req.canonical_url)) is not None
         }
         ordered = sorted(
             eligible_to_label,

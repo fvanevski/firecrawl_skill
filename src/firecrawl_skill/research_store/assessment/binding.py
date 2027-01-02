@@ -314,7 +314,8 @@ def _disagreement(
     recently = answer_recency_cutoff(now)
     first = max((days[0] for days in dates), default=recently)
     last = max((days[1] for days in dates), default=recently)
-    cited_has_primary = bool(set(cited) & set(primary_passages))
+    primary_set = set(primary_passages)
+    cited_has_primary = bool(set(cited) & primary_set)
     newer, disputing = [], []
     for passage_id, statement in statements.items():
         if statement["compared"] != "different":
@@ -346,7 +347,9 @@ def _disagreement(
         non_low = [
             pid
             for pid in disputing
-            if pid not in addresses or not is_low_authority_domain(addresses[pid])
+            if pid in primary_set
+            or pid not in addresses
+            or not is_low_authority_domain(addresses[pid])
         ]
         if not non_low:
             disputing = []

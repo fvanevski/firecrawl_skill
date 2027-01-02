@@ -136,6 +136,26 @@ def registrable_domain(url_or_host: str) -> str:
     return _PUBLIC_SUFFIXES.privatesuffix(host) or host
 
 
+def is_apex_registrable_domain(url_or_host: str) -> bool:
+    """Return True only when ``url_or_host`` is a concrete PSL registrable apex.
+
+    Bare public suffixes such as ``co.uk`` or ``workers.dev`` return False,
+    preventing arbitrary subdomain folding. ``gov.uk`` is explicitly allowed as
+    the UK government portal apex.
+    """
+    host = extract_host(url_or_host)
+    if not host:
+        return False
+    if host == "gov.uk":
+        return True
+    try:
+        ip_address(host)
+        return False
+    except ValueError:
+        pass
+    return _PUBLIC_SUFFIXES.privatesuffix(host) == host
+
+
 def _has_authoritative_tld(host: str) -> bool:
     if not host or "." not in host:
         return False
@@ -147,7 +167,16 @@ def _has_authoritative_tld(host: str) -> bool:
         return True
     if host == "gc.ca" or host.endswith(".gc.ca"):
         return True
-    if len(labels) >= 2 and labels[-2] in {"gov", "mil", "edu", "ac", "gouv", "gob"}:
+    suffix = _PUBLIC_SUFFIXES.publicsuffix(host) or ""
+    suffix_labels = suffix.split(".") if suffix else []
+    if len(suffix_labels) >= 2 and suffix_labels[-2] in {
+        "gov",
+        "mil",
+        "edu",
+        "ac",
+        "gouv",
+        "gob",
+    }:
         return True
     return False
 
@@ -199,6 +228,7 @@ __all__ = [
     "MULTI_TENANT_HOSTING_SUFFIXES",
     "classify_domain_tier",
     "extract_host",
+    "is_apex_registrable_domain",
     "is_low_authority_domain",
     "is_multi_tenant_host",
     "multi_engine_consensus",

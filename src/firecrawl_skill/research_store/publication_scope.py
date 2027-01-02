@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .domain_authority import is_multi_tenant_host, registrable_domain
+from .domain_authority import is_apex_registrable_domain, is_multi_tenant_host
 
 CODE_HOSTS = frozenset({"github.com", "gitlab.com", "raw.githubusercontent.com"})
 _HOST = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
@@ -47,9 +47,10 @@ class PublicationScope:
 
         Code hosts match strictly by ``(host, port, repository)``. Multi-tenant
         hosting platforms (``github.io``, ``netlify.app``, ``medium.com``, etc.)
-        match strictly by exact host. Ordinary publishers match across
-        subdomains of the same PSL registrable domain (e.g.
-        ``docs.kubernetes.io`` matches ``kubernetes.io``).
+        and bare public suffixes (``co.uk``, ``workers.dev``) match strictly by
+        exact host. An ordinary apex publisher matches its own subdomains
+        directionally (``kubernetes.io`` matches ``docs.kubernetes.io``, not
+        vice versa).
         """
         if self.port != other.port:
             return False
@@ -60,9 +61,9 @@ class PublicationScope:
         if is_multi_tenant_host(self.host) or is_multi_tenant_host(other.host):
             return False
         # An apex publisher (e.g. kubernetes.io) matches its subdomains
-        # (docs.kubernetes.io), while a specific subdomain (dev.mysql.com)
-        # does not match unrelated sibling subdomains (blog.mysql.com).
-        return self.host == registrable_domain(self.host) and other.host.endswith(
+        # (docs.kubernetes.io), while a specific subdomain (dev.mysql.com) or
+        # bare public suffix (co.uk, workers.dev) does not match other hosts.
+        return is_apex_registrable_domain(self.host) and other.host.endswith(
             "." + self.host
         )
 

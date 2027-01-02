@@ -82,6 +82,10 @@ def test_psl_registrable_domain_and_tiers() -> None:
         classify_domain_tier("https://www.postgresql.org/docs/current/")
         == DomainTier.STANDARD
     )
+    assert classify_domain_tier("https://gov.com/news") == DomainTier.STANDARD
+    assert classify_domain_tier("https://ac.io/tool") == DomainTier.STANDARD
+    assert classify_domain_tier("https://edu.org/page") == DomainTier.STANDARD
+    assert classify_domain_tier("https://my.ac.com/info") == DomainTier.STANDARD
     assert (
         classify_domain_tier("https://medium.com/@author/post")
         == DomainTier.LOW_AUTHORITY
@@ -218,6 +222,11 @@ def test_publication_scope_matches_subdomains_but_not_multi_tenant_hosts() -> No
     assert _published_at(
         "https://blog.cloudflare.com/http3/", "https://cloudflare.com/"
     )
+    assert not _published_at(
+        "https://blog.mysql.com/post", "https://dev.mysql.com/doc/"
+    )
+    assert not _published_at("https://evil.co.uk/page", "https://co.uk/")
+    assert not _published_at("https://evil.workers.dev/page", "https://workers.dev/")
     assert not _published_at("https://alice.github.io/post", "https://bob.github.io/")
     assert not _published_at(
         "https://site-a.netlify.app/", "https://site-b.netlify.app/"
@@ -285,3 +294,18 @@ def test_low_authority_blog_alone_does_not_contradict_official_primary() -> None
     )
     assert not newer2
     assert others2 == ["p_blog"]
+
+    # Two primary passages on a low-authority host still report a real contradiction.
+    addresses_primary_sub = {
+        "p_official": "https://company.substack.com/p/v1",
+        "p_blog": "https://company.substack.com/p/v2",
+    }
+    newer3, others3 = _disagreement(
+        evaluation,
+        ["p_official"],
+        "2027-01-01",
+        addresses=addresses_primary_sub,
+        primary_passages={"p_official", "p_blog"},
+    )
+    assert not newer3
+    assert others3 == ["p_blog"]
