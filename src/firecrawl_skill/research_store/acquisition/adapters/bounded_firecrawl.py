@@ -77,7 +77,7 @@ def _pace_search_if_configured() -> None:
                 except ValueError:
                     last_ts = 0.0
                 now = time.time()
-                wait = (last_ts + min_interval) - now
+                wait = min((last_ts + min_interval) - now, min_interval)
                 if last_ts > 0 and wait > 0:
                     time.sleep(wait)
                 stamped = time.time()

@@ -512,11 +512,23 @@ def test_url_locale_language_and_foreign_locale_detection() -> None:
         == "en"
     )
     assert url_locale_language("https://docs.python.org/3/library/os.html") is None
+    # Ambiguous country/REST segments (/uk/, /uk/en/, /uk-en/, /id/) are not foreign.
+    assert url_locale_language("https://www.theguardian.com/uk/technology") is None
+    assert url_locale_language("https://www.deloitte.com/uk/en/services.html") == "en"
+    assert url_locale_language("https://www.ibm.com/uk-en/cloud") == "en"
+    assert url_locale_language("https://example.org/id/12345") is None
+    assert url_locale_language("https://example.org/uk-ua/docs") == "uk"
+    assert url_locale_language("https://example.org/id-id/docs") == "id"
 
     assert is_foreign_locale_url(
         "http://nginx.org/ru/docs/http/ngx_http_core_module.html"
     )
     assert is_foreign_locale_url("https://learn.microsoft.com/cs-cz/azure/postgresql")
+    assert is_foreign_locale_url("https://example.org/uk-ua/docs")
+    assert not is_foreign_locale_url("https://www.theguardian.com/uk/technology")
+    assert not is_foreign_locale_url("https://www.deloitte.com/uk/en/services.html")
+    assert not is_foreign_locale_url("https://www.ibm.com/uk-en/cloud")
+    assert not is_foreign_locale_url("https://example.org/id/12345")
     assert not is_foreign_locale_url(
         "https://nginx.org/en/docs/http/ngx_http_core_module.html"
     )
@@ -587,3 +599,89 @@ def test_conjunctive_month_year_chain_stripping_and_empty_query_relaxation() -> 
     )
     # Already-broad queries return None so unanswerable queries do not retry.
     assert relax_empty_query("Redis release codename 2031 roadmap") is None
+    assert relax_empty_query("Regulation (EU) 2024/1689 Article 5") is None
+    assert relax_empty_query("site:reuters.com") is None
+    assert relax_empty_query('site:redis.io "March 2026"') != "site:redis.io"
+    assert relax_empty_query('redis defaults -"spam phrase"') == "redis defaults"
+
+
+def test_planned_acquisition_empty_relaxation_omits_plan_ids_and_defer_selection() -> (
+    None
+):
+    """Verify relaxed empty-search retry clears plan IDs, omits defer_selection when non-batch, and ignores failed attempts."""
+    from types import SimpleNamespace
+
+    from firecrawl_skill.research_store.planned_acquisition import (
+        _maybe_retry_relaxed_empty_search,
+    )
+
+    calls: list[dict[str, Any]] = []
+
+    class _NonBatchAcquisitionStub:
+        def __init__(self, status: str, count: int) -> None:
+            self._status = status
+            self._count = count
+
+        def execute_search(
+            self,
+            run_id: Any,
+            query_text: str,
+            *,
+            backend: str,
+            plan_id: Any,
+            plan_query_id: Any,
+            idempotency_key: str,
+            limit: int,
+            selection_limit: int,
+            **kwargs: Any,
+        ) -> Any:
+            assert "defer_selection" not in kwargs
+            calls.append(
+                {
+                    "query_text": query_text,
+                    "plan_id": plan_id,
+                    "plan_query_id": plan_query_id,
+                    "idempotency_key": idempotency_key,
+                    "kwargs": kwargs,
+                }
+            )
+            return SimpleNamespace(status=self._status, candidate_count=self._count)
+
+    initial = SimpleNamespace(status="empty", candidate_count=0)
+    executed: set[str] = {'site:redis.io "databases 16" "port 6379"'}
+    out = _maybe_retry_relaxed_empty_search(
+        acquisition_service=_NonBatchAcquisitionStub("succeeded", 5),
+        run_id=uuid4(),
+        query_text='site:redis.io "databases 16" "port 6379"',
+        initial_result=initial,  # type: ignore[arg-type]
+        idempotency_key="acquire:k1",
+        limit=10,
+        selection_limit=10,
+        batch_selection=False,
+        extra_search_kwargs={"sources": "web,news"},
+        executed_queries=executed,
+    )
+    assert out.status == "succeeded" and out.candidate_count == 5
+    assert len(calls) == 1
+    assert calls[0]["query_text"] == "site:redis.io databases 16 port 6379"
+    assert calls[0]["plan_id"] is None
+    assert calls[0]["plan_query_id"] is None
+    assert calls[0]["idempotency_key"] == "acquire:k1:relaxed"
+    assert "site:redis.io databases 16 port 6379" in executed
+
+    # Failed transport attempt must NOT consume an executed_queries slot.
+    executed_fail: set[str] = {"site:reuters.com AI copyright ruling"}
+    out_fail = _maybe_retry_relaxed_empty_search(
+        acquisition_service=_NonBatchAcquisitionStub("failed", 0),
+        run_id=uuid4(),
+        query_text="site:reuters.com AI copyright ruling",
+        initial_result=initial,  # type: ignore[arg-type]
+        idempotency_key="acquire:k2",
+        limit=10,
+        selection_limit=10,
+        batch_selection=False,
+        extra_search_kwargs={},
+        executed_queries=executed_fail,
+    )
+    assert out_fail is initial
+    assert "AI copyright ruling" not in executed_fail

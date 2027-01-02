@@ -213,7 +213,10 @@ def is_multi_tenant_host(host: str) -> bool:
     )
 
 
-_KNOWN_LOCALE_LANGS = frozenset(
+# Bare 2-letter first path segments that unambiguously indicate a language
+# (excludes ambiguous country/REST segments like /uk/, /id/, /it/, /hr/, /ar/,
+# which require region-qualified forms like /uk-ua/, /id-id/, /it-it/).
+_UNAMBIGUOUS_BARE_LOCALE_LANGS = frozenset(
     {
         "en",
         "ru",
@@ -222,18 +225,14 @@ _KNOWN_LOCALE_LANGS = frozenset(
         "fr",
         "es",
         "pt",
-        "it",
         "nl",
         "pl",
         "sk",
-        "uk",
         "tr",
         "ja",
         "ko",
         "zh",
-        "ar",
         "vi",
-        "id",
         "sv",
         "da",
         "fi",
@@ -241,17 +240,24 @@ _KNOWN_LOCALE_LANGS = frozenset(
         "hu",
         "ro",
         "bg",
-        "hr",
         "sr",
         "el",
         "he",
     }
 )
+_KNOWN_LOCALE_LANGS = _UNAMBIGUOUS_BARE_LOCALE_LANGS | frozenset(
+    {"uk", "id", "it", "hr", "ar"}
+)
 _LOCALE_SEGMENT_RE = re.compile(r"^([a-z]{2})(?:[-_]([a-z]{2}))?$", re.IGNORECASE)
 
 
 def url_locale_language(url: str) -> str | None:
-    """Extract canonical 2-letter language code from an explicit URL locale path segment."""
+    """Extract canonical 2-letter language code from an explicit URL locale path segment.
+
+    Handles ``/<country>/en/...`` (e.g. ``/uk/en/``, ``/ca/en/``) and
+    ``/<country>-en/...`` (e.g. ``/uk-en/``) as English, and requires
+    region-qualified form for ambiguous bare codes like ``uk`` or ``id``.
+    """
     raw = (url or "").strip()
     if not raw or "://" not in raw:
         return None
@@ -262,17 +268,28 @@ def url_locale_language(url: str) -> str | None:
     segments = [seg for seg in path.split("/") if seg]
     if not segments:
         return None
+    # Explicit /<region>/en/... (e.g. deloitte.com/uk/en/, ibm.com/ca/en/) is English.
+    if len(segments) >= 2 and segments[1].casefold() == "en":
+        return "en"
     first = _LOCALE_SEGMENT_RE.match(segments[0])
-    if first and first.group(1).casefold() in _KNOWN_LOCALE_LANGS:
-        return first.group(1).casefold()
+    if first:
+        lang = first.group(1).casefold()
+        region = first.group(2).casefold() if first.group(2) else None
+        if region == "en":
+            return "en"
+        if region is not None and lang in _KNOWN_LOCALE_LANGS:
+            return lang
+        if region is None and lang in _UNAMBIGUOUS_BARE_LOCALE_LANGS:
+            return lang
     if len(segments) >= 2:
         second = _LOCALE_SEGMENT_RE.match(segments[1])
-        if (
-            second
-            and second.group(2) is not None
-            and second.group(1).casefold() in _KNOWN_LOCALE_LANGS
-        ):
-            return second.group(1).casefold()
+        if second and second.group(2) is not None:
+            lang2 = second.group(1).casefold()
+            region2 = second.group(2).casefold()
+            if region2 == "en":
+                return "en"
+            if lang2 in _KNOWN_LOCALE_LANGS:
+                return lang2
     return None
 
 

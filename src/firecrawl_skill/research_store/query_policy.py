@@ -217,26 +217,33 @@ def strip_conjunctive_month_year_chains(query: str) -> str:
     return normalized or " ".join(query.split())
 
 
+_SITE_TOKEN_RE = re.compile(r"(?i)(?:^|\s)-?site:[^\s]+")
+_NEGATED_QUOTED_RE = re.compile(r'-"([^"]*)"')
+
+
 def relax_empty_query(query: str) -> str | None:
     """Return one deterministic broadened query after a zero-result search, or None.
 
     Step 1 strips multi-month chains / trailing month-year tokens and unquotes
-    quoted phrases (e.g. ``site:redis.io "databases 16" "port 6379"``).
+    positive quoted phrases (e.g. ``site:redis.io "databases 16" "port 6379"``)
+    while preserving negated phrases and ensuring keywords remain.
     Step 2 drops ``site:`` restrictions if the query had no quotes/date chains.
-    Returns ``None`` if the query is already broad so unanswerable broad
-    queries do not trigger redundant retries.
+    Returns ``None`` if the query is already broad or would collapse to bare
+    operators/empty keywords.
     """
     original = " ".join(query.split())
     if not original:
         return None
     step1 = strip_conjunctive_month_year_chains(original)
     step1 = _SINGLE_MONTH_YEAR_RE.sub(" ", step1)
+    # Remove negated quoted phrases cleanly instead of leaving a dangling `-`.
+    step1 = _NEGATED_QUOTED_RE.sub(" ", step1)
     step1 = step1.replace('"', " ")
     step1 = " ".join(step1.split())
-    if step1 and step1.casefold() != original.casefold():
+    step1_keywords = " ".join(_SITE_TOKEN_RE.sub(" ", step1).split())
+    if step1 and step1_keywords and step1.casefold() != original.casefold():
         return step1
-    step2 = _strip_search_operators(original)
-    step2 = " ".join(step2.split())
+    step2 = " ".join(_SITE_TOKEN_RE.sub(" ", original).split())
     if step2 and step2.casefold() != original.casefold():
         return step2
     return None
