@@ -9,11 +9,13 @@ from uuid import uuid4
 import pytest
 from jsonschema import Draft202012Validator
 
+from firecrawl_skill.research_domain import load_model
 from firecrawl_skill.research_store.archetype_profiles import (
     ARCHETYPE_PROFILES,
     RESEARCH_ARCHETYPES,
     archetype_profile,
     normalize_archetype,
+    resolve_query_routing,
 )
 from firecrawl_skill.research_store.budget_policy import conservative_research_spec
 from firecrawl_skill.research_store.query_policy import (
@@ -92,7 +94,8 @@ def test_smart_objective_intent_validates_and_materializes_archetype() -> None:
 
 
 def test_archetype_routing_is_additive_across_round1_and_round2() -> None:
-    # breaking_news adds sources="web,news" (additive web + news)
+    # breaking_news adds sources="web,news" (additive web + news) while keeping
+    # search-plan-v1 strictly schema-valid.
     news_spec = replace(
         conservative_research_spec("Latest Fed interest rate decision", "general"),
         research_archetype="breaking_news",
@@ -104,8 +107,13 @@ def test_archetype_routing_is_additive_across_round1_and_round2() -> None:
         discovery_window=unbounded_discovery_window(),
         max_queries=2,
     )
-    assert plan["queries"][0]["sources"] == "web,news"
-    assert "categories" not in plan["queries"][0]
+    assert load_model(plan).schema_version == "search-plan-v1"
+    sources, categories, assigned = resolve_query_routing(
+        news_spec.research_archetype, plan["queries"][0]
+    )
+    assert sources == "web,news"
+    assert categories is None
+    assert not assigned
 
     followup_news = materialize_followup_queries(
         news_spec,
@@ -136,6 +144,12 @@ def test_archetype_routing_is_additive_across_round1_and_round2() -> None:
         discovery_window=unbounded_discovery_window(),
         max_queries=3,
     )
-    assert sci_plan["queries"][0].get("categories") == "research"
-    assert "categories" not in sci_plan["queries"][1]
-    assert "categories" not in sci_plan["queries"][2]
+    assert load_model(sci_plan).schema_version == "search-plan-v1"
+    assigned = False
+    routed: list[tuple[str, str | None]] = []
+    for q in sci_plan["queries"]:
+        src, cat, assigned = resolve_query_routing(
+            sci_spec.research_archetype, q, category_already_assigned=assigned
+        )
+        routed.append((src, cat))
+    assert routed == [("web", "research"), ("web", None), ("web", None)]

@@ -721,8 +721,6 @@ def materialize_query_plan(
         }
         else None
     )
-    profile = archetype_profile(spec.research_archetype)
-    research_category_assigned = False
     queries: list[dict[str, Any]] = []
     for branch_index, (priority, item) in enumerate(enumerate(canonical, 1)):
         if basis in {TemporalBasis.EVENT_WITHIN, TemporalBasis.CURRENT_AS_OF}:
@@ -748,14 +746,6 @@ def materialize_query_plan(
         query_freshness = unbounded if discovery_mode == "non_narrowing" else freshness
         parsed = parse_query_structure(str(item["query"]))
         normalized_text = parsed["query"]
-        query_categories: str | None = None
-        if (
-            profile.search_categories
-            and not parsed["is_domain_scoped"]
-            and not research_category_assigned
-        ):
-            query_categories = profile.search_categories
-            research_category_assigned = True
         question_ids = list(item["target_question_ids"])
         claim_ids = list(item["target_claim_ids"])
         identity = {
@@ -792,8 +782,6 @@ def materialize_query_plan(
                 "priority": priority,
                 "temporal_discovery_mode": discovery_mode,
                 "temporal_discovery_reason": discovery_reason,
-                "sources": profile.search_sources,
-                **({"categories": query_categories} if query_categories else {}),
             }
         )
     if not queries:

@@ -143,6 +143,43 @@ def archetype_profile(value: object) -> ArchetypeProfile:
     return ARCHETYPE_PROFILES[normalize_archetype(value)]
 
 
+def resolve_query_routing(
+    archetype: object,
+    query: dict[str, object] | object,
+    *,
+    category_already_assigned: bool = False,
+) -> tuple[str, str | None, bool]:
+    """Resolve additive ``(sources, categories, category_assigned)`` for one query.
+
+    Explicit ``sources``/``categories`` on the query win. Otherwise:
+    - ``breaking_news`` uses ``sources="web,news"`` (additive web + news).
+    - ``academic_science`` assigns ``categories="research"`` to the first
+      non-domain-scoped query in the round so general web queries still run.
+    """
+    from collections.abc import Mapping
+
+    profile = archetype_profile(archetype)
+    mapping = query if isinstance(query, Mapping) else {}
+    explicit_sources = str(mapping.get("sources") or "").strip()
+    sources = explicit_sources or profile.search_sources
+
+    explicit_categories = str(mapping.get("categories") or "").strip() or None
+    if explicit_categories:
+        return sources, explicit_categories, True
+
+    domain_restrictions = mapping.get("domain_restrictions")
+    is_domain_scoped = bool(mapping.get("is_domain_scoped")) or (
+        isinstance(domain_restrictions, (list, tuple)) and len(domain_restrictions) > 0
+    )
+    if (
+        profile.search_categories
+        and not is_domain_scoped
+        and not category_already_assigned
+    ):
+        return sources, profile.search_categories, True
+    return sources, None, category_already_assigned
+
+
 __all__ = [
     "ARCHETYPE_PROFILES",
     "DEFAULT_RESEARCH_ARCHETYPE",
@@ -150,4 +187,5 @@ __all__ = [
     "ArchetypeProfile",
     "archetype_profile",
     "normalize_archetype",
+    "resolve_query_routing",
 ]

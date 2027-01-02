@@ -37,6 +37,7 @@ from .candidate_budget_outcomes import (
     CandidateBudgetAdmissionContext,
     CandidateBudgetHardRejected,
 )
+from .archetype_profiles import resolve_query_routing
 from .candidate_policy_service import (
     CandidatePolicyError,
     CandidatePolicyService,
@@ -574,6 +575,8 @@ class DeterministicPlannedAcquisitionStage:
             is DeterministicPlannedTemporalAcquisitionService.execute_search
         )
         planned_candidate_slots: int = 0
+        archetype = context["spec"].get("research_archetype")
+        research_category_assigned = False
         failure: str = ""
         failed_service: str = ""
         with self.run_service.uow_factory() as uow:
@@ -635,8 +638,13 @@ class DeterministicPlannedAcquisitionStage:
                     and query.get("freshness_requirement")
                 ):
                     query_tbs = plan_query_recency_tbs(query)
-                query_sources = str(query.get("sources") or "").strip() or "web"
-                query_categories = str(query.get("categories") or "").strip() or None
+                query_sources, query_categories, research_category_assigned = (
+                    resolve_query_routing(
+                        archetype,
+                        query,
+                        category_already_assigned=research_category_assigned,
+                    )
+                )
                 extra_search_kwargs: dict[str, Any] = {}
                 if query_sources != "web":
                     extra_search_kwargs["sources"] = query_sources
