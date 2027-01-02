@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from firecrawl_skill.research_domain.models import ResearchSpec
 
 from .acquisition.adapters.page_fallback import DEFAULT_EXCLUDED_HOSTS
+from .archetype_profiles import archetype_profile
 from .authorized_semantic import call_authorized_structured
 from .domain_authority import (
     classify_domain_tier,
@@ -410,6 +411,12 @@ def semantic_candidate_labels(
     def post_validate(payload: Mapping[str, Any]) -> None:
         validate_candidate_label_payload(payload, to_label, spec)
 
+    profile = archetype_profile(spec.research_archetype)
+    authority_note = (
+        f"\nAuthority guidance: {profile.authority_guidance}"
+        if profile.authority_guidance
+        else ""
+    )
     result = call_authorized_structured(
         semantic_service=semantic_service,
         semantic_context=semantic_context,
@@ -443,6 +450,7 @@ def semantic_candidate_labels(
             + json.dumps(
                 {
                     "objective": spec.objective,
+                    "research_archetype": profile.name,
                     "questions": [
                         {"question_id": str(q.question_id), "text": q.text}
                         for q in spec.questions
@@ -459,6 +467,7 @@ def semantic_candidate_labels(
                 separators=(",", ":"),
                 default=str,
             )
+            + authority_note
             + "\nCandidate cards:\n"
             + json.dumps(cards, sort_keys=True, separators=(",", ":"), default=str)
         ),

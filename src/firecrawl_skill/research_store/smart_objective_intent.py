@@ -29,6 +29,7 @@ from firecrawl_skill.research_domain.models import (
     TimeWindow,
 )
 
+from .archetype_profiles import RESEARCH_ARCHETYPES, normalize_archetype
 from .authorized_semantic import call_authorized_structured
 from .budget_policy import conservative_research_spec
 from .exact_source_authority import canonical_source_identity, extract_directive_urls
@@ -310,6 +311,15 @@ def validate_smart_objective_intent(
     _text_list(payload, "entities")
     _text_list(payload, "jurisdictions")
     _text_list(payload, "user_constraints")
+    if "research_archetype" in payload and payload["research_archetype"] is not None:
+        raw_archetype = payload["research_archetype"]
+        if (
+            not isinstance(raw_archetype, str)
+            or raw_archetype not in RESEARCH_ARCHETYPES
+        ):
+            raise SmartObjectiveIntentError(
+                f"invalid research_archetype: {raw_archetype!r}"
+            )
     _exact_source_urls(payload)
     _validate_temporal(payload.get("temporal"), today=today)
 
@@ -332,6 +342,7 @@ def materialize_smart_objective_intent(
         else ExecutionMode(str(execution_mode))
     )
     base = conservative_research_spec(objective, "general")
+    archetype = normalize_archetype(payload.get("research_archetype"))
     questions = _text_list(payload, "research_questions", require_one=True)
     entities = _text_list(payload, "entities")
     jurisdictions = _text_list(payload, "jurisdictions")
@@ -378,6 +389,7 @@ def materialize_smart_objective_intent(
 
     spec = replace(
         base,
+        research_archetype=archetype,
         execution_mode=mode,
         questions=tuple(
             ResearchQuestion(_semantic_id(base, "question", index, question), question)
@@ -547,7 +559,12 @@ def interpret_smart_objective(
             "Interpret the raw research objective into the strict schema without answering it. "
             "Set objective to the literal placeholder '__BOUND_BY_CONTROLLER__'; deterministic "
             "controller code binds the exact raw objective before validation. Do not reproduce or "
-            "normalize the raw objective in that field. Decompose the objective into explicit research_questions, "
+            "normalize the raw objective in that field. Classify research_archetype as one of: "
+            "technical_docs (software/API/protocol/hardware specs, configs, RFCs, developer docs), "
+            "breaking_news (current events, recent announcements, market/political developments), "
+            "academic_science (scientific, biomedical, clinical, or scholarly research), "
+            "legislative_gov (laws, regulations, court rulings, government policies, official statistics), "
+            "or general (everything else). Decompose the objective into explicit research_questions, "
             "named entities, jurisdictions, and user_constraints without inventing information. "
             "These semantic fields become deterministic ResearchSpec inputs and downstream search "
             "planning context; do not emit IDs or provider parameters. Whenever the objective "

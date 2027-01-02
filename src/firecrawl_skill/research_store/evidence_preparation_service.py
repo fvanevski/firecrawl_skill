@@ -1330,6 +1330,7 @@ class EvidencePreparationService:
                 primary_hints=primary_hints if check_sources else None,
                 time_window=spec.get("time_window"),
                 temporal_basis=resolved_temporal_basis(spec),
+                research_archetype=str(spec.get("research_archetype") or "general"),
                 model_name=self.config.generative_model,
                 provider="local",
                 questions={
