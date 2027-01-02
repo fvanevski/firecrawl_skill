@@ -832,7 +832,8 @@ def semantic_query_proposals(
         # Every proposed query swept a bare code host; search the questions
         # as written instead of scraping topic pages and unrelated repos.
         logger.warning(
-            "initial plan contained only bare code-host sweeps: %s", result.error
+            "initial plan contained only bare code-host sweeps: %s",
+            [item.get("query") for item in result.value["queries"]],
         )
         return questions_as_written(spec, max_queries), {
             "status": QUESTIONS_AS_WRITTEN,
