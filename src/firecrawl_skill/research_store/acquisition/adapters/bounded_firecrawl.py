@@ -7,6 +7,7 @@ operation with one time limit.
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -41,6 +42,28 @@ _TRANSIENT_TAGS = ("EAI_AGAIN", "ENOTFOUND", "ECONNRESET", "ETIMEDOUT")
 _PUBLIC_SUFFIXES = PublicSuffixList()
 MAX_FIRECRAWL_ELAPSED_FOR_FALLBACK_SECONDS = 20.0
 COMBINED_FALLBACK_BUDGET_SECONDS = 22.0
+_SEARCH_PACE_LOCK = threading.Lock()
+_LAST_SEARCH_STARTED_AT: float = 0.0
+
+
+def _pace_search_if_configured() -> None:
+    """Optionally space consecutive Firecrawl searches during test/stress runs."""
+    global _LAST_SEARCH_STARTED_AT
+    raw = os.environ.get("FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS", "").strip()
+    if not raw:
+        return
+    try:
+        min_interval = float(raw)
+    except ValueError:
+        return
+    if min_interval <= 0:
+        return
+    with _SEARCH_PACE_LOCK:
+        now = time.monotonic()
+        wait = (_LAST_SEARCH_STARTED_AT + min_interval) - now
+        if _LAST_SEARCH_STARTED_AT > 0 and wait > 0:
+            time.sleep(wait)
+        _LAST_SEARCH_STARTED_AT = time.monotonic()
 
 
 def _registrable_domain(url_or_host: str) -> str:
@@ -221,6 +244,7 @@ class BoundedFirecrawlSearchAdapter:
         if tbs:
             cmd.extend(["--tbs", tbs])
 
+        _pace_search_if_configured()
         requested_at = utcnow()
         started = time.monotonic()
         max_retries = min(max(0, retries), self.deadline_policy.transient_retries)
@@ -469,6 +493,7 @@ class BoundedFirecrawlSearchAdapter:
         transient_retries: int | None,
         include_temporal_sidecar: bool,
     ) -> SearchAdapterResult:
+        _pace_search_if_configured()
         requested_at = utcnow()
         started = time.monotonic()
         url_rejection = validate_candidate_url(url)

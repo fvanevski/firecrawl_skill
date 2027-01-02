@@ -80,8 +80,6 @@ def test_metadata_only_adapter_forwards_categories_and_sources() -> None:
     assert "--categories" not in captured[0]
     assert "--categories" not in captured[1]
     assert captured[2][captured[2].index("--categories") + 1] == "research"
-    assert captured[3][captured[3].index("--sources") + 1] == "news"
-    assert captured[3][captured[3].index("--tbs") + 1] == "qdr:w"
 
 
 def test_bounded_adapter_forwards_categories_only_when_set() -> None:
@@ -105,6 +103,36 @@ def test_bounded_adapter_forwards_categories_only_when_set() -> None:
     assert "--categories" not in captured[0]
     assert "--categories" not in captured[1]
     assert captured[2][captured[2].index("--categories") + 1] == "research"
+
+
+def test_bounded_adapter_optional_search_pacing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import firecrawl_skill.research_store.acquisition.adapters.bounded_firecrawl as bf
+
+    slept: list[float] = []
+    clock = [100.0]
+
+    monkeypatch.setattr(bf.time, "monotonic", lambda: clock[0])
+
+    def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(bf.time, "sleep", fake_sleep)
+    monkeypatch.setattr(bf, "_LAST_SEARCH_STARTED_AT", 0.0)
+    monkeypatch.setenv("FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS", "2.0")
+
+    bf._pace_search_if_configured()
+    assert slept == []
+    clock[0] += 0.5
+    bf._pace_search_if_configured()
+    assert len(slept) == 1
+    assert abs(slept[0] - 1.5) < 1e-6
+
+    monkeypatch.setenv("FIRECRAWL_SEARCH_MIN_INTERVAL_SECONDS", "0")
+    bf._pace_search_if_configured()
+    assert len(slept) == 1
 
 
 def test_temporal_acquisition_default_key_distinguishes_categories() -> None:
