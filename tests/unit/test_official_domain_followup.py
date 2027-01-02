@@ -7,6 +7,8 @@ from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import pytest
+
 from firecrawl_skill.research_domain.codec import to_dict
 from firecrawl_skill.research_domain.models import (
     CompletionCriterion,
@@ -21,6 +23,7 @@ from firecrawl_skill.research_store.orchestrator import (
     CoverageReviewStage,
     _official_domain_follow_up_queries,
 )
+from firecrawl_skill.research_store.query_policy import parse_query_structure
 
 
 def _spec_with_questions(*texts: str) -> ResearchSpec:
@@ -83,6 +86,160 @@ def test_extract_primary_hint_cleans_sites_and_skips_non_owner_hosts() -> None:
     }
 
     assert _extract_primary_hint({"owner": "none", "publications": []}) is None
+
+
+def test_repository_scope_survives_binding_and_strategy_query_generation() -> None:
+    spec = _spec_with_questions("Who was GitHub CEO in January 2020?")
+    question = spec.questions[0]
+    hint = _extract_primary_hint(
+        {
+            "owner": "GitHub",
+            "publications": [
+                "https://GitHub.com/GitHub/Docs",
+                "https://raw.githubusercontent.com/github/docs/main/README.md",
+                "https://github.com",
+                "https://github.com/topics/summit",
+            ],
+        }
+    )
+    assert hint == {"owner": "GitHub", "sites": ("github.com/github/docs",)}
+    queries = _official_domain_follow_up_queries(
+        spec_model=spec,
+        missing_primary_hints=[{**hint, "question": question.text}],
+        already_run=set(),
+        max_queries=1,
+    )
+    assert len(queries) == 1
+    assert queries[0]["query"].split()[0] == "site:github.com/github/docs"
+    with pytest.raises(ValueError):
+        parse_query_structure(queries[0]["query"])
+
+
+def test_followup_uses_owner_query_for_an_unscoped_code_host() -> None:
+    spec = _spec_with_questions("Who was GitHub CEO in January 2020?")
+    queries = _official_domain_follow_up_queries(
+        spec_model=spec,
+        missing_primary_hints=[{"owner": "GitHub", "sites": ["GitHub.com"]}],
+        already_run=set(),
+        max_queries=1,
+    )
+    assert len(queries) == 1
+    assert "site:" not in queries[0]["query"]
+    assert {"github", "ceo", "2020"} <= set(queries[0]["query"].casefold().split())
+
+
+def test_repository_query_does_not_prefer_unrelated_code_host_results() -> None:
+    from firecrawl_skill.research_store.acquisition.temporal_acquisition import (
+        _site_hosts_from_query,
+    )
+
+    assert _site_hosts_from_query("site:github.com/redis/redis redis.conf") == ()
+    assert _site_hosts_from_query("site:redis.io redis.conf") == ("redis.io",)
+
+
+def test_gitlab_nested_repository_is_the_same_scope_in_search_and_binding() -> None:
+    from firecrawl_skill.research_store.assessment.binding import _published_at
+
+    root = "https://gitlab.com/Example/Tools/Zeddb"
+    page = root + "/-/blob/main/README.md"
+    hint = _extract_primary_hint({"owner": "Zeddb", "publications": [root, page]})
+    assert hint == {"owner": "Zeddb", "sites": ("gitlab.com/example/tools/zeddb",)}
+    assert _published_at(page, root)
+    assert not _published_at(page.replace("/Zeddb/", "/Other/"), root)
+
+
+def test_adaptive_planner_cannot_replace_repository_scope_with_a_bare_site(
+    monkeypatch: Any,
+) -> None:
+    from firecrawl_skill.research_store import orchestrator
+
+    spec = _spec_with_questions("Who was GitHub CEO in January 2020?")
+    question = spec.questions[0]
+    stage = CoverageReviewStage(
+        run_service=MagicMock(),
+        coverage_service=MagicMock(),
+        strategy_service=MagicMock(),
+        config=MagicMock(),
+    )
+    monkeypatch.setattr(
+        orchestrator,
+        "semantic_query_proposals",
+        lambda **_: (
+            [
+                {"query": "site:github.com CEO 2020"},
+                {"query": "GitHub leadership history"},
+            ],
+            {},
+        ),
+    )
+    queries = stage._generate_adaptive_queries(
+        run_id=uuid4(),
+        run_revision=2,
+        coverage_revision=2,
+        spec=to_dict(spec),
+        unresolved_items=[
+            SimpleNamespace(
+                item_type=CoverageItemType.QUESTION, subject_id=question.question_id
+            )
+        ],
+        max_search_branches=3,
+        missing_primary_hints=[
+            {"owner": "GitHub", "sites": ["github.com/github/docs"]}
+        ],
+    )
+    assert queries[0]["query"].startswith("site:github.com/github/docs ")
+    assert [item["query"] for item in queries[1:]] == ["GitHub leadership history"]
+
+
+def test_followup_keeps_year_name_and_subject_under_term_limit() -> None:
+    spec = _spec_with_questions(
+        "How many total gold medals did the United States win at the 2024 Paris Olympics?"
+    )
+    queries = _official_domain_follow_up_queries(
+        spec_model=spec,
+        missing_primary_hints=[{"owner": "IOC", "sites": ["olympics.com"]}],
+        already_run=set(),
+        max_queries=1,
+    )
+    query = queries[0]["query"]
+    assert {"many", "total", "did"}.isdisjoint(query.casefold().split())
+    assert all(
+        term in query
+        for term in ("United States", "2024", "Paris Olympics", "gold medals")
+    )
+
+
+def test_merged_followup_gives_each_question_terms_within_the_budget() -> None:
+    spec = _spec_with_questions(
+        "Which defaults affect synchronous replication timeout configuration cluster migration failover performance monitoring?",
+        "How does maxmemory-policy interact with InnoDB?",
+        "What changed in node.js 2024?",
+    )
+    queries = _official_domain_follow_up_queries(
+        spec_model=spec,
+        missing_primary_hints=[
+            {
+                "question": q.text,
+                "question_id": str(q.question_id),
+                "sites": [site],
+            }
+            for q, site in zip(
+                spec.questions,
+                ["Docs.example.org", "docs.example.org", "DOCS.EXAMPLE.ORG"],
+            )
+        ],
+        already_run=set(),
+        max_queries=1,
+    )
+    assert len(queries) == 1
+    assert set(queries[0]["target_question_ids"]) == {
+        str(q.question_id) for q in spec.questions
+    }
+    assert len(queries[0]["query"].split()) <= 9
+    assert all(
+        term in queries[0]["query"]
+        for term in ("maxmemory-policy", "InnoDB", "node.js", "2024")
+    )
 
 
 def test_official_domain_follow_up_queries_dedupes_and_adds_owner_fallback() -> None:

@@ -42,6 +42,7 @@ from .candidate_budget_outcomes import CandidateBudgetHardRejected
 from .config import StoreConfig
 from .coverage_target_authority import coverage_target_text
 from .evidence_lock import lock_evidence
+from .publication_scope import CODE_HOSTS, publication_scope
 from .query_policy import (
     questions_as_written,
     parse_query_structure,
@@ -539,6 +540,7 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "can",
         "current",
         "do",
+        "did",
         "does",
         "for",
         "from",
@@ -548,6 +550,8 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "in",
         "is",
         "it",
+        "many",
+        "much",
         "of",
         "on",
         "or",
@@ -556,6 +560,7 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "their",
         "this",
         "to",
+        "total",
         "was",
         "were",
         "what",
@@ -570,22 +575,70 @@ _FOLLOWUP_STOPWORDS = frozenset(
         "documentation",
     }
 )
-_TERM_RE = re.compile(r"[A-Za-z0-9_.-]+")
+_TERM_RE = re.compile(r"[\w.-]+")
+_YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 
 
-def _concise_query_terms(text: str, *, max_terms: int = 6) -> str:
+def _ranked_followup_terms(text: str) -> list[list[str]]:
+    groups: list[list[str]] = []
+    previous_end = 0
+    for match in _TERM_RE.finditer(text):
+        token = match.group().strip(".-")
+        if len(token) < 2 or token.casefold() in _FOLLOWUP_STOPWORDS:
+            continue
+        if (
+            groups
+            and text[previous_end : match.start()].isspace()
+            and groups[-1][0][0].isupper()
+            and token[0].isupper()
+            and len(groups[-1]) < 4
+        ):
+            groups[-1].append(token)
+        else:
+            groups.append([token])
+        previous_end = match.end()
+    return sorted(
+        groups,
+        key=lambda group: (
+            not bool(_YEAR_RE.fullmatch(group[0])),
+            not any(
+                any(ch in token for ch in "_.-")
+                or any(ch.isupper() for ch in token[1:])
+                for token in group
+            ),
+            not group[0][0].isupper(),
+        ),
+    )
+
+
+def _concise_query_terms(*texts: str, max_terms: int = 8) -> str:
+    """Give each hint a turn, preserving proper names within the word limit."""
+    pools = [iter(_ranked_followup_terms(text)) for text in texts]
     tokens: list[str] = []
     seen: set[str] = set()
-    for match in _TERM_RE.findall(text or ""):
-        token = match.strip(".-")
-        low = token.casefold()
-        if not token or len(token) < 2 or low in _FOLLOWUP_STOPWORDS or low in seen:
-            continue
-        seen.add(low)
-        tokens.append(token)
-        if len(tokens) >= max_terms:
-            break
+    while pools and len(tokens) < max_terms:
+        active = []
+        for pool in pools:
+            for group in pool:
+                key = " ".join(group).casefold()
+                if key not in seen and len(tokens) + len(group) <= max_terms:
+                    tokens.extend(group)
+                    seen.add(key)
+                    active.append(pool)
+                    break
+        pools = active
     return " ".join(tokens)
+
+
+def _followup_sites(hint: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        dict.fromkeys(
+            scope.site
+            for site in hint.get("sites") or ()
+            if (scope := publication_scope(str(site), allow_bare=True)) is not None
+            and scope.port is None
+        )
+    )
 
 
 def _official_domain_follow_up_queries(
@@ -632,75 +685,43 @@ def _official_domain_follow_up_queries(
             }
         )
 
-    # Pass 1: one concise site:<domain> query per missing-primary hint.
-    # When more missing hints exist than remaining query slots, merge hints
-    # sharing the same primary domain so one branch covers all of them.
-    if len(missing_primary_hints) > max_queries:
-        grouped_by_site: dict[str, list[Mapping[str, Any]]] = {}
-        for hint in missing_primary_hints:
-            sites = [
-                str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()
-            ]
-            if not sites:
-                continue
-            grouped_by_site.setdefault(sites[0], []).append(hint)
-        for site, group in grouped_by_site.items():
-            if len(proposals) >= max_queries:
-                break
-            owner = next(
-                (
-                    str(h.get("owner") or "").strip()
-                    for h in group
-                    if str(h.get("owner") or "").strip()
-                ),
-                "",
-            )
-            qids: list[str] = []
-            combined_parts: list[str] = []
-            for hint in group:
-                qid = str(hint.get("question_id") or "")
-                qids.append(qid if qid in known_qids else default_qid)
-                combined_parts.append(str(hint.get("question") or spec_model.objective))
-            terms = _concise_query_terms(
-                " ".join(combined_parts), max_terms=8
-            ) or _concise_query_terms(spec_model.objective, max_terms=8)
-            if terms:
-                _add(f"site:{site} {terms}", qids, owner, site)
-    else:
-        for hint in missing_primary_hints:
-            if len(proposals) >= max_queries:
-                break
-            sites = [
-                str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()
-            ]
-            if not sites:
-                continue
-            owner = str(hint.get("owner") or "").strip()
-            q_text = str(hint.get("question") or spec_model.objective)
-            qid = str(hint.get("question_id") or "")
-            if qid not in known_qids:
-                qid = default_qid
-            terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
-                spec_model.objective, max_terms=6
-            )
-            if not terms:
-                continue
-            _add(f"site:{sites[0]} {terms}", [qid], owner, sites[0])
-
-    # Pass 2: secondary official site or natural owner fallback if budget remains.
+    hints = []
     for hint in missing_primary_hints:
+        qid = str(hint.get("question_id") or "")
+        hints.append(
+            (
+                qid if qid in known_qids else default_qid,
+                str(hint.get("question") or spec_model.objective),
+                str(hint.get("owner") or "").strip(),
+                _followup_sites(hint),
+            )
+        )
+    # Merge queries under a tight budget only when they share the same scope.
+    groups: dict[tuple[str, int], list[tuple[str, str, str]]] = {}
+    merge = len(hints) > max_queries
+    for index, (qid, question, owner, sites) in enumerate(hints):
+        if sites:
+            groups.setdefault((sites[0], 0 if merge else index), []).append(
+                (qid, question, owner)
+            )
+    for (site, _), group in groups.items():
         if len(proposals) >= max_queries:
             break
-        sites = [str(s).strip() for s in (hint.get("sites") or ()) if str(s).strip()]
-        owner = str(hint.get("owner") or "").strip()
+        terms = _concise_query_terms(
+            *(question for _, question, _ in group)
+        ) or _concise_query_terms(spec_model.objective)
+        if terms:
+            owner = next((name for _, _, name in group if name), "")
+            _add(f"site:{site} {terms}", [qid for qid, _, _ in group], owner, site)
+
+    # Pass 2: secondary official site or natural owner fallback if budget remains.
+    for qid, question, owner, sites in hints:
+        if len(proposals) >= max_queries:
+            break
         if not sites and not owner:
             continue
-        q_text = str(hint.get("question") or spec_model.objective)
-        qid = str(hint.get("question_id") or "")
-        if qid not in known_qids:
-            qid = default_qid
-        terms = _concise_query_terms(q_text, max_terms=6) or _concise_query_terms(
-            spec_model.objective, max_terms=6
+        terms = _concise_query_terms(question) or _concise_query_terms(
+            spec_model.objective
         )
         if not terms:
             continue
@@ -708,14 +729,18 @@ def _official_domain_follow_up_queries(
             _add(f"site:{sites[1]} {terms}", [qid], owner, sites[1])
         elif owner:
             owner_clean = _concise_query_terms(owner.split("(")[0], max_terms=4)
-            if owner_clean and owner_clean.casefold() not in terms.casefold():
-                _add(f"{owner_clean} {terms}", [qid], owner, sites[0] if sites else "")
+            if owner_clean:
+                if owner_clean.casefold() not in terms.casefold():
+                    terms = f"{owner_clean} {terms}"
+                _add(terms, [qid], owner, sites[0] if sites else "")
 
     return proposals
 
 
 def _query_key(text: str) -> str:
-    return str(parse_query_structure(text)["query"]).casefold()
+    return str(
+        parse_query_structure(text, allow_repository_sites=True)["query"]
+    ).casefold()
 
 
 class CoverageReviewStage:
@@ -1104,14 +1129,16 @@ class CoverageReviewStage:
         )
         if missing_primary_hints:
             site_lines = [
-                f"{h.get('owner') or 'official'}: {', '.join(h.get('sites') or ())}"
+                f"{h.get('owner') or 'official'}: {', '.join(sites)}"
                 for h in missing_primary_hints
-                if h.get("sites")
+                if (sites := _followup_sites(h))
             ]
             if site_lines:
                 topic += (
                     "\nKnown official primary sites for missing primary citations "
-                    "(use site:<domain>):\n- " + "\n- ".join(site_lines)
+                    "(use site:<domain> for publisher hosts and use the owner and "
+                    "repository as search terms for code hosts):\n- "
+                    + "\n- ".join(site_lines)
                 )
         if executed_queries:
             topic += (
@@ -1149,6 +1176,14 @@ class CoverageReviewStage:
                 "local semantic adaptive planner produced no authorized queries: "
                 + detail
             )
+        queries = [
+            query
+            for query in queries
+            if not CODE_HOSTS.intersection(
+                site.removeprefix("www.")
+                for site in parse_query_structure(query["query"])["domain_restrictions"]
+            )
+        ]
         fresh = [
             query for query in queries if _query_key(query["query"]) not in already_run
         ]

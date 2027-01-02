@@ -24,6 +24,12 @@ A terminal partial result remains partial and has `objective_satisfied=false`. P
 
 Passages selected in the retained review stay in play after acquisition: the final evidence step ranks them together with the newly fetched pages. A retained copy is left out when the run fetched the same page again or when a person rejected it.
 
+When claim checking identifies missing official citations, follow-up searches use
+the publisher's host or the named GitHub or GitLab repository. If no repository
+is identified on a shared code host, the follow-up uses the owner's name and
+question terms. Questions sharing a scope take turns contributing search terms
+when the remaining search budget requires a combined query.
+
 ## One process at a time
 
 `fresearch` holds a run while it works on it (`run_hold.py`). A second `continue`

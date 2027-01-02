@@ -49,7 +49,10 @@ from .models import AcquisitionResult
 from .service import AcquisitionIdempotencyConflictError
 
 
-_SITE_HOST_RE = re.compile(r"(?:^|\s)site:([A-Za-z0-9.-]+)", re.IGNORECASE)
+# Repository-scoped searches must not boost unrelated pages on the code host.
+_SITE_HOST_RE = re.compile(
+    r"(?:^|\s)site:([A-Za-z0-9.-]+)(?=$|[\s)\]}])", re.IGNORECASE
+)
 
 
 def _site_hosts_from_query(query_text: str) -> tuple[str, ...]:

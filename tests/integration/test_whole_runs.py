@@ -77,6 +77,7 @@ class World:
         self.secondary_pages: set[str] = set()
         self.unowned_questions: set[str] = set()
         self.official_rounds = 99
+        self.official_publications: list[str] | None = None
         self.down: set[str] = set()
         self.no_reply: set[str] = set()
         self.nonsense: set[str] = set()
@@ -374,7 +375,9 @@ class World:
                                 if claim["question"] in self.unowned_questions
                                 else "Zeddb"
                             ),
-                            "publications": (
+                            "publications": self.official_publications
+                            if self.official_publications is not None
+                            else (
                                 []
                                 if claim["question"] in self.unowned_questions
                                 else list(
@@ -1088,6 +1091,28 @@ def test_secondary_source_keeps_answer_and_leaves_source_gap(
     assert _statements(result) == [ANSWER]
     assert result["objective_satisfied"] is False
     assert "no primary or controlling source" in json.dumps(result["handoff"])
+
+
+def test_repository_followup_reaches_firecrawl_and_binds_the_official_page(
+    lab: Any,
+) -> None:
+    repository = "github.com/zeddb/zeddb"
+    official = f"https://{repository}/releases/tag/v1.0"
+    world = World(
+        {QUESTION: ANSWER},
+        [{"https://review.example/default-port": ANSWER, official: ANSWER}],
+    )
+    world.official_publications = [f"https://{repository}"]
+    world.only_for[official] = f"site:{repository} "
+    run = lab(world)
+
+    result = run.run("run", QUESTION)
+
+    _assert_completed(result, world, ANSWER)
+    assert world.events[f"scrape {official}"] == 1
+    queries = [query for (query,) in run.sql("SELECT query_text FROM search_responses")]
+    assert any(query.startswith(f"site:{repository} ") for query in queries)
+    assert all("site:github.com " not in query for query in queries)
 
 
 def test_a_source_requirement_is_judged_on_the_final_evidence(lab: Any) -> None:

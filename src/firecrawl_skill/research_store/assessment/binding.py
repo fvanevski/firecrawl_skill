@@ -24,6 +24,7 @@ from ..exact_source_authority import (
     is_low_authority_mirror_or_archive,
     is_superseded_doc_url,
 )
+from ..publication_scope import publication_scope
 from ..semantic_service import (
     SemanticCallService,
     UnusableModelAnswer,
@@ -130,30 +131,8 @@ def _is_non_owner_host(address: str) -> bool:
 
 def _published_at(address: str, publication: str) -> bool:
     """Match a named publishing site or repository against a stored page address."""
-    try:
-        root, page = (urlsplit(url) for url in (publication, address))
-        hosts = []
-        for url in (root, page):
-            if (
-                url.scheme not in {"http", "https"}
-                or not url.hostname
-                or url.username is not None
-            ):
-                return False
-            host = url.hostname.removeprefix("www.")
-            hosts.append("github.com" if host == "raw.githubusercontent.com" else host)
-        if hosts[0] != hosts[1] or root.port != page.port:
-            return False
-    except ValueError:
-        return False
-    if hosts[0] in {"github.com", "gitlab.com"}:
-        path = root.path.rstrip("/")
-        if len(path.strip("/").split("/")) < 2:
-            return False
-        path = path.casefold()
-        page_path = page.path.casefold()
-        return page_path == path or page_path.startswith(path + "/")
-    return True
+    root = publication_scope(publication)
+    return root is not None and publication_scope(address) == root
 
 
 def _extract_primary_hint(evaluation: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -164,18 +143,10 @@ def _extract_primary_hint(evaluation: Mapping[str, Any]) -> dict[str, Any] | Non
     sites: list[str] = []
     seen: set[str] = set()
     for raw in evaluation.get("publications") or ():
-        candidate = str(raw or "").strip()
-        if not candidate:
+        scope = publication_scope(str(raw or ""), allow_bare=True)
+        if scope is None or scope.port is not None:
             continue
-        if "://" not in candidate:
-            candidate = f"https://{candidate}"
-        try:
-            parsed = urlsplit(candidate)
-        except ValueError:
-            continue
-        host = (parsed.hostname or "").strip().lower().removeprefix("www.")
-        if not host or "." not in host or any(ch.isspace() for ch in host):
-            continue
+        host = scope.host
         if _is_non_owner_host(f"https://{host}/"):
             continue
         if is_low_authority_mirror_or_archive(f"https://{host}/"):
@@ -184,9 +155,9 @@ def _extract_primary_hint(evaluation: Mapping[str, Any]) -> dict[str, Any] | Non
             host == excl or host.endswith("." + excl) for excl in DEFAULT_EXCLUDED_HOSTS
         ):
             continue
-        if host not in seen:
-            seen.add(host)
-            sites.append(host)
+        if scope.site not in seen:
+            seen.add(scope.site)
+            sites.append(scope.site)
     if not owner and not sites:
         return None
     return {"owner": owner, "sites": tuple(sites)}
