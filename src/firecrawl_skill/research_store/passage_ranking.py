@@ -95,23 +95,40 @@ def share_between_pages[Passage, Page: Hashable](
     ranked: Sequence[tuple[Passage, Page]],
     questions: int = 1,
     leads: Mapping[Page, Passage] | None = None,
+    page_tiers: Mapping[Page, int] | None = None,
 ) -> list[Passage]:
     """Reorder ``(passage, page)`` pairs, best first, so that every page is heard.
 
-    The few best passages come first, more of them for many questions, then the
-    best of each page, then each page's opening passage (if given and not
-    already included), then the rest. Otherwise one long page can use up every
-    place and hide what the others say, or a deep keyword match on a changelog
-    can hide the current release at the top of the page.
+    The few best passages come first (prioritizing non-low-authority pages when
+    ``page_tiers`` is supplied), more of them for many questions, then the best
+    of each page ordered by authority tier, then each page's opening passage (if
+    given and not already included), then the rest. Otherwise one long SEO page
+    can use up every place and hide what official sources say.
     """
     best_of_page: dict[Page, Passage] = {}
     for passage, page in ranked:
         best_of_page.setdefault(page, passage)
-    passages = [passage for passage, _ in ranked]
-    best = passages[: max(BEST_FIRST, BEST_FIRST_PER_QUESTION * questions)]
-    lead_passages = (
-        [leads[page] for page in best_of_page if page in leads] if leads else []
-    )
-    return list(
-        dict.fromkeys([*best, *best_of_page.values(), *lead_passages, *passages])
-    )
+    best_limit = max(BEST_FIRST, BEST_FIRST_PER_QUESTION * questions)
+    if page_tiers:
+        # Prefer higher-authority (non-low-authority, tier < 2) passages in the
+        # top slots so verbose tutorials/blogs cannot crowd out official specs.
+        non_low = [passage for passage, page in ranked if page_tiers.get(page, 1) < 2]
+        low = [passage for passage, page in ranked if page_tiers.get(page, 1) >= 2]
+        best = [*non_low, *low][:best_limit]
+        ordered_pages = sorted(
+            best_of_page,
+            key=lambda page: page_tiers.get(page, 1),
+        )
+        best_per_page = [best_of_page[page] for page in ordered_pages]
+        lead_passages = (
+            [leads[page] for page in ordered_pages if page in leads] if leads else []
+        )
+        passages = [*non_low, *low]
+    else:
+        passages = [passage for passage, _ in ranked]
+        best = passages[:best_limit]
+        best_per_page = list(best_of_page.values())
+        lead_passages = (
+            [leads[page] for page in best_of_page if page in leads] if leads else []
+        )
+    return list(dict.fromkeys([*best, *best_per_page, *lead_passages, *passages]))

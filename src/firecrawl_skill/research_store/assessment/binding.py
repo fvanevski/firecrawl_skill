@@ -19,6 +19,7 @@ from firecrawl_skill.research_store.assessment.evidence import EvidenceService
 
 from ..acquisition.adapters.page_fallback import DEFAULT_EXCLUDED_HOSTS
 from ..authorized_semantic import call_authorized_structured as call_structured
+from ..domain_authority import is_low_authority_domain
 from ..exact_source_authority import (
     ANSWERING_STATUSES,
     is_low_authority_mirror_or_archive,
@@ -132,7 +133,8 @@ def _is_non_owner_host(address: str) -> bool:
 def _published_at(address: str, publication: str) -> bool:
     """Match a named publishing site or repository against a stored page address."""
     root = publication_scope(publication)
-    return root is not None and publication_scope(address) == root
+    addr = publication_scope(address)
+    return root is not None and addr is not None and root.matches(addr)
 
 
 def _extract_primary_hint(evaluation: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -285,6 +287,7 @@ def _disagreement(
     today: str,
     addresses: Mapping[str, str] | None = None,
     question: str = "",
+    primary_passages: Collection[str] = (),
 ) -> tuple[bool, list[str]]:
     """Return the passages that give another answer, and whether they are newer.
 
@@ -311,6 +314,8 @@ def _disagreement(
     recently = answer_recency_cutoff(now)
     first = max((days[0] for days in dates), default=recently)
     last = max((days[1] for days in dates), default=recently)
+    primary_set = set(primary_passages)
+    cited_has_primary = bool(set(cited) & primary_set)
     newer, disputing = [], []
     for passage_id, statement in statements.items():
         if statement["compared"] != "different":
@@ -336,6 +341,18 @@ def _disagreement(
         elif first <= days[0] <= now if days else not dates:
             disputing.append(passage_id)
         # Otherwise it may be an older state of something that has changed since.
+    # Do not let low-authority blogs/UGC/PR-wires alone contradict an official
+    # primary source unless at least one non-low-authority source also disagrees.
+    if cited_has_primary and addresses and not newer and disputing:
+        non_low = [
+            pid
+            for pid in disputing
+            if pid in primary_set
+            or pid not in addresses
+            or not is_low_authority_domain(addresses[pid])
+        ]
+        if not non_low:
+            disputing = []
     return bool(newer), newer or disputing
 
 
@@ -962,6 +979,7 @@ class ClaimBindingService:
                 today,
                 addresses=addresses,
                 question=(questions or {}).get(claim_id_value, ""),
+                primary_passages=primary,
             )
             if answers and others:
                 semantic_status = (
